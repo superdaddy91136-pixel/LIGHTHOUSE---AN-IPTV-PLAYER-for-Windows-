@@ -35,6 +35,12 @@ export class AppComponent implements OnInit {
           this.splashScreen.dismiss('route-' + url);
         }
       });
+
+    this.appPreferences.isLocked$
+      .pipe(filter((locked) => locked))
+      .subscribe(() => {
+        this.splashScreen.dismiss('pin-lock');
+      });
   }
 
   ngOnInit(): void {

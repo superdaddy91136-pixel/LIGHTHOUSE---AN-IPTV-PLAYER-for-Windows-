@@ -10,14 +10,21 @@ export class SplashScreenService {
   /** Whether the splash screen is currently playing its smooth exit transition */
   public fadingOut: boolean = false;
 
+  /** Minimum display time so the 1.png -> 2.png dramatic intro completes cleanly */
+  private readonly MIN_DISPLAY_MS = 1850;
+
   /** Maximum duration before safety timeout dismisses splash screen */
   private readonly SAFETY_TIMEOUT_MS = 6000;
 
-  /** Transition duration matching CSS transition (350ms + small buffer) */
-  private readonly TRANSITION_DURATION_MS = 380;
+  /** Transition duration matching CSS transition (420ms) */
+  private readonly TRANSITION_DURATION_MS = 420;
 
+  private readonly startTimestamp = Date.now();
   private dismissed: boolean = false;
+  private fadeStarted: boolean = false;
   private timeoutId: any = null;
+  private minDelayTimerId: any = null;
+  private fadeTimerId: any = null;
 
   private heroReady: boolean = false;
   private rowsReady: boolean = false;
@@ -65,11 +72,33 @@ export class SplashScreenService {
     }
   }
 
+  private shouldBypassMinDisplay(reason: string): boolean {
+    return (
+      reason.startsWith('route-') ||
+      reason === 'no-sources' ||
+      reason === 'load-error' ||
+      reason === 'destroyed' ||
+      reason === 'pin-lock'
+    );
+  }
+
   /**
    * Initiates the smooth fade-out transition and removes the splash screen once faded.
    */
   public dismiss(reason: string = 'normal'): void {
-    if (this.dismissed) return;
+    const immediate = this.shouldBypassMinDisplay(reason);
+    if (this.fadeStarted) return;
+
+    if (this.dismissed) {
+      // Allow an immediate dismissal (e.g. route change / PIN lock) to cancel a pending min-display hold
+      if (immediate && this.minDelayTimerId) {
+        clearTimeout(this.minDelayTimerId);
+        this.minDelayTimerId = null;
+        this.beginFadeOut();
+      }
+      return;
+    }
+
     this.dismissed = true;
 
     if (this.timeoutId) {
@@ -77,9 +106,26 @@ export class SplashScreenService {
       this.timeoutId = null;
     }
 
+    const elapsed = Date.now() - this.startTimestamp;
+    const remaining = immediate ? 0 : Math.max(0, this.MIN_DISPLAY_MS - elapsed);
+
+    if (remaining === 0) {
+      this.beginFadeOut();
+    } else {
+      this.minDelayTimerId = setTimeout(() => {
+        this.minDelayTimerId = null;
+        this.beginFadeOut();
+      }, remaining);
+    }
+  }
+
+  private beginFadeOut(): void {
+    if (this.fadeStarted) return;
+    this.fadeStarted = true;
     this.fadingOut = true;
 
-    setTimeout(() => {
+    this.fadeTimerId = setTimeout(() => {
+      this.fadeTimerId = null;
       this.visible = false;
       this.fadingOut = false;
     }, this.TRANSITION_DURATION_MS);

@@ -1,28 +1,52 @@
 <div class="lighthouse-splash" [class.fading-out]="splashService.fadingOut" aria-hidden="true">
-  <!-- Subtle ambient cinematic lighting behind the center -->
+  <!-- Current ambient cinematic lighting behind center -->
   <div class="splash-ambient-glow"></div>
 
   <div class="splash-card">
-    <div class="splash-logo-container">
-      <!-- Ambient halo directly behind the logo -->
+    <div class="splash-logo-stage">
+      <!-- Electric-blue + warm-gold backlight halo -->
       <div class="splash-logo-halo"></div>
+      <div class="splash-warm-aura"></div>
 
-      <img
-        src="assets/logo.png"
-        alt="Lighthouse"
-        class="splash-logo"
-        width="108"
-        height="108"
-        decoding="sync"
-        loading="eager"
-        draggable="false" />
+      <!-- Dynamic lighthouse beacon ignition flare & sweep anchored to lantern window -->
+      <div class="splash-beacon-flare"></div>
+      <div class="splash-beacon-ray"></div>
 
-      <!-- Soft blue light sweep across the logo -->
-      <div class="splash-light-sweep" aria-hidden="true"></div>
+      <!-- Act 1 -> Act 3: Icon-only mark (1.png) enters dramatically, then glides into 2.png alignment -->
+      <div class="splash-mark-wrap">
+        <img
+          src="assets/1.png"
+          alt="Lighthouse"
+          class="splash-img splash-img-1"
+          decoding="sync"
+          loading="eager"
+          draggable="false" />
+      </div>
+
+      <!-- Act 3: Full mark tower/wave layer (2.png upper region) cross-locks seamlessly -->
+      <div class="splash-full-icon-wrap">
+        <img
+          src="assets/2.png"
+          alt=""
+          class="splash-img splash-img-2-icon"
+          decoding="sync"
+          loading="eager"
+          draggable="false" />
+      </div>
+
+      <!-- Act 3: Wordmark layer (2.png lower region) unveils in luminous white with light sweep -->
+      <div class="splash-wordmark-wrap">
+        <img
+          src="assets/2.png"
+          alt="Lighthouse"
+          class="splash-img splash-img-2-wordmark"
+          decoding="sync"
+          loading="eager"
+          draggable="false" />
+      </div>
     </div>
 
-    <div class="splash-brand-title">LIGHTHOUSE</div>
-
+    <!-- Appears quietly only if startup takes longer than the dramatic intro -->
     <div class="splash-loader-track">
       <div class="splash-loader-indicator"></div>
     </div>

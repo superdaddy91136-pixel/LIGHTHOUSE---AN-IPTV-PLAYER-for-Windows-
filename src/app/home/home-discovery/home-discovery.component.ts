@@ -547,7 +547,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.loading = false;
       this.hasAnyContent = true;
       if (this.currentHero?.imageUrl || !this.tmdbConfig.isEnabled()) {
-        this.splashScreen.markHeroReady();
+        this.markHeroReadyAfterDecode(this.currentHero?.imageUrl);
       }
       if ((cachedSnapshot.tmdbRows && cachedSnapshot.tmdbRows.length > 0) || !this.tmdbConfig.isEnabled()) {
         this.splashScreen.markRowsReady();
@@ -947,6 +947,41 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.stopHeroTimer(true);
     } else {
       this.startHeroTimer();
+    }
+  }
+
+  private markHeroReadyAfterDecode(url?: string): void {
+    if (this.isDestroyed || this.splashScreen.isDismissed?.()) return;
+    if (!url || typeof Image === "undefined") {
+      this.splashScreen.markHeroReady();
+      return;
+    }
+
+    let settled = false;
+    const finish = () => {
+      if (settled || this.isDestroyed) return;
+      settled = true;
+      clearTimeout(capTimer);
+      this.splashScreen.markHeroReady();
+    };
+
+    const capTimer = setTimeout(finish, 800);
+    const img = new Image();
+    img.onload = () => {
+      if (typeof img.decode === "function") {
+        img.decode().then(finish, finish);
+      } else {
+        finish();
+      }
+    };
+    img.onerror = finish;
+    img.src = url;
+    if (img.complete && img.naturalWidth > 0) {
+      if (typeof img.decode === "function") {
+        img.decode().then(finish, finish);
+      } else {
+        finish();
+      }
     }
   }
 
@@ -1579,7 +1614,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.cdr.markForCheck();
 
         if (this.currentHero?.imageUrl || !this.tmdbConfig.isEnabled()) {
-          this.splashScreen.markHeroReady();
+          this.markHeroReadyAfterDecode(this.currentHero?.imageUrl);
         }
         if ((snapshot.tmdbRows && snapshot.tmdbRows.length > 0) || !this.tmdbConfig.isEnabled()) {
           this.splashScreen.markRowsReady();
@@ -1648,7 +1683,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       if (!this.tmdbConfig.isEnabled()) {
         this.splashScreen.markHomeReady();
       } else if (this.currentHero?.imageUrl) {
-        this.splashScreen.markHeroReady();
+        this.markHeroReadyAfterDecode(this.currentHero.imageUrl);
       }
 
       // Phase 3: Progressive background TMDB discovery
@@ -2455,7 +2490,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         seriesPool
       ).then(() => {
         if (this.currentHero?.imageUrl || !this.tmdbConfig.isEnabled()) {
-          this.splashScreen.markHeroReady();
+          this.markHeroReadyAfterDecode(this.currentHero?.imageUrl);
         }
       });
       await heroPromise;
@@ -2516,7 +2551,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.splashScreen.markHomeReady();
       }
       if (this.currentHero?.imageUrl || !this.tmdbConfig.isEnabled()) {
-        this.splashScreen.markHeroReady();
+        this.markHeroReadyAfterDecode(this.currentHero?.imageUrl);
       }
     } catch (err) {
       console.warn("Error in TMDB discovery pipeline:", err);
@@ -2931,7 +2966,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.cdr.markForCheck();
       }
       if (this.currentHero?.imageUrl) {
-        this.splashScreen.markHeroReady();
+        this.markHeroReadyAfterDecode(this.currentHero.imageUrl);
       }
     }
   }
@@ -3558,7 +3593,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.cdr.markForCheck();
       }
       if (this.currentHero?.imageUrl) {
-        this.splashScreen.markHeroReady();
+        this.markHeroReadyAfterDecode(this.currentHero.imageUrl);
       }
     }
   }
@@ -5148,7 +5183,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
     if (this.currentHero && matches.some((h) => h.channel.id === this.currentHero?.channel.id)) {
       if (this.currentHero.imageUrl) {
-        this.splashScreen.markHeroReady();
+        this.markHeroReadyAfterDecode(this.currentHero.imageUrl);
       }
       this.cdr.markForCheck();
     }
