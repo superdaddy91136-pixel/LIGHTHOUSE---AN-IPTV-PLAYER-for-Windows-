@@ -250,7 +250,49 @@
   </section>
 
   <!-- ========================================== -->
-  <!-- 2. SEASONS & EPISODES SECTION              -->
+  <!-- 2. CAST & CREW                             -->
+  <!-- ========================================== -->
+  <section class="movie-body-section movie-cast-section" *ngIf="castAndCrew.length > 0 || loadingEnrichment">
+    <div class="section-block detail-section-flat">
+      <h3 class="section-heading">Cast &amp; Crew</h3>
+
+      <!-- Real Cast & Crew Track -->
+      <div class="cast-track progressive-fade-in" appDragScroll *ngIf="castAndCrew.length > 0">
+        <div class="cast-card" *ngFor="let member of castAndCrew; trackBy: trackByCreditKey" tabindex="0">
+          <div class="cast-avatar-wrap">
+            <img 
+              *ngIf="member.profilePath && !isCastImageBroken(member.id)" 
+              [src]="getActorPhoto(member.profilePath)" 
+              (error)="onCastImageError(member.id)" 
+              alt="{{ member.name }}" 
+              class="cast-avatar-img progressive-fade-in" 
+              draggable="false" />
+            <div *ngIf="!member.profilePath || isCastImageBroken(member.id)" class="cast-avatar-fallback">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z" />
+              </svg>
+            </div>
+          </div>
+          <div class="cast-name" [title]="member.name">{{ member.name }}</div>
+          <div class="cast-character" *ngIf="member.role" [title]="member.role">
+            {{ member.role }}
+          </div>
+        </div>
+      </div>
+
+      <!-- Skeleton Cast & Crew Track -->
+      <div class="cast-track skeleton-track" *ngIf="castAndCrew.length === 0 && loadingEnrichment">
+        <div class="cast-card skeleton-cast-card" *ngFor="let _ of skeletonCastPlaceholders">
+          <div class="cast-avatar-wrap skeleton-avatar skeleton-shimmer"></div>
+          <div class="skeleton-line skeleton-shimmer cast-name-skeleton"></div>
+          <div class="skeleton-line skeleton-shimmer cast-role-skeleton"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================== -->
+  <!-- 3. SEASONS & EPISODES SECTION              -->
   <!-- ========================================== -->
   <section class="movie-body-section" *ngIf="seasons.length > 0 || loadingSeasons || loadingEpisodes">
     <div class="section-block episodes-section-block detail-section-flat">
@@ -446,48 +488,6 @@
   </section>
 
   <!-- ========================================== -->
-  <!-- 3. CAST & CREW                             -->
-  <!-- ========================================== -->
-  <section class="movie-body-section movie-cast-section" *ngIf="cast.length > 0 || loadingEnrichment">
-    <div class="section-block detail-section-flat">
-      <h3 class="section-heading">Cast</h3>
-
-      <!-- Real Cast Track -->
-      <div class="cast-track progressive-fade-in" appDragScroll *ngIf="cast.length > 0">
-        <div class="cast-card" *ngFor="let member of cast" tabindex="0">
-          <div class="cast-avatar-wrap">
-            <img 
-              *ngIf="member.profilePath && !isCastImageBroken(member.id)" 
-              [src]="getActorPhoto(member.profilePath)" 
-              (error)="onCastImageError(member.id)" 
-              alt="{{ member.name }}" 
-              class="cast-avatar-img progressive-fade-in" 
-              draggable="false" />
-            <div *ngIf="!member.profilePath || isCastImageBroken(member.id)" class="cast-avatar-fallback">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z" />
-              </svg>
-            </div>
-          </div>
-          <div class="cast-name" [title]="member.name">{{ member.name }}</div>
-          <div class="cast-character" *ngIf="member.character" [title]="member.character">
-            {{ member.character }}
-          </div>
-        </div>
-      </div>
-
-      <!-- Skeleton Cast Track -->
-      <div class="cast-track skeleton-track" *ngIf="cast.length === 0 && loadingEnrichment">
-        <div class="cast-card skeleton-cast-card" *ngFor="let _ of skeletonCastPlaceholders">
-          <div class="cast-avatar-wrap skeleton-avatar skeleton-shimmer"></div>
-          <div class="skeleton-line skeleton-shimmer cast-name-skeleton"></div>
-          <div class="skeleton-line skeleton-shimmer cast-role-skeleton"></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ========================================== -->
   <!-- 4. MORE LIKE THIS                          -->
   <!-- ========================================== -->
   <section class="movie-body-section movie-similar-section" *ngIf="similarShows.length > 0 || loadingSimilar">
@@ -673,6 +673,20 @@
     </div>
   </section>
 
+  <!-- Cast & Crew Skeleton -->
+  <section class="movie-body-section movie-cast-section">
+    <div class="section-block detail-section-flat">
+      <h3 class="section-heading">Cast &amp; Crew</h3>
+      <div class="cast-track skeleton-track">
+        <div class="cast-card skeleton-cast-card" *ngFor="let _ of skeletonCastPlaceholders">
+          <div class="cast-avatar-wrap skeleton-avatar skeleton-shimmer"></div>
+          <div class="skeleton-line skeleton-shimmer cast-name-skeleton"></div>
+          <div class="skeleton-line skeleton-shimmer cast-role-skeleton"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Episodes Skeleton -->
   <section class="movie-body-section">
     <div class="section-block episodes-section-block detail-section-flat">
@@ -694,20 +708,6 @@
             <div class="skeleton-line skeleton-shimmer ep-desc-skeleton-1"></div>
             <div class="skeleton-line skeleton-shimmer ep-desc-skeleton-2"></div>
           </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Cast Skeleton -->
-  <section class="movie-body-section movie-cast-section">
-    <div class="section-block detail-section-flat">
-      <h3 class="section-heading">Cast</h3>
-      <div class="cast-track skeleton-track">
-        <div class="cast-card skeleton-cast-card" *ngFor="let _ of skeletonCastPlaceholders">
-          <div class="cast-avatar-wrap skeleton-avatar skeleton-shimmer"></div>
-          <div class="skeleton-line skeleton-shimmer cast-name-skeleton"></div>
-          <div class="skeleton-line skeleton-shimmer cast-role-skeleton"></div>
         </div>
       </div>
     </div>

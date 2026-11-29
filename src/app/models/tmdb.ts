@@ -22,6 +22,15 @@ export interface TmdbCrewMember {
   name: string;
   job: string;
   department?: string;
+  profilePath?: string;
+}
+
+export interface TmdbCreditCard {
+  key: string;
+  id: number;
+  name: string;
+  role?: string;
+  profilePath?: string;
 }
 
 export interface TmdbVideo {
@@ -93,6 +102,9 @@ export interface TmdbMediaEnrichment {
   runtime?: number;
   tagline?: string;
   cast?: TmdbCastMember[];
+  crew?: TmdbCrewMember[];
+  /** Records a completed crew lookup, including titles with no published crew. */
+  crewCheckedAt?: number;
   director?: string;
   imdbId?: string;
   originalLanguage?: string;

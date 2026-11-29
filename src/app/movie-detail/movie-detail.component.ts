@@ -25,7 +25,8 @@ import { Filters } from '../models/filters';
 import { MediaType } from '../models/mediaType';
 import { SortType } from '../models/sortType';
 import { ViewMode } from '../models/viewMode';
-import { TmdbCastMember, TmdbMediaEnrichment, TmdbVideo } from '../models/tmdb';
+import { TmdbCreditCard, TmdbMediaEnrichment, TmdbVideo } from '../models/tmdb';
+import { buildCastAndCrewCards } from '../utils/tmdb-credits';
 import { MediaVersion } from '../models/version';
 import {
   EmbeddedPlayerService,
@@ -88,7 +89,7 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   contentRating?: string;
   voteCount?: number;
   director?: string;
-  cast: TmdbCastMember[] = [];
+  castAndCrew: TmdbCreditCard[] = [];
   trailer?: TmdbVideo;
   safeTrailerUrl?: SafeResourceUrl;
   showTrailerModal: boolean = false;
@@ -472,7 +473,7 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.rating = undefined;
     this.voteCount = undefined;
     this.director = undefined;
-    this.cast = [];
+    this.castAndCrew = [];
     this.trailer = undefined;
     this.safeTrailerUrl = undefined;
     this.showTrailerModal = false;
@@ -855,8 +856,9 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.director = enr.director;
     }
 
-    if (enr.cast && enr.cast.length > 0) {
-      this.cast = enr.cast;
+    const credits = buildCastAndCrewCards(enr.cast, enr.crew);
+    if (credits.length > 0) {
+      this.castAndCrew = credits;
     }
 
     if (enr.trailers && enr.trailers.length > 0) {
@@ -900,6 +902,10 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   isCastImageBroken(actorId: number): boolean {
     return this.castImageErrors.has(actorId);
+  }
+
+  trackByCreditKey(_index: number, item: TmdbCreditCard): string {
+    return item.key;
   }
 
   public async refreshAuthoritativeWatchProgress(forceRefresh: boolean = false): Promise<void> {

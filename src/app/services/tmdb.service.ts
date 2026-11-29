@@ -1,11 +1,13 @@
 import { Injectable, OnDestroy } from '@angular/core';
 import {
   TmdbCastMember,
+  TmdbCrewMember,
   TmdbEpisodeDetail,
   TmdbMediaEnrichment,
   TmdbSeasonDetail,
   TmdbVideo,
 } from '../models/tmdb';
+import { extractCuratedCrew } from '../utils/tmdb-credits';
 import { TmdbConfigService } from './tmdb-config.service';
 
 const TMDB_API_BASE = 'https://api.themoviedb.org/3';
@@ -18,6 +20,11 @@ const MAX_RETRY_AFTER_MS = 60000;
 export interface TmdbContentRatingLookup {
   fetched: boolean;
   rating?: string;
+}
+
+export interface TmdbCrewLookup {
+  fetched: boolean;
+  crew?: TmdbCrewMember[];
 }
 
 function validRating(value: unknown): string | undefined {
@@ -503,6 +510,26 @@ export class TmdbService implements OnDestroy {
       : { fetched: true, rating: selectTvContentRating(data) };
   }
 
+  /** Fetches curated movie crew separately for backfilling older cached records. */
+  async getMovieCrew(movieId: number): Promise<TmdbCrewLookup> {
+    if (!movieId) return { fetched: false };
+    const data = await this.safeGet<any>(`/movie/${movieId}/credits`);
+    if (data === null) return { fetched: false };
+    const crew = extractCuratedCrew(data.crew);
+    return { fetched: true, crew: crew.length > 0 ? crew : undefined };
+  }
+
+  /** Fetches curated TV crew (including series creators) for backfilling older cached records. */
+  async getTvCrew(tvId: number): Promise<TmdbCrewLookup> {
+    if (!tvId) return { fetched: false };
+    const data = await this.safeGet<any>(`/tv/${tvId}`, {
+      append_to_response: 'credits',
+    });
+    if (data === null) return { fetched: false };
+    const crew = extractCuratedCrew(data.credits?.crew, data.created_by);
+    return { fetched: true, crew: crew.length > 0 ? crew : undefined };
+  }
+
   /**
    * Fetch season details for a TV show, including episode metadata.
    */
@@ -547,6 +574,7 @@ export class TmdbService implements OnDestroy {
     const directorMember = (raw.credits?.crew || []).find(
       (cr: any) => cr.job === 'Director',
     );
+    const crew = extractCuratedCrew(raw.credits?.crew);
 
     const trailers: TmdbVideo[] = (raw.videos?.results || [])
       .filter((v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser'))
@@ -593,6 +621,8 @@ export class TmdbService implements OnDestroy {
       runtime: raw.runtime || undefined,
       tagline: raw.tagline?.trim() || undefined,
       cast: cast.length > 0 ? cast : undefined,
+      crew: crew.length > 0 ? crew : undefined,
+      crewCheckedAt: Date.now(),
       director: directorMember?.name,
       imdbId: raw.imdb_id,
       originalLanguage: raw.original_language || undefined,
@@ -621,6 +651,7 @@ export class TmdbService implements OnDestroy {
         character: c.character,
         profilePath: c.profile_path,
       }));
+    const crew = extractCuratedCrew(raw.credits?.crew, raw.created_by);
 
     const trailers: TmdbVideo[] = (raw.videos?.results || [])
       .filter((v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser'))
@@ -675,6 +706,8 @@ export class TmdbService implements OnDestroy {
       runtime,
       tagline: raw.tagline?.trim() || undefined,
       cast: cast.length > 0 ? cast : undefined,
+      crew: crew.length > 0 ? crew : undefined,
+      crewCheckedAt: Date.now(),
       trailers: trailers.length > 0 ? trailers : undefined,
       numberOfSeasons: raw.number_of_seasons,
       numberOfEpisodes: raw.number_of_episodes,

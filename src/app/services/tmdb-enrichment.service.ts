@@ -33,6 +33,7 @@ export class TmdbEnrichmentService {
   private inFlightKeys = new Set<string>();
   private activeWorkers = 0;
   private contentRatingRequests = new Map<string, Promise<void>>();
+  private crewRequests = new Map<string, Promise<void>>();
   private isPlaybackActive = false;
   private readonly MAX_CONCURRENT = 2;
   private readonly REQUEST_DELAY_MS = 200;
@@ -57,47 +58,103 @@ export class TmdbEnrichmentService {
   ) {}
 
   /**
-   * Loads and persists the country-prioritized age rating after core enrichment
-   * has already been published. A single TMDB title lookup updates every cached
-   * provider version of that title and is deduplicated while in flight.
+   * Deduplicates a secondary per-title TMDB lookup across provider versions and
+   * persists any returned fields into all matching cached enrichment records.
    */
-  private refreshContentRating(enrichment: TmdbMediaEnrichment): void {
-    if (!this.configService.isEnabled() || !enrichment.tmdbId || !this.cacheService.isContentRatingStale(enrichment)) {
+  private runDeduplicatedEnrichmentPatch(
+    enrichment: TmdbMediaEnrichment,
+    inFlightMap: Map<string, Promise<void>>,
+    label: string,
+    fetchPatch: () => Promise<Partial<TmdbMediaEnrichment> | null>,
+  ): void {
+    if (!this.configService.isEnabled() || !enrichment.tmdbId) {
       return;
     }
 
     const key = `${enrichment.mediaType}:${enrichment.tmdbId}`;
-    if (this.contentRatingRequests.has(key)) return;
+    if (inFlightMap.has(key)) return;
 
     const request = (async () => {
-      const result = enrichment.mediaType === 'tv'
-        ? await this.tmdbService.getTvContentRating(enrichment.tmdbId)
-        : await this.tmdbService.getMovieCertification(enrichment.tmdbId);
-
-      // A transport/API failure is intentionally not cached, allowing a later
-      // screen visit to retry. A successful empty response is cached as no rating.
-      if (!result.fetched) return;
+      const patch = await fetchPatch();
+      // A transport/API failure returns null so a later screen visit can retry.
+      if (!patch) return;
 
       const cached = await this.cacheService.getEnrichmentsByTmdbId(enrichment.tmdbId);
       const records = cached.length > 0 ? cached : [enrichment];
-      const checkedAt = Date.now();
       for (const record of records) {
         if (record.mediaType !== enrichment.mediaType) continue;
         const updated: TmdbMediaEnrichment = {
           ...record,
-          contentRating: result.rating,
-          contentRatingCheckedAt: checkedAt,
+          ...patch,
         };
         await this.cacheService.saveEnrichment(updated);
         this.enrichmentUpdated$.next(updated);
       }
     })().catch((error) => {
-      console.warn(`Failed to load TMDB content rating for ${key}:`, error);
+      console.warn(`Failed to load TMDB ${label} for ${key}:`, error);
     }).finally(() => {
-      this.contentRatingRequests.delete(key);
+      inFlightMap.delete(key);
     });
 
-    this.contentRatingRequests.set(key, request);
+    inFlightMap.set(key, request);
+  }
+
+  /**
+   * Loads and persists the country-prioritized age rating after core enrichment
+   * has already been published. A single TMDB title lookup updates every cached
+   * provider version of that title and is deduplicated while in flight.
+   */
+  private refreshContentRating(enrichment: TmdbMediaEnrichment): void {
+    if (!this.cacheService.isContentRatingStale(enrichment)) {
+      return;
+    }
+
+    this.runDeduplicatedEnrichmentPatch(
+      enrichment,
+      this.contentRatingRequests,
+      'content rating',
+      async () => {
+        const result = enrichment.mediaType === 'tv'
+          ? await this.tmdbService.getTvContentRating(enrichment.tmdbId)
+          : await this.tmdbService.getMovieCertification(enrichment.tmdbId);
+        if (!result.fetched) return null;
+        return {
+          contentRating: result.rating,
+          contentRatingCheckedAt: Date.now(),
+        };
+      },
+    );
+  }
+
+  /**
+   * Lazily backfills curated crew metadata for already-cached titles when a
+   * detail screen is opened, without triggering extra work on Home startup.
+   */
+  private refreshCrew(enrichment: TmdbMediaEnrichment): void {
+    if (enrichment.crewCheckedAt) {
+      return;
+    }
+
+    this.runDeduplicatedEnrichmentPatch(
+      enrichment,
+      this.crewRequests,
+      'crew',
+      async () => {
+        const result = enrichment.mediaType === 'tv'
+          ? await this.tmdbService.getTvCrew(enrichment.tmdbId)
+          : await this.tmdbService.getMovieCrew(enrichment.tmdbId);
+        if (!result.fetched) return null;
+        const patch: Partial<TmdbMediaEnrichment> = {
+          crew: result.crew,
+          crewCheckedAt: Date.now(),
+        };
+        if (enrichment.mediaType === 'movie' && !enrichment.director && result.crew?.length) {
+          const director = result.crew.find((m) => m.job.toLowerCase().includes('director'));
+          if (director) patch.director = director.name;
+        }
+        return patch;
+      },
+    );
   }
 
   private async saveAndPublishEnrichment(enrichment: TmdbMediaEnrichment): Promise<void> {
@@ -189,6 +246,12 @@ export class TmdbEnrichmentService {
           !cached.logoPath);
       if ((this.cacheService.isStale(cached) || isIncomplete) && allowBackgroundFetch && this.configService.isEnabled()) {
         this.enqueue(channel, priority);
+      } else if (
+        allowBackgroundFetch &&
+        (priority === 'urgent' || priority === 'high') &&
+        !cached.crewCheckedAt
+      ) {
+        this.refreshCrew(cached);
       }
       return cached;
     }
