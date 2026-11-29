@@ -347,7 +347,7 @@
       position: absolute;
       bottom: 88px;
       left: 24px;
-      max-width: min(360px, calc(100vw - 48px));
+      max-width: min(400px, calc(100vw - 48px));
       min-width: 210px;
       padding: 10px 14px;
       border-radius: 12px;
@@ -383,6 +383,74 @@
       opacity: 1;
       visibility: visible;
       transform: translateY(0);
+    }
+
+    .ch-banner-epg {
+      margin-top: 3px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      opacity: 0;
+      transition: opacity 0.16s ease-out;
+    }
+
+    .ch-banner-epg.epg-visible {
+      opacity: 1;
+    }
+
+    .ch-banner-epg-now-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .ch-banner-epg-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.94);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+      flex: 1;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    }
+
+    .ch-banner-epg-time {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.72);
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+    }
+
+    .ch-banner-epg-progress {
+      width: 100%;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.16);
+      overflow: hidden;
+    }
+
+    .ch-banner-epg-progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--lh-accent);
+      transition: width 0.25s ease;
+    }
+
+    .ch-banner-epg-next {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.68);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
     }
 
     /* CENTER SUBTITLE SYNC TOAST */
@@ -3206,6 +3274,16 @@
       <div class="ch-info-box">
         <span class="ch-name" id="channelBannerName"></span>
         <span class="ch-group" id="channelBannerGroup" style="display: none;"></span>
+        <div class="ch-banner-epg" id="channelBannerEpg" style="display: none;">
+          <div class="ch-banner-epg-now-row" id="channelBannerEpgNowRow" style="display: none;">
+            <span class="ch-banner-epg-title" id="channelBannerEpgTitle"></span>
+            <span class="ch-banner-epg-time" id="channelBannerEpgTime"></span>
+          </div>
+          <div class="ch-banner-epg-progress" id="channelBannerEpgProgress" style="display: none;">
+            <div class="ch-banner-epg-progress-fill" id="channelBannerEpgProgressFill"></div>
+          </div>
+          <div class="ch-banner-epg-next" id="channelBannerEpgNext" style="display: none;"></div>
+        </div>
       </div>
       <div class="ch-playing-badge"><span class="live-badge-dot"></span><span>LIVE</span></div>
     </div>
@@ -3937,7 +4015,17 @@
       const channelBannerLogoFallback = document.getElementById('channelBannerLogoFallback');
       const channelBannerName = document.getElementById('channelBannerName');
       const channelBannerGroup = document.getElementById('channelBannerGroup');
+      const channelBannerEpg = document.getElementById('channelBannerEpg');
+      const channelBannerEpgNowRow = document.getElementById('channelBannerEpgNowRow');
+      const channelBannerEpgTitle = document.getElementById('channelBannerEpgTitle');
+      const channelBannerEpgTime = document.getElementById('channelBannerEpgTime');
+      const channelBannerEpgProgress = document.getElementById('channelBannerEpgProgress');
+      const channelBannerEpgProgressFill = document.getElementById('channelBannerEpgProgressFill');
+      const channelBannerEpgNext = document.getElementById('channelBannerEpgNext');
       let channelInfoBannerTimer = null;
+      let channelBannerShownAt = 0;
+      const activeChannelEpgMap = new Map();
+      let epgBannerTickInterval = null;
 
       // NERD STATS (TECHNICAL DETAILS)
       const btnInfo = document.getElementById('btnInfo');
@@ -4016,8 +4104,16 @@
         document.body.classList.remove('mode-live', 'mode-episode');
         if (currentContentMode === 'live') {
           document.body.classList.add('mode-live');
+          if (typeof startEpgBannerTick === 'function') {
+            startEpgBannerTick();
+          }
         } else if (currentContentMode === 'episode') {
           document.body.classList.add('mode-episode');
+          if (typeof stopEpgBannerTick === 'function') {
+            stopEpgBannerTick();
+          }
+        } else if (typeof stopEpgBannerTick === 'function') {
+          stopEpgBannerTick();
         }
         if (currentContentMode !== 'episode' && typeof hideNextEpisodePreview === 'function') {
           hideNextEpisodePreview(true);
@@ -7672,6 +7768,162 @@
         }
       }
 
+      function formatEpgClock(tsSec, fallbackStr) {
+        if (typeof tsSec === 'number' && Number.isFinite(tsSec) && tsSec > 0) {
+          const d = new Date(tsSec * 1000);
+          const hh = String(d.getHours()).padStart(2, '0');
+          const mm = String(d.getMinutes()).padStart(2, '0');
+          return `${hh}:${mm}`;
+        }
+        if (typeof fallbackStr === 'string' && fallbackStr.trim()) {
+          const parts = fallbackStr.split(',');
+          return parts[parts.length - 1].trim();
+        }
+        return '';
+      }
+
+      function getValidChannelEpg(channelId) {
+        if (channelId == null) return null;
+        const entry = activeChannelEpgMap.get(String(channelId));
+        if (!entry) return null;
+        const nowSec = Math.floor(Date.now() / 1000);
+        let current = entry.current || null;
+        if (
+          current &&
+          (current.start_timestamp == null ||
+            current.stop_timestamp == null ||
+            nowSec < current.start_timestamp ||
+            nowSec >= current.stop_timestamp)
+        ) {
+          current = null;
+          entry.current = null;
+        }
+        let next = entry.next || null;
+        if (next && next.stop_timestamp != null && nowSec >= next.stop_timestamp) {
+          next = null;
+          entry.next = null;
+        }
+        return current || next ? { current, next } : null;
+      }
+
+      function clearChannelBannerEpg() {
+        if (!channelBannerEpg) return;
+        channelBannerEpg.classList.remove('epg-visible');
+        channelBannerEpg.style.display = 'none';
+        if (channelBannerEpgNowRow) channelBannerEpgNowRow.style.display = 'none';
+        if (channelBannerEpgTitle) channelBannerEpgTitle.textContent = '';
+        if (channelBannerEpgTime) channelBannerEpgTime.textContent = '';
+        if (channelBannerEpgProgress) channelBannerEpgProgress.style.display = 'none';
+        if (channelBannerEpgProgressFill) channelBannerEpgProgressFill.style.width = '0%';
+        if (channelBannerEpgNext) {
+          channelBannerEpgNext.textContent = '';
+          channelBannerEpgNext.style.display = 'none';
+        }
+      }
+
+      function renderChannelBannerEpg(epgData, animateFade = false) {
+        if (!channelBannerEpg) return false;
+        const current = epgData?.current || null;
+        const next = epgData?.next || null;
+        if (!current && !next) {
+          clearChannelBannerEpg();
+          return false;
+        }
+
+        if (current && channelBannerEpgNowRow && channelBannerEpgTitle) {
+          channelBannerEpgTitle.textContent = current.title || '';
+          const startStr = formatEpgClock(current.start_timestamp, current.start_time);
+          const endStr = formatEpgClock(current.stop_timestamp, current.end_time);
+          const timeText = startStr && endStr ? `${startStr}–${endStr}` : (startStr || endStr || '');
+          if (channelBannerEpgTime) {
+            channelBannerEpgTime.textContent = timeText;
+            channelBannerEpgTime.style.display = timeText ? '' : 'none';
+          }
+          channelBannerEpgNowRow.style.display = 'flex';
+
+          if (channelBannerEpgProgress && channelBannerEpgProgressFill) {
+            if (
+              typeof current.start_timestamp === 'number' &&
+              typeof current.stop_timestamp === 'number' &&
+              current.stop_timestamp > current.start_timestamp
+            ) {
+              const nowSec = Math.floor(Date.now() / 1000);
+              const pct = Math.min(
+                100,
+                Math.max(
+                  0,
+                  Math.round(
+                    ((nowSec - current.start_timestamp) /
+                      (current.stop_timestamp - current.start_timestamp)) *
+                      100
+                  )
+                )
+              );
+              channelBannerEpgProgressFill.style.width = `${pct}%`;
+              channelBannerEpgProgress.style.display = '';
+            } else {
+              channelBannerEpgProgressFill.style.width = '0%';
+              channelBannerEpgProgress.style.display = 'none';
+            }
+          }
+        } else {
+          if (channelBannerEpgNowRow) channelBannerEpgNowRow.style.display = 'none';
+          if (channelBannerEpgProgress) channelBannerEpgProgress.style.display = 'none';
+        }
+
+        if (next && channelBannerEpgNext) {
+          const nextStart = formatEpgClock(next.start_timestamp, next.start_time);
+          channelBannerEpgNext.textContent = nextStart
+            ? `Next: ${next.title || ''} (${nextStart})`
+            : `Next: ${next.title || ''}`;
+          channelBannerEpgNext.style.display = '';
+        } else if (channelBannerEpgNext) {
+          channelBannerEpgNext.textContent = '';
+          channelBannerEpgNext.style.display = 'none';
+        }
+
+        channelBannerEpg.style.display = 'flex';
+        if (animateFade && !channelBannerEpg.classList.contains('epg-visible')) {
+          void channelBannerEpg.offsetWidth;
+          channelBannerEpg.classList.add('epg-visible');
+        } else {
+          channelBannerEpg.classList.add('epg-visible');
+        }
+        return true;
+      }
+
+      function runEpgBannerTick() {
+        if (currentContentMode !== 'live') return;
+        const activeId = channelSwitcherState.currentChannelId ?? currentActiveChannelId;
+        if (activeId == null) return;
+        const valid = getValidChannelEpg(activeId);
+        if (channelInfoBanner && channelInfoBanner.classList.contains('visible')) {
+          renderChannelBannerEpg(valid, false);
+        }
+      }
+
+      function startEpgBannerTick() {
+        if (epgBannerTickInterval !== null) return;
+        epgBannerTickInterval = setInterval(runEpgBannerTick, 30000);
+      }
+
+      function stopEpgBannerTick() {
+        if (epgBannerTickInterval !== null) {
+          clearInterval(epgBannerTickInterval);
+          epgBannerTickInterval = null;
+        }
+      }
+
+      function scheduleBannerAutoHide(durationMs) {
+        clearTimeout(channelInfoBannerTimer);
+        channelInfoBannerTimer = setTimeout(() => {
+          if (channelInfoBanner) {
+            channelInfoBanner.classList.remove('visible');
+          }
+          channelInfoBannerTimer = null;
+        }, durationMs);
+      }
+
       function hideChannelInfoBanner() {
         clearTimeout(channelInfoBannerTimer);
         channelInfoBannerTimer = null;
@@ -7722,16 +7974,17 @@
           }
         }
 
+        clearChannelBannerEpg();
+        const hasEpg = renderChannelBannerEpg(getValidChannelEpg(ch.id), false);
+
+        channelBannerShownAt = Date.now();
         channelInfoBanner.classList.add('visible');
-        clearTimeout(channelInfoBannerTimer);
-        channelInfoBannerTimer = setTimeout(() => {
-          channelInfoBanner.classList.remove('visible');
-          channelInfoBannerTimer = null;
-        }, 2800);
+        scheduleBannerAutoHide(hasEpg ? 4000 : 2800);
       }
 
       function selectChannel(ch) {
         if (!ch || ch.id == null) return;
+        clearChannelBannerEpg();
         if (channelSwitcherState.currentChannelId != null && ch.id !== channelSwitcherState.currentChannelId) {
           const outgoing = findKnownChannelById(channelSwitcherState.currentChannelId);
           if (outgoing && outgoing.id !== ch.id) {
@@ -9651,6 +9904,28 @@
         }
       });
 
+      tauriListen('embedded-player-epg-data', (event) => {
+        if (currentContentMode !== 'live') return;
+        const payload = event?.payload;
+        if (!payload || payload.channelId == null) return;
+        const activeId = channelSwitcherState.currentChannelId ?? currentActiveChannelId;
+        if (activeId == null || String(payload.channelId) !== String(activeId)) {
+          return;
+        }
+        activeChannelEpgMap.set(String(payload.channelId), {
+          channelId: payload.channelId,
+          current: payload.current || null,
+          next: payload.next || null,
+        });
+        if (channelInfoBanner && channelInfoBanner.classList.contains('visible')) {
+          const valid = getValidChannelEpg(payload.channelId);
+          const hasEpg = renderChannelBannerEpg(valid, true);
+          const targetDuration = hasEpg ? 4000 : 2800;
+          const remaining = Math.max(0, targetDuration - (Date.now() - channelBannerShownAt));
+          scheduleBannerAutoHide(remaining);
+        }
+      });
+
       tauriListen('embedded-player-started', (event) => {
         isLiveReconnecting = false;
         isLiveFailedIdle = false;
@@ -9791,6 +10066,9 @@
         hideUpNextCard(false);
         hideMovieRecsCard(false);
         hideChannelInfoBanner();
+        clearChannelBannerEpg();
+        activeChannelEpgMap.clear();
+        stopEpgBannerTick();
         if (contextualSelection) {
           applyContextualSelectionUI(contextualSelection, false);
           contextualSelection = null;

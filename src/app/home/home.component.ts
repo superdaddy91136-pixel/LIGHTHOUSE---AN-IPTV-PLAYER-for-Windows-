@@ -54,7 +54,7 @@ import {
   formatPlayerEpisodeLabel,
   isEpisodicOrTvContent,
 } from '../utils/media-presentation';
-import { EpgQueueManager } from '../channel-tile/channel-tile.component';
+import { EpgQueueManager } from '../services/epg-queue-manager';
 import { PinService } from '../services/pin.service';
 import { EmbeddedPlayerService } from '../services/embedded-player.service';
 import { MovieDetailService } from '../services/movie-detail.service';

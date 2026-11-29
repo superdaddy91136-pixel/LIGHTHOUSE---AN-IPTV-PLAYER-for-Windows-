@@ -5,6 +5,8 @@ import { emit, listen, UnlistenFn } from '@tauri-apps/api/event';
 import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
 import { filter } from 'rxjs/operators';
 import { Channel } from '../models/channel';
+import { EPG } from '../models/epg';
+import { EpgQueueManager, NowNextEpg } from './epg-queue-manager';
 import { MediaType } from '../models/mediaType';
 import { ViewMode } from '../models/viewMode';
 import { SortType } from '../models/sortType';
@@ -221,6 +223,9 @@ export class EmbeddedPlayerService implements OnDestroy {
   private liveChannels: SwitcherChannelData[] = [];
   private currentGroupId?: number;
   private onSwitchChannelCallback?: (channel: Channel) => void | Promise<void>;
+  private epgRequestSeq: number = 0;
+  private epgDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private epgBoundaryTimer: ReturnType<typeof setTimeout> | null = null;
 
   private unlistenStopped?: UnlistenFn;
   private unlistenFullscreen?: UnlistenFn;
@@ -1183,6 +1188,9 @@ export class EmbeddedPlayerService implements OnDestroy {
   public async stopPlayer(): Promise<void> {
     this.isStoppingPlayer = true;
     this.cancelPendingReconnect(true);
+    this.epgRequestSeq++;
+    this.clearActiveChannelEpgTimers();
+    this.emitActiveChannelEpg(undefined, null, null);
     try {
       this.cleanupVideoResizeObserver();
       this.removeKeyHandler();
@@ -1423,10 +1431,15 @@ export class EmbeddedPlayerService implements OnDestroy {
       }
 
       if (this.currentMode === 'episode') {
+        this.clearActiveChannelEpgTimers();
+        this.epgRequestSeq++;
         this.emitEpisodesData();
       } else if (this.currentMode === 'live') {
         this.emitChannelsData();
+        this.scheduleActiveChannelEpg(playChannel);
       } else if (this.currentMode === 'movie') {
+        this.clearActiveChannelEpgTimers();
+        this.epgRequestSeq++;
         this.emitMovieRecommendations(playChannel).catch(console.warn);
       }
 
@@ -1844,6 +1857,118 @@ export class EmbeddedPlayerService implements OnDestroy {
     }
 
     this.emitChannelsData();
+    this.scheduleActiveChannelEpg(playChannel);
+  }
+
+  private clearActiveChannelEpgTimers(): void {
+    if (this.epgDebounceTimer !== null) {
+      clearTimeout(this.epgDebounceTimer);
+      this.epgDebounceTimer = null;
+    }
+    if (this.epgBoundaryTimer !== null) {
+      clearTimeout(this.epgBoundaryTimer);
+      this.epgBoundaryTimer = null;
+    }
+  }
+
+  private emitActiveChannelEpg(
+    channelId: number | undefined,
+    current: EPG | null,
+    next: EPG | null,
+  ): void {
+    emit('embedded-player-epg-data', {
+      channelId,
+      current,
+      next,
+    }).catch(console.warn);
+  }
+
+  private scheduleEpgBoundaryRefresh(channel: Channel, data: NowNextEpg, seq: number): void {
+    if (this.epgBoundaryTimer !== null) {
+      clearTimeout(this.epgBoundaryTimer);
+      this.epgBoundaryTimer = null;
+    }
+    const nowMs = Date.now();
+    const candidates: number[] = [];
+    if (data.current?.stop_timestamp != null) {
+      candidates.push(data.current.stop_timestamp * 1000);
+    }
+    if (data.next?.start_timestamp != null) {
+      candidates.push(data.next.start_timestamp * 1000);
+    }
+    const nextBoundaryMs = candidates
+      .filter((ts) => Number.isFinite(ts) && ts > nowMs)
+      .reduce((min, ts) => Math.min(min, ts), Infinity);
+    if (!Number.isFinite(nextBoundaryMs)) {
+      return;
+    }
+    const delayMs = Math.min(2_147_483_647, Math.max(250, nextBoundaryMs - nowMs + 250));
+    this.epgBoundaryTimer = setTimeout(() => {
+      this.epgBoundaryTimer = null;
+      if (
+        !this.isPlayingEmbedded ||
+        this.currentMode !== 'live' ||
+        seq !== this.epgRequestSeq ||
+        this.currentChannel?.id !== channel.id
+      ) {
+        return;
+      }
+      void this.fetchAndEmitActiveChannelEpg(channel, seq);
+    }, delayMs);
+  }
+
+  private async fetchAndEmitActiveChannelEpg(channel: Channel, seq: number): Promise<void> {
+    if (
+      !this.isPlayingEmbedded ||
+      this.currentMode !== 'live' ||
+      seq !== this.epgRequestSeq ||
+      channel?.id == null ||
+      this.currentChannel?.id !== channel.id
+    ) {
+      return;
+    }
+    if (!channel.stream_id || channel.stream_id <= 0) {
+      this.emitActiveChannelEpg(channel.id, null, null);
+      return;
+    }
+    let result: NowNextEpg = { current: null, next: null };
+    try {
+      result = await EpgQueueManager.getNowNextForChannel(channel);
+    } catch {
+      result = { current: null, next: null };
+    }
+    if (
+      !this.isPlayingEmbedded ||
+      this.currentMode !== 'live' ||
+      seq !== this.epgRequestSeq ||
+      this.currentChannel?.id !== channel.id
+    ) {
+      return;
+    }
+    this.emitActiveChannelEpg(channel.id, result.current, result.next);
+    this.scheduleEpgBoundaryRefresh(channel, result, seq);
+  }
+
+  private scheduleActiveChannelEpg(channel: Channel | undefined): void {
+    this.clearActiveChannelEpgTimers();
+    const seq = ++this.epgRequestSeq;
+    if (!this.isPlayingEmbedded || this.currentMode !== 'live' || channel?.id == null) {
+      return;
+    }
+    if (!channel.stream_id || channel.stream_id <= 0) {
+      this.emitActiveChannelEpg(channel.id, null, null);
+      return;
+    }
+    const cached = EpgQueueManager.getCachedNowNext(channel.id);
+    if (cached !== undefined) {
+      this.emitActiveChannelEpg(channel.id, cached.current, cached.next);
+      this.scheduleEpgBoundaryRefresh(channel, cached, seq);
+      return;
+    }
+    this.epgDebounceTimer = setTimeout(() => {
+      this.epgDebounceTimer = null;
+      void this.fetchAndEmitActiveChannelEpg(channel, seq);
+    }, 150);
   }
 
   public async loadEpisodesForSeason(seasonId: number, seasonNum: number): Promise<void> {
@@ -3674,6 +3799,8 @@ export class EmbeddedPlayerService implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.epgRequestSeq++;
+    this.clearActiveChannelEpgTimers();
     this.cancelPendingReconnect(false);
     if (this.routerSubscription) {
       this.routerSubscription.unsubscribe();

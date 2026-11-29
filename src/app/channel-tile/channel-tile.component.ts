@@ -4,6 +4,7 @@ import {
   Component,
   EventEmitter,
   Input,
+  NgZone,
   OnChanges,
   OnDestroy,
   OnInit,
@@ -40,118 +41,7 @@ import { EmbeddedPlayerService } from "../services/embedded-player.service";
 import { FavoritesService } from "../services/favorites.service";
 import { NavTab } from "../models/navTab";
 import { cleanMediaTitle } from "../utils/media-presentation";
-
-/**
- * Concurrency-limited background EPG queue manager.
- * Prevents flooding network and CPU with 50-100 simultaneous requests.
- * Caches program info and prioritizes currently visible channels.
- */
-export class EpgQueueManager {
-  private static cache = new Map<number, { epg: EPG | null; timestamp: number }>();
-  private static inFlight = new Map<number, Promise<EPG | null>>();
-  private static queue: { channel: Channel; resolve: (val: EPG | null) => void; shouldFetch?: () => boolean }[] = [];
-  private static activeCount = 0;
-  private static readonly MAX_CONCURRENT = 2;
-  private static readonly CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-  private static isPaused = false;
-
-  static setPaused(paused: boolean): void {
-    this.isPaused = paused;
-    if (paused) {
-      this.clearQueue();
-    } else {
-      this.processNext();
-    }
-  }
-
-  static getCached(channelId: number): EPG | null | undefined {
-    const entry = this.cache.get(channelId);
-    if (!entry) return undefined;
-    if (Date.now() - entry.timestamp > this.CACHE_TTL_MS) {
-      this.cache.delete(channelId);
-      return undefined;
-    }
-    return entry.epg;
-  }
-
-  static requestEpg(channel: Channel, shouldFetch?: () => boolean): Promise<EPG | null> {
-    if (!channel.id) return Promise.resolve(null);
-    const cached = this.getCached(channel.id);
-    if (cached !== undefined) {
-      return Promise.resolve(cached);
-    }
-    if (this.isPaused) {
-      return Promise.resolve(null);
-    }
-    if (this.inFlight.has(channel.id)) {
-      return this.inFlight.get(channel.id)!;
-    }
-
-    const promise = new Promise<EPG | null>((resolve) => {
-      // Prioritize recently requested (LIFO so visible channels jump ahead of scrolled-past ones)
-      this.queue.unshift({ channel, resolve, shouldFetch });
-      this.processNext();
-    });
-
-    this.inFlight.set(channel.id, promise);
-    return promise;
-  }
-
-  static clearQueue(): void {
-    const pending = this.queue.splice(0, this.queue.length);
-    for (const item of pending) {
-      if (item.channel.id != null) {
-        this.inFlight.delete(item.channel.id);
-      }
-      item.resolve(null);
-    }
-  }
-
-  private static processNext(): void {
-    if (this.isPaused || this.activeCount >= this.MAX_CONCURRENT || this.queue.length === 0) {
-      return;
-    }
-
-    let item = this.queue.shift();
-    while (item && item.shouldFetch && !item.shouldFetch()) {
-      if (item.channel.id != null) {
-        this.inFlight.delete(item.channel.id);
-      }
-      item.resolve(null);
-      item = this.queue.shift();
-    }
-    if (!item) return;
-
-    this.activeCount++;
-    const { channel, resolve } = item;
-
-    invoke('get_epg', { channel })
-      .then((data: any) => {
-        const epgList = (data as EPG[]) || [];
-        let current: EPG | null = null;
-        if (epgList.length > 0) {
-          const now = Math.floor(Date.now() / 1000);
-          current =
-            epgList.find((p) => p.now_playing) ||
-            epgList.find((p) => p.start_timestamp <= now) ||
-            epgList[0] ||
-            null;
-        }
-        this.cache.set(channel.id!, { epg: current, timestamp: Date.now() });
-        this.inFlight.delete(channel.id!);
-        resolve(current);
-      })
-      .catch(() => {
-        this.cache.set(channel.id!, { epg: null, timestamp: Date.now() });
-        this.inFlight.delete(channel.id!);
-        resolve(null);
-      })
-      .finally(() => {
-        this.activeCount--;
-        this.processNext();
-      });
-  }
-}
+import { EpgQueueManager } from "../services/epg-queue-manager";
 
 @Component({
   selector: "app-channel-tile",
@@ -171,6 +61,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
     public embeddedPlayer: EmbeddedPlayerService,
     private favoritesService: FavoritesService,
     private cdr: ChangeDetectorRef,
+    private ngZone: NgZone,
   ) { }
   @Input() channel?: Channel;
   @Input() id!: number;
@@ -196,6 +87,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   fade = false;
   nowPlayingEpg?: EPG;
   private isDestroyed = false;
+  private unsubEpgTick?: () => void;
 
   // Precomputed properties to avoid thousands of template method calls per second
   cleanTitle: string = '';
@@ -210,8 +102,6 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   isMovieTile: boolean = false;
 
   static brokenImages: Set<string> = new Set();
-  static epgCache: Map<number, EPG | null> = new Map();
-  static epgInFlight: Set<number> = new Set();
 
   ngOnInit(): void {
     this.updateChannelState();
@@ -228,7 +118,8 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
         }
       }),
     );
-    if ((this.isLivestreamChannel || this.isLiveTvMode) && !this.isGroupTile && this.showEPG()) {
+    this.syncEpgTickSubscription();
+    if (this.isEpgEligible()) {
       this.loadNowPlayingEPG();
     }
   }
@@ -243,6 +134,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
 
       // If channel ID is identical, keep existing EPG and image state intact (prevents layout shifts & flickering)
       if (prev && curr && prev.id === curr.id) {
+        this.syncEpgTickSubscription();
         this.cdr.markForCheck();
         return;
       }
@@ -257,7 +149,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
           this.nowPlayingEpg = undefined;
           this.epgTimeDisplay = '';
           this.epgProgress = 0;
-          if ((this.isLivestreamChannel || this.isLiveTvMode) && !this.isGroupTile && this.showEPG()) {
+          if (this.isEpgEligible()) {
             this.loadNowPlayingEPG();
           }
         }
@@ -267,6 +159,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
         this.epgProgress = 0;
       }
     }
+    this.syncEpgTickSubscription();
     this.cdr.markForCheck();
   }
 
@@ -569,16 +462,61 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
     return true;
   }
 
-  async loadNowPlayingEPG() {
-    if (this.isDestroyed || !this.channel?.id || !this.showEPG() || !this.channel.stream_id) return;
-    const channelId = this.channel.id;
-    try {
-      const current = await EpgQueueManager.requestEpg(this.channel, () => !this.isDestroyed);
-      if (!this.isDestroyed && this.channel?.id === channelId) {
-        this.nowPlayingEpg = current || undefined;
-        this.updateEpgDisplay();
-        this.cdr.markForCheck();
+  private isEpgEligible(): boolean {
+    return (
+      !this.isDestroyed &&
+      !!this.channel?.id &&
+      !!this.channel?.stream_id &&
+      (this.isLivestreamChannel || this.isLiveTvMode) &&
+      !this.isGroupTile &&
+      this.showEPG()
+    );
+  }
+
+  private syncEpgTickSubscription(): void {
+    if (this.isEpgEligible()) {
+      if (!this.unsubEpgTick) {
+        this.unsubEpgTick = EpgQueueManager.subscribeTick(() => this.onEpgTick(), this.ngZone);
       }
+    } else if (this.unsubEpgTick) {
+      this.unsubEpgTick();
+      this.unsubEpgTick = undefined;
+    }
+  }
+
+  private onEpgTick(): boolean {
+    if (this.isDestroyed || !this.nowPlayingEpg) return false;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      this.nowPlayingEpg.stop_timestamp != null &&
+      nowSec >= this.nowPlayingEpg.stop_timestamp
+    ) {
+      if (!EpgQueueManager.isQueuePaused()) {
+        void this.loadNowPlayingEPG();
+      }
+      return false;
+    }
+    const prevProgress = this.epgProgress;
+    this.updateEpgDisplay();
+    if (this.epgProgress !== prevProgress) {
+      this.cdr.markForCheck();
+      return true;
+    }
+    return false;
+  }
+
+  async loadNowPlayingEPG() {
+    if (!this.isEpgEligible()) return;
+    const channelId = this.channel!.id!;
+    try {
+      const current = await EpgQueueManager.requestEpg(this.channel!, () => !this.isDestroyed);
+      this.ngZone.run(() => {
+        if (!this.isDestroyed && this.channel?.id === channelId) {
+          this.nowPlayingEpg = current || undefined;
+          this.updateEpgDisplay();
+          this.cdr.markForCheck();
+        }
+      });
     } catch {
       // Ignored
     }
@@ -600,16 +538,21 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
       this.epgTimeDisplay = '';
     }
 
-    if (this.nowPlayingEpg.start_timestamp) {
+    if (
+      this.nowPlayingEpg.start_timestamp != null &&
+      this.nowPlayingEpg.stop_timestamp != null &&
+      this.nowPlayingEpg.stop_timestamp > this.nowPlayingEpg.start_timestamp
+    ) {
       const nowSec = Math.floor(Date.now() / 1000);
       const start = this.nowPlayingEpg.start_timestamp;
+      const stop = this.nowPlayingEpg.stop_timestamp;
       if (nowSec <= start) {
         this.epgProgress = 0;
+      } else if (nowSec >= stop) {
+        this.epgProgress = 100;
       } else {
-        const defaultEnd = start + 3600;
-        const elapsed = nowSec - start;
-        const total = defaultEnd - start;
-        this.epgProgress = Math.min(100, Math.max(5, Math.round((elapsed / total) * 100)));
+        const pct = Math.round(((nowSec - start) / (stop - start)) * 100);
+        this.epgProgress = Math.min(100, Math.max(0, pct));
       }
     } else {
       this.epgProgress = 0;
@@ -809,6 +752,8 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
 
   ngOnDestroy() {
     this.isDestroyed = true;
+    this.unsubEpgTick?.();
+    this.unsubEpgTick = undefined;
     this.subscriptions.forEach((x) => x.unsubscribe());
   }
 }

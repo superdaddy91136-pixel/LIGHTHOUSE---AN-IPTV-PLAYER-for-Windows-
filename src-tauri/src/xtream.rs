@@ -1242,9 +1242,27 @@ pub async fn get_epg(channel: Channel) -> Result<Vec<EPG>> {
     let current_time = Local::now();
     let mut otv_epgs = Vec::new();
     for item in epg.epg_listings {
-        let item = xtream_epg_to_epg(item, &url, &stream_id)?;
-        if is_valid_epg(&item, &current_time)? {
-            otv_epgs.push(item);
+        let item = match xtream_epg_to_epg(item, &url, &stream_id) {
+            Ok(item) => item,
+            Err(e) => {
+                ::log::debug!(
+                    "Skipping invalid EPG entry for stream {}: {:?}",
+                    stream_id,
+                    e
+                );
+                continue;
+            }
+        };
+        match is_valid_epg(&item, &current_time) {
+            Ok(true) => otv_epgs.push(item),
+            Ok(false) => {}
+            Err(e) => {
+                ::log::debug!(
+                    "Skipping EPG entry with invalid timestamp for stream {}: {:?}",
+                    stream_id,
+                    e
+                );
+            }
         }
     }
     Ok(otv_epgs)
@@ -1258,22 +1276,62 @@ fn is_valid_epg(epg: &EPG, now: &DateTime<Local>) -> Result<bool> {
     Ok(true)
 }
 
+fn decode_epg_text(raw: String, field: &str, stream_id: &str) -> Result<String> {
+    match BASE64_STANDARD.decode(&raw) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(decoded) => Ok(decoded),
+            Err(e) => {
+                ::log::debug!(
+                    "Invalid UTF-8 in base64-decoded EPG {} for stream {}: {}",
+                    field,
+                    stream_id,
+                    e
+                );
+                Err(e.into())
+            }
+        },
+        Err(e) => {
+            if raw
+                .chars()
+                .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+            {
+                ::log::debug!(
+                    "EPG {} for stream {} is not valid base64 ({}); falling back to raw text",
+                    field,
+                    stream_id,
+                    e
+                );
+                Ok(raw)
+            } else {
+                ::log::debug!(
+                    "Skipping invalid non-base64 EPG {} with control chars for stream {}: {}",
+                    field,
+                    stream_id,
+                    e
+                );
+                Err(e.into())
+            }
+        }
+    }
+}
+
 fn xtream_epg_to_epg(epg: XtreamEPGItem, url: &Url, stream_id: &str) -> Result<EPG> {
     let start_timestamp =
         get_serde_json_i64(&epg.start_timestamp).context("no valid start timestamp")?;
+    let stop_timestamp =
+        get_serde_json_i64(&epg.stop_timestamp).context("no valid end timestamp")?;
     Ok(EPG {
         epg_id: get_serde_json_string(&epg.id).context("no epg id")?,
-        title: String::from_utf8(BASE64_STANDARD.decode(&epg.title)?)?,
-        description: String::from_utf8(BASE64_STANDARD.decode(&epg.description)?)?,
+        title: decode_epg_text(epg.title, "title", stream_id)?,
+        description: decode_epg_text(epg.description, "description", stream_id)?,
         start_time: get_local_time(start_timestamp)?
             .format("%B %d, %H:%M")
             .to_string(),
-        end_time: get_local_time(
-            get_serde_json_i64(&epg.stop_timestamp).context("no valid end timestamp")?,
-        )?
-        .format("%B %d, %H:%M")
-        .to_string(),
+        end_time: get_local_time(stop_timestamp)?
+            .format("%B %d, %H:%M")
+            .to_string(),
         start_timestamp,
+        stop_timestamp,
         timeshift_url: if epg.has_archive == 1 {
             Some(get_timeshift_url(
                 url.clone(),
