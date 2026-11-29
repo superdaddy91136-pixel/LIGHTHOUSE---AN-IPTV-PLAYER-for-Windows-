@@ -541,6 +541,37 @@
       z-index: 1;
     }
 
+    .progress-rebuffer {
+      position: absolute;
+      inset: 0;
+      border-radius: 2px;
+      overflow: hidden;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+      z-index: 1;
+    }
+
+    .progress-track.is-rebuffering .progress-rebuffer {
+      opacity: 1;
+    }
+
+    .progress-rebuffer::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: -40%;
+      width: 40%;
+      height: 100%;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.72), transparent);
+      animation: progressRebufferSweep 1.1s ease-in-out infinite;
+    }
+
+    @keyframes progressRebufferSweep {
+      0% { transform: translateX(0%); }
+      100% { transform: translateX(350%); }
+    }
+
     .progress-fill {
       position: absolute;
       top: 0;
@@ -689,6 +720,7 @@
 
     /* SEEK ROW & REMAINING TIME */
     .seek-row {
+      position: relative;
       display: flex;
       align-items: center;
       gap: 16px;
@@ -712,6 +744,43 @@
       text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85);
       min-width: 65px;
       text-align: right;
+    }
+
+    .rebuffer-pill {
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 4px);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.9);
+      white-space: nowrap;
+      user-select: none;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 0.15s ease, visibility 0.15s ease;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    }
+
+    .seek-row.is-rebuffering .rebuffer-pill {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    .rebuffer-spinner {
+      width: 11px;
+      height: 11px;
+      border: 2px solid rgba(255, 255, 255, 0.28);
+      border-top-color: rgba(255, 255, 255, 0.95);
+      border-radius: 50%;
+      animation: rebufferSpin 0.75s linear infinite;
+    }
+
+    @keyframes rebufferSpin {
+      to { transform: rotate(360deg); }
     }
 
     /* VERTICAL VOLUME CONTROL */
@@ -3146,13 +3215,15 @@
       <!-- PROGRESS / SEEK BAR & REMAINING TIME -->
       <div class="seek-row" id="seekRow">
         <div class="progress-bar-wrap" id="progressWrap">
-          <div class="progress-track">
+          <div class="progress-track" id="progressTrack">
             <div class="progress-buffer" id="progressBuffer"></div>
+            <div class="progress-rebuffer" id="progressRebuffer"></div>
             <div class="progress-fill" id="progressFill"></div>
             <div class="progress-thumb" id="progressThumb"></div>
           </div>
           <div class="time-tooltip" id="timeTooltip">00:00</div>
         </div>
+        <div class="rebuffer-pill" id="rebufferPill"><span class="rebuffer-spinner"></span><span id="rebufferText">Buffering…</span></div>
         <div class="remaining-time-display" id="remainingTimeDisplay">00:00</div>
       </div>
 
@@ -3626,6 +3697,12 @@
       let cachedDuration = 0;
       let demuxerCacheDuration = 0;
       let cachedEnd = null;
+      let pausedForCache = false;
+      let cacheBufferingState = null;
+      let trackSwitchRebufferPending = false;
+      let trackSwitchCacheDropped = false;
+      let trackSwitchGraceTimer = null;
+      let rebufferSafetyTimer = null;
       let currentActiveChannelId = null;
       let currentPlaybackSessionId = 0;
       let isMediaLoaded = false;
@@ -3755,10 +3832,13 @@
       let isLiveFailedIdle = false;
       let isReconnectToastActive = false;
 
+      const seekRow = document.getElementById('seekRow');
       const progressWrap = document.getElementById('progressWrap');
+      const progressTrack = document.getElementById('progressTrack');
       const progressBuffer = document.getElementById('progressBuffer');
       const progressFill = document.getElementById('progressFill');
       const progressThumb = document.getElementById('progressThumb');
+      const rebufferText = document.getElementById('rebufferText');
       const timeTooltip = document.getElementById('timeTooltip');
       const remainingTimeDisplay = document.getElementById('remainingTimeDisplay');
 
@@ -4113,6 +4193,19 @@
           }
         }
         updateBufferedUI();
+        if (
+          trackSwitchRebufferPending &&
+          (data['eof-cached'] === true || data['eof'] === true) &&
+          (trackSwitchCacheDropped || (duration > 0 && currentTime >= duration - REBUFFER_RECOVERY_SECS - 0.5))
+        ) {
+          trackSwitchRebufferPending = false;
+          trackSwitchCacheDropped = false;
+          if (trackSwitchGraceTimer) {
+            clearTimeout(trackSwitchGraceTimer);
+            trackSwitchGraceTimer = null;
+          }
+          updateRebufferUI();
+        }
       }
 
       function updateBufferedUI() {
@@ -4141,6 +4234,110 @@
         bufferPct = Math.max(playedPct, bufferPct);
 
         progressBuffer.style.width = `${bufferPct}%`;
+      }
+
+      const REBUFFER_RECOVERY_SECS = 2;
+      const REBUFFER_SAFETY_TIMEOUT_MS = 10000;
+      const TRACK_SWITCH_GRACE_MS = 2000;
+
+      function updateRebufferUI() {
+        const hasKnownDuration = currentContentMode !== 'live' && duration > 0;
+        const trackRebufferActive =
+          hasKnownDuration &&
+          trackSwitchRebufferPending &&
+          typeof demuxerCacheDuration === 'number' &&
+          demuxerCacheDuration < REBUFFER_RECOVERY_SECS;
+        const shouldShow =
+          !isPaused &&
+          currentContentMode !== 'live' &&
+          (pausedForCache || trackRebufferActive);
+
+        if (progressTrack) {
+          progressTrack.classList.toggle('is-rebuffering', shouldShow);
+        }
+        if (seekRow) {
+          seekRow.classList.toggle('is-rebuffering', shouldShow);
+        }
+        if (rebufferText) {
+          if (pausedForCache && typeof cacheBufferingState === 'number' && cacheBufferingState >= 0 && cacheBufferingState < 100) {
+            rebufferText.textContent = `Buffering ${Math.round(cacheBufferingState)}%`;
+          } else {
+            rebufferText.textContent = 'Buffering…';
+          }
+        }
+
+        // Safety timeout applies strictly to the track-switch heuristic, never to real paused-for-cache stalls.
+        if (trackRebufferActive) {
+          if (!rebufferSafetyTimer) {
+            rebufferSafetyTimer = setTimeout(() => {
+              rebufferSafetyTimer = null;
+              trackSwitchRebufferPending = false;
+              trackSwitchCacheDropped = false;
+              if (trackSwitchGraceTimer) {
+                clearTimeout(trackSwitchGraceTimer);
+                trackSwitchGraceTimer = null;
+              }
+              updateRebufferUI();
+            }, REBUFFER_SAFETY_TIMEOUT_MS);
+          }
+        } else if (rebufferSafetyTimer) {
+          clearTimeout(rebufferSafetyTimer);
+          rebufferSafetyTimer = null;
+        }
+      }
+
+      function clearRebufferState() {
+        pausedForCache = false;
+        cacheBufferingState = null;
+        trackSwitchRebufferPending = false;
+        trackSwitchCacheDropped = false;
+        if (trackSwitchGraceTimer) {
+          clearTimeout(trackSwitchGraceTimer);
+          trackSwitchGraceTimer = null;
+        }
+        if (rebufferSafetyTimer) {
+          clearTimeout(rebufferSafetyTimer);
+          rebufferSafetyTimer = null;
+        }
+        updateRebufferUI();
+      }
+
+      function beginTrackSwitchRebuffer() {
+        if (!isMediaLoaded || currentContentMode === 'live' || !duration || duration <= 0 || isPaused) {
+          return;
+        }
+        trackSwitchRebufferPending = true;
+        trackSwitchCacheDropped = typeof demuxerCacheDuration === 'number' && demuxerCacheDuration < REBUFFER_RECOVERY_SECS;
+        if (trackSwitchGraceTimer) {
+          clearTimeout(trackSwitchGraceTimer);
+          trackSwitchGraceTimer = null;
+        }
+        if (!trackSwitchCacheDropped) {
+          trackSwitchGraceTimer = setTimeout(() => {
+            trackSwitchGraceTimer = null;
+            if (!trackSwitchCacheDropped) {
+              trackSwitchRebufferPending = false;
+              updateRebufferUI();
+            }
+          }, TRACK_SWITCH_GRACE_MS);
+        }
+        updateRebufferUI();
+      }
+
+      function handleDemuxerCacheDurationUpdate(val) {
+        if (trackSwitchRebufferPending && typeof val === 'number') {
+          if (val < REBUFFER_RECOVERY_SECS) {
+            trackSwitchCacheDropped = true;
+            if (trackSwitchGraceTimer) {
+              clearTimeout(trackSwitchGraceTimer);
+              trackSwitchGraceTimer = null;
+            }
+          } else if (trackSwitchCacheDropped) {
+            trackSwitchRebufferPending = false;
+            trackSwitchCacheDropped = false;
+          }
+        }
+        updateRebufferUI();
       }
 
       function getSavedPlaybackStateForChannel(chId) {
@@ -5190,6 +5387,9 @@
         const target = (trackId === 'no' || trackId === false) ? 'no' : trackId;
         currentAid = target;
         renderTracks();
+        if (String(target) !== String(prevAid)) {
+          beginTrackSwitchRebuffer();
+        }
         const reqId = ++trackRequestIdSeq;
         pendingTrackRequests[reqId] = { type: 'aid', prev: prevAid, target: target };
         sendMpv(['set_property', 'aid', target], reqId);
@@ -5208,6 +5408,11 @@
           }
         }
         renderTracks();
+        const resolvedTrack = trackObj || tracks.find((t) => t.type === 'sub' && String(t.id) === String(target));
+        const isExternal = !!(resolvedTrack && (resolvedTrack.external || resolvedTrack['external-filename']));
+        if (target !== 'no' && !isExternal && String(target) !== String(prevSid)) {
+          beginTrackSwitchRebuffer();
+        }
         const reqId = ++trackRequestIdSeq;
         pendingTrackRequests[reqId] = { type: 'sid', prev: prevSid, target: target };
         sendMpv(['set_property', 'sid', target], reqId);
@@ -8190,8 +8395,9 @@
           case 307:
             nerdStats.cacheDuration = typeof data === 'number' ? data : null;
             if (typeof data === 'number') {
-              cachedDuration = data;
+              demuxerCacheDuration = data;
               updateBufferedUI();
+              handleDemuxerCacheDurationUpdate(data);
             }
             break;
           case 308:
@@ -8742,6 +8948,16 @@
             }
             return;
           }
+          if (parsed.request_id === 204) {
+            pausedForCache = !!parsed.data;
+            updateRebufferUI();
+            return;
+          }
+          if (parsed.request_id === 205) {
+            cacheBufferingState = typeof parsed.data === 'number' ? parsed.data : null;
+            updateRebufferUI();
+            return;
+          }
           if (parsed.request_id >= 301 && parsed.request_id <= 314) {
             if (parsed.request_id === 310 || (parsed.event === 'property-change' && parsed.name === 'chapter-list')) {
               if (Array.isArray(parsed.data)) {
@@ -8784,6 +9000,13 @@
             if (parsed.error && parsed.error !== 'success') {
               console.error(`[overlay] Failed to set ${pending.type} to ${pending.target}:`, parsed.error);
               showTrackError(`Failed to set ${pending.type === 'aid' ? 'audio' : 'subtitle'} track: ${parsed.error}`);
+              trackSwitchRebufferPending = false;
+              trackSwitchCacheDropped = false;
+              if (trackSwitchGraceTimer) {
+                clearTimeout(trackSwitchGraceTimer);
+                trackSwitchGraceTimer = null;
+              }
+              updateRebufferUI();
               if (pending.type === 'aid') {
                 currentAid = pending.prev;
                 sendMpv(['get_property', 'aid'], 201);
@@ -8799,6 +9022,7 @@
           // 2. Lifecycle events: demuxer finished / tracks ready
           if (parsed.event === 'start-file') {
             isMediaLoaded = false;
+            clearRebufferState();
             return;
           }
 
@@ -8844,6 +9068,7 @@
           }
 
           if (parsed.event === 'end-file') {
+            clearRebufferState();
             if (currentActiveChannelId && currentContentMode !== 'live' && parsed.reason === 'eof') {
               const effDuration = duration > 0 ? duration : (cachedDuration > 0 ? cachedDuration : 0);
               tauriEmit('save-playback-progress', {
@@ -8902,6 +9127,12 @@
                 break;
               case 'pause':
                 isPaused = !!parsed.data;
+                if (isPaused) {
+                  clearRebufferState();
+                } else {
+                  sendMpv(['get_property', 'paused-for-cache'], 204);
+                  sendMpv(['get_property', 'cache-buffering-state'], 205);
+                }
                 updatePlayPauseUI();
                 break;
               case 'volume':
@@ -8969,6 +9200,7 @@
                   nerdStats.cacheDuration = parsed.data;
                   demuxerCacheDuration = parsed.data;
                   updateBufferedUI();
+                  handleDemuxerCacheDurationUpdate(parsed.data);
                   renderNerdStats();
                 }
                 break;
@@ -8976,6 +9208,14 @@
                 if (parsed.data && typeof parsed.data === 'object') {
                   handleDemuxerCacheState(parsed.data);
                 }
+                break;
+              case 'paused-for-cache':
+                pausedForCache = !!parsed.data;
+                updateRebufferUI();
+                break;
+              case 'cache-buffering-state':
+                cacheBufferingState = typeof parsed.data === 'number' ? parsed.data : null;
+                updateRebufferUI();
                 break;
               case 'speed':
                 if (typeof parsed.data === 'number') {
@@ -9494,6 +9734,7 @@
         }
 
         if (progressBuffer) progressBuffer.style.width = '0%';
+        clearRebufferState();
 
         hasAppliedSubPreferenceForCurrentMedia = false;
         hasAppliedAudioPreferenceForCurrentMedia = false;
@@ -9518,6 +9759,8 @@
         sendMpv(['observe_property', 16, 'demuxer-cache-state']);
         sendMpv(['observe_property', 18, 'chapter-list']);
         sendMpv(['observe_property', 19, 'sub-delay']);
+        sendMpv(['observe_property', 20, 'paused-for-cache']);
+        sendMpv(['observe_property', 21, 'cache-buffering-state']);
         sendMpv(['get_property', 'demuxer-cache-duration'], 307);
         sendMpv(['get_property', 'demuxer-cache-state'], 308);
         sendMpv(['get_property', 'chapter-list'], 310);
@@ -9608,6 +9851,7 @@
         cachedEnd = null;
         setProgressUI(0, 0, 0);
         if (progressBuffer) progressBuffer.style.width = '0%';
+        clearRebufferState();
         currentRawTitle = '';
         renderFormattedTitles();
         nerdStats = {
