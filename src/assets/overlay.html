@@ -1003,6 +1003,16 @@
       text-overflow: ellipsis;
     }
 
+    body.mode-live .player-center-title .title-primary {
+      min-width: 0;
+    }
+
+    body.mode-live .player-center-title .title-secondary {
+      font-size: 16px;
+      min-width: 0;
+      flex-shrink: 2;
+    }
+
     /* NEXT EPISODE BUTTON & HOVER PREVIEW (TV ONLY) */
     .next-ep-wrap {
       position: relative;
@@ -7896,7 +7906,11 @@
         if (currentContentMode !== 'live') return;
         const activeId = channelSwitcherState.currentChannelId ?? currentActiveChannelId;
         if (activeId == null) return;
+        const hadCurrent = Boolean(activeChannelEpgMap.get(String(activeId))?.current);
         const valid = getValidChannelEpg(activeId);
+        if (hadCurrent !== Boolean(valid?.current)) {
+          renderFormattedTitles();
+        }
         if (channelInfoBanner && channelInfoBanner.classList.contains('visible')) {
           renderChannelBannerEpg(valid, false);
         }
@@ -9728,7 +9742,13 @@
           if (primary) {
             primary = primary.replace(LEADING_NOISE_RE, '').replace(TRAILING_NOISE_RE, '').trim();
           }
-          secondary = '';
+          if (currentContentMode === 'live') {
+            const activeId = channelSwitcherState.currentChannelId ?? currentActiveChannelId;
+            const curProgram = activeId != null ? getValidChannelEpg(activeId)?.current : null;
+            secondary = curProgram?.title ? `· ${curProgram.title}` : '';
+          } else {
+            secondary = '';
+          }
         }
 
         if (!primary && currentRawTitle) {
@@ -9901,6 +9921,9 @@
           ) {
             showChannelInfoBanner(channelSwitcherState.currentChannelObj);
           }
+          if (currentContentMode === 'live' && event.payload.currentChannelId !== prevChId) {
+            renderFormattedTitles();
+          }
         }
       });
 
@@ -9917,6 +9940,7 @@
           current: payload.current || null,
           next: payload.next || null,
         });
+        renderFormattedTitles();
         if (channelInfoBanner && channelInfoBanner.classList.contains('visible')) {
           const valid = getValidChannelEpg(payload.channelId);
           const hasEpg = renderChannelBannerEpg(valid, true);
