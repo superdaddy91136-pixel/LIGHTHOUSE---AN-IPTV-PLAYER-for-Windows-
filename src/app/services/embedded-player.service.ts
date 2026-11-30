@@ -241,6 +241,7 @@ export class EmbeddedPlayerService implements OnDestroy {
   private unlistenSelectEpisode?: UnlistenFn;
   private unlistenRequestChannels?: UnlistenFn;
   private unlistenSelectChannel?: UnlistenFn;
+  private unlistenSkipToLive?: UnlistenFn;
   private unlistenSaveProgress?: UnlistenFn;
   private unlistenSaveVolume?: UnlistenFn;
   private unlistenSettingsUpdated?: UnlistenFn;
@@ -625,6 +626,16 @@ export class EmbeddedPlayerService implements OnDestroy {
           this.switchChannel(targetCh!);
         });
       }
+    });
+
+    // Listen for user-triggered Skip to Live (GO LIVE) requests from overlay
+    this.unlistenSkipToLive = await listen('request-skip-to-live', () => {
+      if (!this.isPlayingEmbedded || this.currentMode !== 'live' || !this.currentChannel) {
+        return;
+      }
+      this.ngZone.run(() => {
+        void this.switchChannel(this.currentChannel!, undefined, { isReconnect: true });
+      });
     });
 
     // Listen for playback progress save requests from overlay
@@ -3814,6 +3825,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     if (this.unlistenSelectEpisode) this.unlistenSelectEpisode();
     if (this.unlistenRequestChannels) this.unlistenRequestChannels();
     if (this.unlistenSelectChannel) this.unlistenSelectChannel();
+    if (this.unlistenSkipToLive) this.unlistenSkipToLive();
     if (this.unlistenSaveProgress) this.unlistenSaveProgress();
     if (this.unlistenSaveVolume) this.unlistenSaveVolume();
     if (this.unlistenSettingsUpdated) this.unlistenSettingsUpdated();

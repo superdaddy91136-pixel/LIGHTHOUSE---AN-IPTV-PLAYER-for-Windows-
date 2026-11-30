@@ -1288,7 +1288,7 @@
       flex-shrink: 0;
     }
 
-    /* LIVE BADGE */
+    /* LIVE BADGE / GO LIVE CONTROL */
     .live-badge {
       display: none;
       align-items: center;
@@ -1304,6 +1304,38 @@
       text-transform: uppercase;
       margin-left: 10px;
       box-shadow: 0 0 10px rgba(229, 9, 20, 0.3);
+      cursor: default;
+      outline: none;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease, opacity 0.16s ease;
+    }
+
+    .live-badge.is-behind-live {
+      cursor: pointer;
+      background: rgba(245, 158, 11, 0.2);
+      border-color: rgba(245, 158, 11, 0.78);
+      color: #fbbf24;
+      box-shadow: 0 0 12px rgba(245, 158, 11, 0.28);
+    }
+
+    .live-badge.is-behind-live:hover {
+      background: rgba(245, 158, 11, 0.3);
+      border-color: rgba(251, 191, 36, 0.95);
+      box-shadow: 0 0 16px rgba(245, 158, 11, 0.42);
+      transform: scale(1.04);
+    }
+
+    .live-badge.is-behind-live:active {
+      transform: scale(0.97);
+    }
+
+    .live-badge.is-behind-live:focus-visible {
+      outline: 2px solid rgba(251, 191, 36, 0.85);
+      outline-offset: 2px;
+    }
+
+    .live-badge.is-jumping {
+      opacity: 0.72;
+      pointer-events: none;
     }
 
     .live-badge-dot {
@@ -1313,6 +1345,12 @@
       background: #e50914;
       box-shadow: 0 0 8px #e50914;
       animation: livePulse 2s infinite ease-in-out;
+      transition: background 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .live-badge.is-behind-live .live-badge-dot {
+      background: #fbbf24;
+      box-shadow: 0 0 8px #fbbf24;
     }
 
     @keyframes livePulse {
@@ -3394,11 +3432,11 @@
             </button>
           </div>
 
-          <!-- Live Indicator Badge -->
-          <div class="live-badge" id="liveBadge">
+          <!-- Live Indicator / Go Live Button -->
+          <button type="button" class="live-badge" id="liveBadge" disabled aria-label="Live status">
             <span class="live-badge-dot"></span>
-            <span>LIVE</span>
-          </div>
+            <span id="liveBadgeText">LIVE</span>
+          </button>
         </div>
 
         <!-- CENTER: Title (Horizontally centered in player independent of controls) -->
@@ -3990,6 +4028,8 @@
         wave3: iconVolWave3
       };
 
+      const liveBadge = document.getElementById('liveBadge');
+      const liveBadgeText = document.getElementById('liveBadgeText');
       const bottomTitle = document.getElementById('bottomTitle');
       const btnNextEpisode = document.getElementById('btnNextEpisode');
 
@@ -4066,6 +4106,18 @@
       let epgBannerTickInterval = null;
       let liveEpgTickInterval = null;
       let lastLiveEpgProgramKey = null;
+
+      const GO_LIVE_CACHE_THRESHOLD_SECS = 20;
+      const GO_LIVE_CACHE_HIDE_SECS = 8;
+      const GO_LIVE_PAUSE_LAG_SECS = 15;
+      const GO_LIVE_SEEK_OFFSET_SECS = 10;
+      const MPV_REQ_SKIP_TO_LIVE_SEEK = 410;
+      let livePausedStartedAt = null;
+      let livePausedLagSecs = 0;
+      let isBehindLiveState = false;
+      let skipToLiveInFlight = false;
+      let skipToLiveTimeout = null;
+      let liveCachePollInterval = null;
 
       // NERD STATS (TECHNICAL DETAILS)
       const btnInfo = document.getElementById('btnInfo');
@@ -4153,10 +4205,22 @@
           if (overlayContainer && overlayContainer.classList.contains('active') && typeof startLiveEpgTick === 'function') {
             startLiveEpgTick();
           }
+          if (typeof updateGoLiveUI === 'function') {
+            updateGoLiveUI();
+          }
+          if (typeof syncLiveCachePolling === 'function') {
+            syncLiveCachePolling();
+          }
         } else {
           document.body.classList.remove('has-live-epg');
           if (typeof stopLiveEpgTick === 'function') {
             stopLiveEpgTick();
+          }
+          if (typeof resetLiveLagState === 'function') {
+            resetLiveLagState();
+          }
+          if (typeof syncLiveCachePolling === 'function') {
+            syncLiveCachePolling();
           }
           if (currentContentMode === 'episode') {
             document.body.classList.add('mode-episode');
@@ -4283,17 +4347,190 @@
       }
 
       // UI UPDATES
+      function getCurrentLivePausedLagSecs() {
+        const activePause = (currentContentMode === 'live' && isPaused && livePausedStartedAt != null)
+          ? Math.max(0, (Date.now() - livePausedStartedAt) / 1000)
+          : 0;
+        return livePausedLagSecs + activePause;
+      }
+
+      function updateGoLiveUI() {
+        if (!liveBadge || !liveBadgeText) return;
+        if (currentContentMode !== 'live' || isLiveReconnecting || isLiveFailedIdle) {
+          isBehindLiveState = false;
+          liveBadge.classList.remove('is-behind-live', 'is-jumping');
+          liveBadge.disabled = true;
+          liveBadge.removeAttribute('title');
+          liveBadge.setAttribute('aria-label', 'Live status');
+          liveBadgeText.textContent = 'LIVE';
+          return;
+        }
+
+        const cacheSecs = (typeof demuxerCacheDuration === 'number' && Number.isFinite(demuxerCacheDuration))
+          ? demuxerCacheDuration
+          : 0;
+        const pauseLag = getCurrentLivePausedLagSecs();
+
+        if (!isBehindLiveState) {
+          if (cacheSecs >= GO_LIVE_CACHE_THRESHOLD_SECS || pauseLag >= GO_LIVE_PAUSE_LAG_SECS) {
+            isBehindLiveState = true;
+          }
+        } else if (cacheSecs <= GO_LIVE_CACHE_HIDE_SECS && pauseLag < GO_LIVE_PAUSE_LAG_SECS) {
+          isBehindLiveState = false;
+        }
+
+        const clickable = isBehindLiveState && !skipToLiveInFlight;
+        liveBadge.classList.toggle('is-behind-live', isBehindLiveState);
+        liveBadge.classList.toggle('is-jumping', skipToLiveInFlight);
+        liveBadge.disabled = !clickable;
+        liveBadgeText.textContent = skipToLiveInFlight ? 'GOING LIVE…' : (isBehindLiveState ? 'GO LIVE' : 'LIVE');
+        if (isBehindLiveState) {
+          const approxBehind = Math.round(Math.max(cacheSecs, pauseLag));
+          const titleMsg = approxBehind > 0
+            ? `Behind live by ~${approxBehind}s — click to jump to live`
+            : 'Behind live broadcast — click to jump to live';
+          liveBadge.title = titleMsg;
+          liveBadge.setAttribute('aria-label', titleMsg);
+        } else {
+          liveBadge.removeAttribute('title');
+          liveBadge.setAttribute('aria-label', 'Live status');
+        }
+      }
+
+      function syncLiveCachePolling() {
+        const shouldPoll =
+          currentContentMode === 'live' &&
+          !isLiveReconnecting &&
+          !isLiveFailedIdle &&
+          (isPaused || (overlayContainer && overlayContainer.classList.contains('active')));
+
+        if (shouldPoll) {
+          if (liveCachePollInterval === null) {
+            liveCachePollInterval = setInterval(() => {
+              if (
+                currentContentMode !== 'live' ||
+                (!isPaused && (!overlayContainer || !overlayContainer.classList.contains('active')))
+              ) {
+                syncLiveCachePolling();
+                return;
+              }
+              sendMpv(['get_property', 'demuxer-cache-duration'], 307);
+              sendMpv(['get_property', 'demuxer-cache-state'], 308);
+              updateGoLiveUI();
+            }, 2000);
+          }
+        } else if (liveCachePollInterval !== null) {
+          clearInterval(liveCachePollInterval);
+          liveCachePollInterval = null;
+        }
+      }
+
+      function resetLiveLagState(clearInFlight = true) {
+        livePausedStartedAt = null;
+        livePausedLagSecs = 0;
+        isBehindLiveState = false;
+        demuxerCacheDuration = 0;
+        cachedEnd = null;
+        if (clearInFlight) {
+          skipToLiveInFlight = false;
+          clearTimeout(skipToLiveTimeout);
+          skipToLiveTimeout = null;
+        }
+        updateGoLiveUI();
+      }
+
+      function triggerLiveEdgeReload() {
+        if (currentContentMode !== 'live') {
+          skipToLiveInFlight = false;
+          updateGoLiveUI();
+          return;
+        }
+        resetLiveLagState(false);
+        tauriEmit('request-skip-to-live');
+      }
+
+      function completeInCacheGoLive() {
+        clearTimeout(skipToLiveTimeout);
+        skipToLiveTimeout = null;
+        skipToLiveInFlight = false;
+        livePausedStartedAt = null;
+        livePausedLagSecs = 0;
+        isBehindLiveState = false;
+        sendMpv(['get_property', 'demuxer-cache-duration'], 307);
+        sendMpv(['get_property', 'demuxer-cache-state'], 308);
+        updateGoLiveUI();
+        showScreenshotToast('Jumped to live');
+      }
+
+      function jumpToLiveEdge() {
+        if (currentContentMode !== 'live' || !isBehindLiveState || skipToLiveInFlight) return;
+        skipToLiveInFlight = true;
+        clearTimeout(skipToLiveTimeout);
+        skipToLiveTimeout = setTimeout(() => {
+          skipToLiveInFlight = false;
+          updateGoLiveUI();
+        }, 4500);
+
+        const pauseLag = getCurrentLivePausedLagSecs();
+        const cacheSecs = (typeof demuxerCacheDuration === 'number' && Number.isFinite(demuxerCacheDuration))
+          ? demuxerCacheDuration
+          : 0;
+
+        // Clear active pause timer before unpausing so it doesn't re-add lag during resume
+        livePausedStartedAt = null;
+        if (isPaused) {
+          isPaused = false;
+          sendMpv(['set_property', 'pause', false]);
+          updatePlayPauseUI();
+        }
+        updateGoLiveUI();
+        resetHideTimer();
+
+        // Hybrid: use instant in-cache seek (~10s before cached edge) when cache kept up with pause,
+        // otherwise reload the live stream URL to reach the true broadcast edge.
+        if (cacheSecs >= GO_LIVE_CACHE_THRESHOLD_SECS && pauseLag <= cacheSecs + 5) {
+          if (typeof cachedEnd === 'number' && cachedEnd > currentTime + GO_LIVE_SEEK_OFFSET_SECS + 1) {
+            sendMpv(['seek', cachedEnd - GO_LIVE_SEEK_OFFSET_SECS, 'absolute'], MPV_REQ_SKIP_TO_LIVE_SEEK);
+            return;
+          }
+          if (cacheSecs > GO_LIVE_SEEK_OFFSET_SECS + 1) {
+            sendMpv(['seek', cacheSecs - GO_LIVE_SEEK_OFFSET_SECS, 'relative'], MPV_REQ_SKIP_TO_LIVE_SEEK);
+            return;
+          }
+        }
+
+        triggerLiveEdgeReload();
+      }
+
+      if (liveBadge) {
+        liveBadge.addEventListener('click', (e) => {
+          e.stopPropagation();
+          jumpToLiveEdge();
+        });
+      }
+
       function updatePlayPauseUI() {
         if (isPaused) {
+          if (currentContentMode === 'live' && livePausedStartedAt == null && !skipToLiveInFlight) {
+            livePausedStartedAt = Date.now();
+          }
           iconPlay.style.display = 'block';
           iconPause.style.display = 'none';
           overlayContainer.classList.remove('is-playing');
           showControls();
         } else {
+          if (currentContentMode === 'live' && livePausedStartedAt != null) {
+            livePausedLagSecs += Math.max(0, (Date.now() - livePausedStartedAt) / 1000);
+            livePausedStartedAt = null;
+          }
           iconPlay.style.display = 'none';
           iconPause.style.display = 'block';
           overlayContainer.classList.add('is-playing');
           resetHideTimer();
+        }
+        if (currentContentMode === 'live') {
+          updateGoLiveUI();
+          syncLiveCachePolling();
         }
       }
 
@@ -4484,6 +4721,9 @@
           }
         }
         updateRebufferUI();
+        if (currentContentMode === 'live') {
+          updateGoLiveUI();
+        }
       }
 
       function getSavedPlaybackStateForChannel(chId) {
@@ -4872,10 +5112,17 @@
       function showControls() {
         overlayContainer.classList.add('active');
         updateTimeUI();
-        if (currentContentMode === 'live' && typeof startLiveEpgTick === 'function') {
-          startLiveEpgTick();
-        } else if (typeof stopLiveEpgTick === 'function') {
-          stopLiveEpgTick();
+        if (currentContentMode === 'live') {
+          if (typeof startLiveEpgTick === 'function') {
+            startLiveEpgTick();
+          }
+          updateGoLiveUI();
+          syncLiveCachePolling();
+        } else {
+          if (typeof stopLiveEpgTick === 'function') {
+            stopLiveEpgTick();
+          }
+          syncLiveCachePolling();
         }
         resetHideTimer();
       }
@@ -4890,6 +5137,7 @@
           if (typeof stopLiveEpgTick === 'function') {
             stopLiveEpgTick();
           }
+          syncLiveCachePolling();
         }, 3000);
       }
 
@@ -8186,6 +8434,7 @@
           channelSwitcherState.currentGroupId = ch.group_id;
           channelsData.currentGroupId = ch.group_id;
         }
+        resetLiveLagState();
         updateLiveEpgProgressUI();
         updateTitle(ch.name || 'Live TV');
 
@@ -8959,6 +9208,8 @@
         if (!isLiveReconnecting) {
           clearReconnectToast();
         }
+        updateGoLiveUI();
+        syncLiveCachePolling();
       });
 
       tauriListen('overlay-appearance', (event) => {
@@ -9421,6 +9672,16 @@
             return;
           }
 
+          if (parsed.request_id === MPV_REQ_SKIP_TO_LIVE_SEEK) {
+            if (parsed.error && parsed.error !== 'success') {
+              console.warn('[overlay] In-cache Go Live seek unavailable, reloading stream:', parsed.error);
+              triggerLiveEdgeReload();
+            } else {
+              completeInCacheGoLive();
+            }
+            return;
+          }
+
           // Track command response check (aid/sid set_property, sub-add)
           if (parsed.request_id && pendingTrackRequests[parsed.request_id]) {
             const pending = pendingTrackRequests[parsed.request_id];
@@ -9472,6 +9733,13 @@
             isMediaLoaded = true;
             isLiveReconnecting = false;
             isLiveFailedIdle = false;
+            if (skipToLiveInFlight) {
+              clearTimeout(skipToLiveTimeout);
+              skipToLiveTimeout = null;
+              skipToLiveInFlight = false;
+              updateGoLiveUI();
+              showScreenshotToast('Jumped to live');
+            }
             clearReconnectToast();
             hideSeekToast();
             requestTrackInfo();
@@ -9493,6 +9761,13 @@
             isMediaLoaded = true;
             isLiveReconnecting = false;
             isLiveFailedIdle = false;
+            if (skipToLiveInFlight) {
+              clearTimeout(skipToLiveTimeout);
+              skipToLiveTimeout = null;
+              skipToLiveInFlight = false;
+              updateGoLiveUI();
+              showScreenshotToast('Jumped to live');
+            }
             clearReconnectToast();
             hideSeekToast();
             pollNerdStats();
@@ -10164,6 +10439,8 @@
         if (event?.payload?.mode) {
           setContentMode(event.payload.mode);
         }
+        resetLiveLagState(isDifferentChannel);
+        syncLiveCachePolling();
 
         // Advance session sequence to invalidate any stale in-flight MPV events
         currentPlaybackSessionId++;
@@ -10271,6 +10548,8 @@
         activeChannelEpgMap.clear();
         stopEpgBannerTick();
         stopLiveEpgTick();
+        resetLiveLagState(true);
+        syncLiveCachePolling();
         document.body.classList.remove('has-live-epg');
         lastLiveEpgProgramKey = null;
         if (contextualSelection) {

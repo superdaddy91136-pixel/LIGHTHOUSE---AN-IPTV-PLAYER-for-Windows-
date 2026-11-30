@@ -88,6 +88,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   nowPlayingEpg?: EPG;
   private isDestroyed = false;
   private unsubEpgTick?: () => void;
+  private epgPendingChannelId: number | null = null;
 
   // Precomputed properties to avoid thousands of template method calls per second
   cleanTitle: string = '';
@@ -485,7 +486,18 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   }
 
   private onEpgTick(): boolean {
-    if (this.isDestroyed || !this.nowPlayingEpg) return false;
+    if (this.isDestroyed) return false;
+    if (!this.nowPlayingEpg) {
+      if (
+        this.isEpgEligible() &&
+        !EpgQueueManager.isQueuePaused() &&
+        this.epgPendingChannelId !== this.channel?.id &&
+        EpgQueueManager.getCached(this.channel!.id!) === undefined
+      ) {
+        void this.loadNowPlayingEPG();
+      }
+      return false;
+    }
     const nowSec = Math.floor(Date.now() / 1000);
     if (
       this.nowPlayingEpg.stop_timestamp != null &&
@@ -508,9 +520,14 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   async loadNowPlayingEPG() {
     if (!this.isEpgEligible()) return;
     const channelId = this.channel!.id!;
+    if (this.epgPendingChannelId === channelId) return;
+    this.epgPendingChannelId = channelId;
     try {
       const current = await EpgQueueManager.requestEpg(this.channel!, () => !this.isDestroyed);
       this.ngZone.run(() => {
+        if (this.epgPendingChannelId === channelId) {
+          this.epgPendingChannelId = null;
+        }
         if (!this.isDestroyed && this.channel?.id === channelId) {
           this.nowPlayingEpg = current || undefined;
           this.updateEpgDisplay();
@@ -518,7 +535,9 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
         }
       });
     } catch {
-      // Ignored
+      if (this.epgPendingChannelId === channelId) {
+        this.epgPendingChannelId = null;
+      }
     }
   }
 

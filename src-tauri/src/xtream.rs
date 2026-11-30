@@ -24,7 +24,8 @@ use rusqlite::{Transaction, params};
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tokio::join;
 use url::Url;
@@ -37,6 +38,11 @@ const GET_SERIES_CATEGORIES: &str = "get_series_categories";
 const GET_LIVE_STREAM_CATEGORIES: &str = "get_live_categories";
 const GET_VOD_CATEGORIES: &str = "get_vod_categories";
 const GET_EPG: &str = "get_simple_data_table";
+const GET_SHORT_EPG: &str = "get_short_epg";
+const EPG_HTTP_CLIENT_TTL: Duration = Duration::from_secs(30);
+
+static EPG_HTTP_CLIENTS: LazyLock<Mutex<HashMap<(String, u64, u64), (Client, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 const LIVE_STREAM_EXTENSION: &str = "ts";
 const NO_SEASON_NUMBER: i64 = -9999;
 
@@ -112,6 +118,34 @@ struct XtreamEPGItem {
     has_archive: u8,
     start: String,
     end: String,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+struct XtreamShortEpgListing {
+    #[serde(default)]
+    id: serde_json::Value,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    start_timestamp: serde_json::Value,
+    #[serde(default)]
+    stop_timestamp: serde_json::Value,
+    #[serde(default)]
+    now_playing: serde_json::Value,
+    #[serde(default)]
+    has_archive: serde_json::Value,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    end: String,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+struct XtreamShortEpgResponse {
+    #[serde(default)]
+    epg_listings: Vec<XtreamShortEpgListing>,
 }
 
 fn build_xtream_url(source: &mut Source) -> Result<Url> {
@@ -1231,13 +1265,176 @@ fn episode_to_channel(
     })
 }
 
+fn get_cached_epg_http_client(
+    user_agent: &str,
+    connect_timeout_secs: u64,
+    timeout_secs: u64,
+) -> Result<Client> {
+    let key = (user_agent.to_string(), connect_timeout_secs, timeout_secs);
+    let now = Instant::now();
+    if let Ok(guard) = EPG_HTTP_CLIENTS.lock() {
+        if let Some((client, created_at)) = guard.get(&key) {
+            if now.duration_since(*created_at) < EPG_HTTP_CLIENT_TTL {
+                return Ok(client.clone());
+            }
+        }
+    }
+    let client = crate::utils::build_http_client(
+        Some(user_agent),
+        Some(connect_timeout_secs),
+        Some(timeout_secs),
+    )?;
+    if let Ok(mut guard) = EPG_HTTP_CLIENTS.lock() {
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(key, (client.clone(), now));
+    }
+    Ok(client)
+}
+
+fn short_listing_to_epg(
+    item: XtreamShortEpgListing,
+    timeshift_base: &Url,
+    stream_id: &str,
+) -> Result<EPG> {
+    let now_playing = get_serde_json_i64(&item.now_playing).unwrap_or(0).clamp(0, 1) as u8;
+    let has_archive = if item.start.trim().is_empty() || item.end.trim().is_empty() {
+        0
+    } else {
+        get_serde_json_i64(&item.has_archive).unwrap_or(0).clamp(0, 1) as u8
+    };
+    xtream_epg_to_epg(
+        XtreamEPGItem {
+            id: item.id,
+            title: item.title,
+            description: item.description,
+            start_timestamp: item.start_timestamp,
+            stop_timestamp: item.stop_timestamp,
+            now_playing,
+            has_archive,
+            start: item.start,
+            end: item.end,
+        },
+        timeshift_base,
+        stream_id,
+    )
+}
+
+fn extract_now_next_epg(
+    listings: Vec<XtreamShortEpgListing>,
+    timeshift_base: &Url,
+    stream_id: &str,
+    now_sec: i64,
+) -> Vec<EPG> {
+    let mut current_idx: Option<usize> = None;
+    let mut current_has_flag = false;
+    let mut current_stop: Option<i64> = None;
+
+    for (idx, item) in listings.iter().enumerate() {
+        let Some(start) = get_serde_json_i64(&item.start_timestamp) else {
+            continue;
+        };
+        let Some(stop) = get_serde_json_i64(&item.stop_timestamp) else {
+            continue;
+        };
+        if start <= now_sec && now_sec < stop {
+            let has_flag = get_serde_json_i64(&item.now_playing).unwrap_or(0) == 1;
+            if current_idx.is_none() || (!current_has_flag && has_flag) {
+                current_idx = Some(idx);
+                current_has_flag = has_flag;
+                current_stop = Some(stop);
+                if has_flag {
+                    break;
+                }
+            }
+        }
+    }
+
+    let min_next_start = current_stop.unwrap_or(now_sec + 1);
+    let mut next_idx: Option<usize> = None;
+    let mut best_next_start: i64 = i64::MAX;
+
+    for (idx, item) in listings.iter().enumerate() {
+        if Some(idx) == current_idx {
+            continue;
+        }
+        let Some(start) = get_serde_json_i64(&item.start_timestamp) else {
+            continue;
+        };
+        if start >= min_next_start && start < best_next_start {
+            best_next_start = start;
+            next_idx = Some(idx);
+        }
+    }
+
+    let mut slots: Vec<Option<XtreamShortEpgListing>> = listings.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(2);
+
+    if let Some(ci) = current_idx {
+        if let Some(item) = slots[ci].take() {
+            if let Ok(epg) = short_listing_to_epg(item, timeshift_base, stream_id) {
+                out.push(epg);
+            }
+        }
+    }
+    if let Some(ni) = next_idx {
+        if let Some(item) = slots[ni].take() {
+            if let Ok(epg) = short_listing_to_epg(item, timeshift_base, stream_id) {
+                out.push(epg);
+            }
+        }
+    }
+
+    out
+}
+
+pub async fn get_now_next_epg(channel: Channel) -> Result<Vec<EPG>> {
+    let mut source = sql::get_source_from_id(channel.source_id.context("no source id")?)?;
+    let base_url = build_xtream_url(&mut source)?;
+    let user_agent = get_user_agent_from_source(&source)?;
+    let stream_id = channel.stream_id.context("No stream id")?.to_string();
+    let timeshift_base = get_timeshift_url_base(&source)?;
+    let client = get_cached_epg_http_client(&user_agent, 5, 9)?;
+    let now_sec = Local::now().timestamp();
+
+    let mut short_url = base_url.clone();
+    short_url
+        .query_pairs_mut()
+        .append_pair("stream_id", &stream_id)
+        .append_pair("limit", "4");
+    if let Ok(short_epg) =
+        get_xtream_http_data_with_client::<XtreamShortEpgResponse>(&client, short_url, GET_SHORT_EPG)
+            .await
+    {
+        let result = extract_now_next_epg(short_epg.epg_listings, &timeshift_base, &stream_id, now_sec);
+        if !result.is_empty() {
+            return Ok(result);
+        }
+    }
+
+    let mut full_url = base_url;
+    full_url
+        .query_pairs_mut()
+        .append_pair("stream_id", &stream_id);
+    let full_epg: XtreamShortEpgResponse =
+        get_xtream_http_data_with_client(&client, full_url, GET_EPG).await?;
+    Ok(extract_now_next_epg(
+        full_epg.epg_listings,
+        &timeshift_base,
+        &stream_id,
+        now_sec,
+    ))
+}
+
 pub async fn get_epg(channel: Channel) -> Result<Vec<EPG>> {
     let mut source = sql::get_source_from_id(channel.source_id.context("no source id")?)?;
     let mut url = build_xtream_url(&mut source)?;
     let user_agent = get_user_agent_from_source(&source)?;
     let stream_id = channel.stream_id.context("No stream id")?.to_string();
     url.query_pairs_mut().append_pair("stream_id", &stream_id);
-    let epg: XtreamEPG = get_xtream_http_data(url, GET_EPG, &user_agent).await?;
+    let client = get_cached_epg_http_client(&user_agent, 10, 30)?;
+    let epg: XtreamEPG = get_xtream_http_data_with_client(&client, url, GET_EPG).await?;
     let url = get_timeshift_url_base(&source)?;
     let current_time = Local::now();
     let mut otv_epgs = Vec::new();

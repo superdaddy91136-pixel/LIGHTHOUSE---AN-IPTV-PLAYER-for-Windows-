@@ -19,9 +19,9 @@ export class EpgQueueManager {
   private static activeFetches = new Map<number, Promise<NowNextEpg>>();
   private static queue: { channel: Channel; resolve: (val: EPG | null) => void; shouldFetch?: () => boolean }[] = [];
   private static activeCount = 0;
-  private static readonly MAX_CONCURRENT = 2;
+  private static readonly MAX_CONCURRENT = 4;
   private static readonly EMPTY_CACHE_TTL_MS = 10 * 60 * 1000;
-  private static readonly ERROR_CACHE_TTL_MS = 60 * 1000;
+  private static readonly ERROR_CACHE_TTL_MS = 20 * 1000;
   private static readonly PROGRESS_TICK_MS = 30 * 1000;
   private static isPaused = false;
   private static tickListeners = new Set<() => boolean>();
@@ -109,8 +109,8 @@ export class EpgQueueManager {
     }
 
     const promise = new Promise<EPG | null>((resolve) => {
-      // Prioritize recently requested (LIFO so visible channels jump ahead of scrolled-past ones)
-      this.queue.unshift({ channel, resolve, shouldFetch });
+      // Preserve FIFO order so top visible channels load first without starvation
+      this.queue.push({ channel, resolve, shouldFetch });
       this.processNext();
     });
 
@@ -136,7 +136,7 @@ export class EpgQueueManager {
       return existing;
     }
 
-    const fetchPromise = invoke('get_epg', { channel })
+    const fetchPromise = invoke('get_now_next_epg', { channel })
       .then((data: any): NowNextEpg => {
         const epgList = (data as EPG[]) || [];
         const nowMs = Date.now();
