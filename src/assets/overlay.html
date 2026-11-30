@@ -801,7 +801,8 @@
       margin-bottom: 0;
     }
 
-    .remaining-time-display {
+    .remaining-time-display,
+    .live-elapsed-time-display {
       font-size: 19px;
       font-weight: 700;
       color: rgba(255, 255, 255, 0.95);
@@ -811,7 +812,32 @@
       user-select: none;
       text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85);
       min-width: 65px;
+    }
+
+    .remaining-time-display {
       text-align: right;
+    }
+
+    .live-elapsed-time-display {
+      display: none;
+      text-align: left;
+    }
+
+    body.mode-live.has-live-epg .live-elapsed-time-display {
+      display: block;
+    }
+
+    body.mode-live.has-live-epg #progressWrap {
+      cursor: default;
+    }
+
+    body.mode-live.has-live-epg #progressWrap:hover .progress-track {
+      height: 4px;
+    }
+
+    body.mode-live.has-live-epg #progressThumb,
+    body.mode-live.has-live-epg #progressBuffer {
+      display: none !important;
     }
 
     .rebuffer-pill {
@@ -1295,7 +1321,7 @@
     }
 
     /* MODE OVERRIDES */
-    body.mode-live #seekRow,
+    body.mode-live:not(.has-live-epg) #seekRow,
     body.mode-live #btnReplay10,
     body.mode-live #btnForward10,
     body.mode-live .speed-control-wrap {
@@ -3302,6 +3328,7 @@
     <footer class="bottom-bar" id="bottomBar">
       <!-- PROGRESS / SEEK BAR & REMAINING TIME -->
       <div class="seek-row" id="seekRow">
+        <div class="live-elapsed-time-display" id="liveElapsedTimeDisplay">00:00</div>
         <div class="progress-bar-wrap" id="progressWrap">
           <div class="progress-track" id="progressTrack">
             <div class="progress-buffer" id="progressBuffer"></div>
@@ -3928,6 +3955,7 @@
       const progressThumb = document.getElementById('progressThumb');
       const rebufferText = document.getElementById('rebufferText');
       const timeTooltip = document.getElementById('timeTooltip');
+      const liveElapsedTimeDisplay = document.getElementById('liveElapsedTimeDisplay');
       const remainingTimeDisplay = document.getElementById('remainingTimeDisplay');
 
       const btnPlayPause = document.getElementById('btnPlayPause');
@@ -4036,6 +4064,8 @@
       let channelBannerShownAt = 0;
       const activeChannelEpgMap = new Map();
       let epgBannerTickInterval = null;
+      let liveEpgTickInterval = null;
+      let lastLiveEpgProgramKey = null;
 
       // NERD STATS (TECHNICAL DETAILS)
       const btnInfo = document.getElementById('btnInfo');
@@ -4117,13 +4147,23 @@
           if (typeof startEpgBannerTick === 'function') {
             startEpgBannerTick();
           }
-        } else if (currentContentMode === 'episode') {
-          document.body.classList.add('mode-episode');
+          if (typeof updateLiveEpgProgressUI === 'function') {
+            updateLiveEpgProgressUI();
+          }
+          if (overlayContainer && overlayContainer.classList.contains('active') && typeof startLiveEpgTick === 'function') {
+            startLiveEpgTick();
+          }
+        } else {
+          document.body.classList.remove('has-live-epg');
+          if (typeof stopLiveEpgTick === 'function') {
+            stopLiveEpgTick();
+          }
+          if (currentContentMode === 'episode') {
+            document.body.classList.add('mode-episode');
+          }
           if (typeof stopEpgBannerTick === 'function') {
             stopEpgBannerTick();
           }
-        } else if (typeof stopEpgBannerTick === 'function') {
-          stopEpgBannerTick();
         }
         if (currentContentMode !== 'episode' && typeof hideNextEpisodePreview === 'function') {
           hideNextEpisodePreview(true);
@@ -4502,6 +4542,12 @@
       }
 
       function setProgressUI(currentSec, totalSec, pctOverride) {
+        if (currentContentMode === 'live') {
+          if (typeof updateLiveEpgProgressUI === 'function') {
+            updateLiveEpgProgressUI();
+          }
+          return;
+        }
         let pct = 0;
         if (typeof pctOverride === 'number') {
           pct = Math.min(100, Math.max(0, pctOverride));
@@ -4590,24 +4636,30 @@
 
         // Only manipulate DOM styles and text while controls are visible to avoid layout thrashing
         if (isControlsVisible) {
-          if (!isDragging) {
-            if (duration > 0) {
-              const pct = Math.min(100, Math.max(0, (currentTime / duration) * 100));
-              progressFill.style.width = `${pct}%`;
-              progressThumb.style.left = `${pct}%`;
-            } else if (currentTime <= 0) {
-              progressFill.style.width = '0%';
-              progressThumb.style.left = '0%';
+          if (currentContentMode === 'live') {
+            if (typeof updateLiveEpgProgressUI === 'function') {
+              updateLiveEpgProgressUI();
             }
-          }
-          if (remainingTimeDisplay) {
-            const rem = Math.max(0, duration - currentTime);
-            const remStr = (duration > 0 || currentTime > 0) ? formatRemainingTime(rem) : '00:00';
-            if (remainingTimeDisplay.textContent !== remStr) {
-              remainingTimeDisplay.textContent = remStr;
+          } else {
+            if (!isDragging) {
+              if (duration > 0) {
+                const pct = Math.min(100, Math.max(0, (currentTime / duration) * 100));
+                progressFill.style.width = `${pct}%`;
+                progressThumb.style.left = `${pct}%`;
+              } else if (currentTime <= 0) {
+                progressFill.style.width = '0%';
+                progressThumb.style.left = '0%';
+              }
             }
+            if (remainingTimeDisplay) {
+              const rem = Math.max(0, duration - currentTime);
+              const remStr = (duration > 0 || currentTime > 0) ? formatRemainingTime(rem) : '00:00';
+              if (remainingTimeDisplay.textContent !== remStr) {
+                remainingTimeDisplay.textContent = remStr;
+              }
+            }
+            updateBufferedUI();
           }
-          updateBufferedUI();
         }
 
         // Logical tracking (progress persistence, up-next, skip intro) runs continuously
@@ -4820,6 +4872,11 @@
       function showControls() {
         overlayContainer.classList.add('active');
         updateTimeUI();
+        if (currentContentMode === 'live' && typeof startLiveEpgTick === 'function') {
+          startLiveEpgTick();
+        } else if (typeof stopLiveEpgTick === 'function') {
+          stopLiveEpgTick();
+        }
         resetHideTimer();
       }
 
@@ -4830,6 +4887,9 @@
         }
         hideTimer = setTimeout(() => {
           overlayContainer.classList.remove('active');
+          if (typeof stopLiveEpgTick === 'function') {
+            stopLiveEpgTick();
+          }
         }, 3000);
       }
 
@@ -4972,6 +5032,21 @@
       }
 
       progressWrap.addEventListener('mousemove', (e) => {
+        if (currentContentMode === 'live') {
+          const program = typeof getActiveLiveEpgProgram === 'function' ? getActiveLiveEpgProgram() : null;
+          if (!program) return;
+          const nowSec = Math.floor(Date.now() / 1000);
+          const totalSec = program.stop_timestamp - program.start_timestamp;
+          const pct = Math.min(100, Math.max(0, Math.round(((nowSec - program.start_timestamp) / totalSec) * 100)));
+          const startStr = formatEpgClock(program.start_timestamp, program.start_time);
+          const endStr = formatEpgClock(program.stop_timestamp, program.end_time);
+          const rangeStr = startStr && endStr ? `${startStr} – ${endStr}` : (startStr || endStr || '');
+          timeTooltip.textContent = rangeStr ? `${rangeStr} · ${pct}%` : `${pct}%`;
+          const rect = progressWrap.getBoundingClientRect();
+          const clampX = Math.min(Math.max(40, e.clientX - rect.left), rect.width - 40);
+          timeTooltip.style.left = `${clampX}px`;
+          return;
+        }
         if (!duration) return;
         const frac = getProgressFraction(e);
         const targetSec = frac * duration;
@@ -7813,7 +7888,105 @@
           next = null;
           entry.next = null;
         }
+        // Promote cached "next" program seamlessly at program boundary before async EPG refresh returns
+        if (
+          !current &&
+          next &&
+          typeof next.start_timestamp === 'number' &&
+          typeof next.stop_timestamp === 'number' &&
+          nowSec >= next.start_timestamp &&
+          nowSec < next.stop_timestamp
+        ) {
+          current = next;
+          entry.current = next;
+          next = null;
+          entry.next = null;
+        }
         return current || next ? { current, next } : null;
+      }
+
+      function getActiveLiveEpgProgram() {
+        if (currentContentMode !== 'live') return null;
+        const activeId = channelSwitcherState.currentChannelId ?? currentActiveChannelId;
+        if (activeId == null) return null;
+        const current = getValidChannelEpg(activeId)?.current || null;
+        if (
+          !current ||
+          typeof current.start_timestamp !== 'number' ||
+          typeof current.stop_timestamp !== 'number' ||
+          current.stop_timestamp <= current.start_timestamp
+        ) {
+          return null;
+        }
+        return current;
+      }
+
+      function updateLiveEpgProgressUI() {
+        if (currentContentMode !== 'live') {
+          document.body.classList.remove('has-live-epg');
+          lastLiveEpgProgramKey = null;
+          return false;
+        }
+
+        const program = getActiveLiveEpgProgram();
+        if (!program) {
+          document.body.classList.remove('has-live-epg');
+          if (lastLiveEpgProgramKey !== null) {
+            lastLiveEpgProgramKey = null;
+            renderFormattedTitles();
+          }
+          if (progressFill) progressFill.style.width = '0%';
+          if (liveElapsedTimeDisplay) liveElapsedTimeDisplay.textContent = '00:00';
+          if (remainingTimeDisplay) remainingTimeDisplay.textContent = '00:00';
+          return false;
+        }
+
+        const programKey = `${program.epg_id || ''}:${program.start_timestamp}:${program.stop_timestamp}`;
+        if (lastLiveEpgProgramKey !== null && lastLiveEpgProgramKey !== programKey) {
+          renderFormattedTitles();
+        }
+        lastLiveEpgProgramKey = programKey;
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const totalSec = program.stop_timestamp - program.start_timestamp;
+        const elapsedSec = Math.min(totalSec, Math.max(0, nowSec - program.start_timestamp));
+        const remainingSec = Math.max(0, program.stop_timestamp - nowSec);
+        const pct = Math.min(100, Math.max(0, (elapsedSec / totalSec) * 100));
+
+        if (progressFill) progressFill.style.width = `${pct.toFixed(3)}%`;
+        if (liveElapsedTimeDisplay) {
+          const elapsedStr = formatRemainingTime(elapsedSec);
+          if (liveElapsedTimeDisplay.textContent !== elapsedStr) {
+            liveElapsedTimeDisplay.textContent = elapsedStr;
+          }
+        }
+        if (remainingTimeDisplay) {
+          const remStr = formatRemainingTime(remainingSec);
+          if (remainingTimeDisplay.textContent !== remStr) {
+            remainingTimeDisplay.textContent = remStr;
+          }
+        }
+
+        document.body.classList.add('has-live-epg');
+        return true;
+      }
+
+      function startLiveEpgTick() {
+        if (liveEpgTickInterval !== null) return;
+        liveEpgTickInterval = setInterval(() => {
+          if (currentContentMode !== 'live' || !overlayContainer || !overlayContainer.classList.contains('active')) {
+            stopLiveEpgTick();
+            return;
+          }
+          updateLiveEpgProgressUI();
+        }, 1000);
+      }
+
+      function stopLiveEpgTick() {
+        if (liveEpgTickInterval !== null) {
+          clearInterval(liveEpgTickInterval);
+          liveEpgTickInterval = null;
+        }
       }
 
       function clearChannelBannerEpg() {
@@ -7911,6 +8084,7 @@
         if (hadCurrent !== Boolean(valid?.current)) {
           renderFormattedTitles();
         }
+        updateLiveEpgProgressUI();
         if (channelInfoBanner && channelInfoBanner.classList.contains('visible')) {
           renderChannelBannerEpg(valid, false);
         }
@@ -8012,6 +8186,7 @@
           channelSwitcherState.currentGroupId = ch.group_id;
           channelsData.currentGroupId = ch.group_id;
         }
+        updateLiveEpgProgressUI();
         updateTitle(ch.name || 'Live TV');
 
         // Move highlight immediately in DOM
@@ -9922,6 +10097,7 @@
             showChannelInfoBanner(channelSwitcherState.currentChannelObj);
           }
           if (currentContentMode === 'live' && event.payload.currentChannelId !== prevChId) {
+            updateLiveEpgProgressUI();
             renderFormattedTitles();
           }
         }
@@ -9940,6 +10116,7 @@
           current: payload.current || null,
           next: payload.next || null,
         });
+        updateLiveEpgProgressUI();
         renderFormattedTitles();
         if (channelInfoBanner && channelInfoBanner.classList.contains('visible')) {
           const valid = getValidChannelEpg(payload.channelId);
@@ -10093,6 +10270,9 @@
         clearChannelBannerEpg();
         activeChannelEpgMap.clear();
         stopEpgBannerTick();
+        stopLiveEpgTick();
+        document.body.classList.remove('has-live-epg');
+        lastLiveEpgProgramKey = null;
         if (contextualSelection) {
           applyContextualSelectionUI(contextualSelection, false);
           contextualSelection = null;

@@ -6,13 +6,15 @@ import { ProfileComponent } from './profile.component';
 
 describe('ProfileComponent', () => {
   let component: ProfileComponent;
+  let favoriteChanged$: Subject<any>;
 
   beforeEach(() => {
+    favoriteChanged$ = new Subject<any>();
     component = new ProfileComponent(
       { navigateByUrl: () => Promise.resolve(true) } as any,
       { activeNavTab: new Subject(), ModalRef: undefined, Sources: new Map(), clearCatalogPageCache: () => {} } as any,
       { isPlayingEmbedded: false, isPlayingEmbedded$: new Subject(), stopPlayer: () => Promise.resolve(), clearWatchHistoryCaches: () => {}, resolveVideoCanvasId: () => 'profile-video-canvas' } as any,
-      { favoriteChanged$: new Subject(), getCachedFavorites: () => [], loadFavorites: () => Promise.resolve([]), syncUnfavoritedChannels: () => {} } as any,
+      { favoriteChanged$, getCachedFavorites: () => [], loadFavorites: () => Promise.resolve([]), syncUnfavoritedChannels: () => {} } as any,
       { markForCheck: () => {}, detectChanges: () => {} } as ChangeDetectorRef,
       { openMovieDetail: () => {} } as any,
       { openTvDetail: () => {} } as any,
@@ -87,5 +89,34 @@ describe('ProfileComponent', () => {
     component.setSection('history');
     expect(component.selectionMode).toBeFalse();
     expect(component.selectedCount).toBe(0);
+  });
+
+  it('excludes live TV channels from profile favorites sync and media-type filtering', () => {
+    const loadFavorites = spyOn(component, 'loadFavorites').and.resolveTo();
+    const loadProfileCounts = spyOn(component, 'loadProfileCounts').and.resolveTo();
+
+    component.ngOnInit();
+    loadFavorites.calls.reset();
+    loadProfileCounts.calls.reset();
+
+    favoriteChanged$.next({
+      channelId: 101,
+      isFavorite: true,
+      channel: { id: 101, name: 'Live News', media_type: MediaType.livestream } as Channel,
+    });
+    expect(component.favoriteChannels.length).toBe(0);
+    expect(loadProfileCounts).not.toHaveBeenCalled();
+
+    favoriteChanged$.next({
+      channelId: 102,
+      isFavorite: true,
+      channel: { id: 102, name: 'Inception', media_type: MediaType.movie } as Channel,
+    });
+    expect(component.favoriteChannels.map((c) => c.id)).toEqual([102]);
+    expect(loadProfileCounts).toHaveBeenCalledTimes(1);
+
+    component.setFavMediaType(MediaType.livestream);
+    expect(component.favMediaType).toBe(-1);
+    expect(loadFavorites).not.toHaveBeenCalled();
   });
 });

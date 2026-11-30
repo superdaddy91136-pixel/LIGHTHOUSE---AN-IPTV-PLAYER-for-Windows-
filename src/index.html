@@ -20,7 +20,6 @@
         z-index: 999999;
         background: radial-gradient(circle at 50% 46%, #0b1324 0%, #060913 52%, #030407 100%);
         display: flex;
-        flex-direction: column;
         align-items: center;
         justify-content: center;
         user-select: none;
@@ -35,8 +34,95 @@
         margin-left: -260px;
         border-radius: 50%;
         background: radial-gradient(circle, rgba(37, 99, 235, 0.14) 0%, rgba(30, 64, 175, 0.07) 38%, rgba(15, 23, 42, 0.02) 65%, transparent 75%);
-        opacity: 0.72;
         pointer-events: none;
+        animation: boot-ambient-breathe 3.6s ease-in-out infinite alternate;
+      }
+      .boot-card {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+      .boot-logo-stage {
+        position: relative;
+        width: min(244px, 54vw);
+        height: min(244px, 54vw);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 14px;
+      }
+      .boot-logo-halo {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 260px;
+        height: 260px;
+        margin-top: -130px;
+        margin-left: -130px;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(59, 130, 246, 0.28) 0%, rgba(37, 99, 235, 0.12) 45%, transparent 72%);
+        pointer-events: none;
+        animation: boot-halo-pulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+      .boot-mark-wrap {
+        position: absolute;
+        inset: 0;
+        animation: boot-mark-enter 1.15s cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+      .boot-logo {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+        filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.78))
+                drop-shadow(0 0 18px rgba(59, 130, 246, 0.22));
+      }
+      .boot-loader-spacer {
+        width: 96px;
+        height: 2px;
+      }
+      @keyframes boot-mark-enter {
+        0% {
+          opacity: 0;
+          transform: scale(0.84) translateY(10px);
+          filter: blur(8px);
+        }
+        65% {
+          opacity: 1;
+          filter: blur(0px);
+        }
+        100% {
+          opacity: 1;
+          transform: scale(1) translateY(0);
+          filter: blur(0px);
+        }
+      }
+      @keyframes boot-halo-pulse {
+        0% {
+          opacity: 0;
+          transform: scale(0.75);
+        }
+        55% {
+          opacity: 1;
+          transform: scale(1.1);
+        }
+        100% {
+          opacity: 0.88;
+          transform: scale(1);
+        }
+      }
+      @keyframes boot-ambient-breathe {
+        0% {
+          transform: scale(0.96);
+          opacity: 0.72;
+        }
+        100% {
+          transform: scale(1.05);
+          opacity: 1;
+        }
       }
     </style>
   </head>
@@ -44,7 +130,19 @@
     <app-root>
       <div class="boot-splash" aria-hidden="true">
         <div class="boot-ambient-glow"></div>
+        <div class="boot-card">
+          <div class="boot-logo-stage">
+            <div class="boot-logo-halo"></div>
+            <div class="boot-mark-wrap">
+              <img src="assets/1.png" alt="Lighthouse" class="boot-logo" decoding="sync" loading="eager" draggable="false" />
+            </div>
+          </div>
+          <div class="boot-loader-spacer"></div>
+        </div>
       </div>
     </app-root>
+    <script>
+      window.__lhSplashT0 = performance.now();
+    </script>
   </body>
 </html>

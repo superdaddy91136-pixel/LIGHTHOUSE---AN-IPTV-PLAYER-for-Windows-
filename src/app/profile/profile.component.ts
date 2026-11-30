@@ -247,14 +247,19 @@ export class ProfileComponent implements OnInit, AfterViewInit, OnDestroy {
       this.cdr.detectChanges();
     });
 
-    // Subscribe to real-time favorites synchronization across screens
+    // Subscribe to real-time favorites synchronization across screens (Movies & Series only)
     this.favSub = this.favoritesService.favoriteChanged$.subscribe((event) => {
       if (this.suppressFavSync) return;
+      if (event.channel && event.channel.media_type === MediaType.livestream) return;
+
       const channelId = event.channelId;
       if (event.isFavorite) {
         const targetChannel =
           event.channel || this.favoriteChannels.find((c) => Number(c.id) === Number(channelId));
-        if (targetChannel) {
+        if (
+          targetChannel &&
+          (targetChannel.media_type === MediaType.movie || targetChannel.media_type === MediaType.serie)
+        ) {
           targetChannel.favorite = true;
           const matchesType =
             this.favMediaType === -1 || targetChannel.media_type === this.favMediaType;
@@ -465,6 +470,7 @@ export class ProfileComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   setFavMediaType(type: number) {
+    if (type === MediaType.livestream) return;
     if (this.favMediaType === type) return;
     this.favMediaType = type;
     this.clearSelection(true);
@@ -539,7 +545,16 @@ export class ProfileComponent implements OnInit, AfterViewInit, OnDestroy {
     try {
       const counts = (await invoke("get_profile_counts")) as ProfileCounts;
       if (requestId !== this.countsRequestId || !counts) return;
-      this.profileCounts = counts;
+      const movies = counts.favorites?.movies || 0;
+      const series = counts.favorites?.series || 0;
+      this.profileCounts = {
+        ...counts,
+        favorites: {
+          ...counts.favorites,
+          live: 0,
+          total: movies + series,
+        },
+      };
       this.countsLoaded = true;
       this.cdr.markForCheck();
     } catch (e) {
@@ -562,7 +577,9 @@ export class ProfileComponent implements OnInit, AfterViewInit, OnDestroy {
         ? [mediaType]
         : viewType === ViewMode.Hidden
           ? [MediaType.livestream, MediaType.movie, MediaType.serie, MediaType.group]
-          : [MediaType.livestream, MediaType.movie, MediaType.serie];
+          : viewType === ViewMode.Favorites
+            ? [MediaType.movie, MediaType.serie]
+            : [MediaType.livestream, MediaType.movie, MediaType.serie];
     const trimmedQuery = query.trim();
 
     const filters: Filters = {

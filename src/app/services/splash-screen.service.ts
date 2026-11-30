@@ -10,16 +10,21 @@ export class SplashScreenService {
   /** Whether the splash screen is currently playing its smooth exit transition */
   public fadingOut: boolean = false;
 
-  /** Minimum display time so the 1.png -> 2.png dramatic intro completes cleanly */
-  private readonly MIN_DISPLAY_MS = 1850;
+  /** Minimum display time so the 1.png -> 2.png dramatic intro (~4.35s) completes cleanly */
+  private readonly MIN_DISPLAY_MS = 4350;
 
   /** Maximum duration before safety timeout dismisses splash screen */
-  private readonly SAFETY_TIMEOUT_MS = 6000;
+  private readonly SAFETY_TIMEOUT_MS = 8000;
 
-  /** Transition duration matching CSS transition (420ms) */
-  private readonly TRANSITION_DURATION_MS = 420;
+  /** Transition duration matching CSS transition (550ms) */
+  private readonly TRANSITION_DURATION_MS = 550;
 
-  private readonly startTimestamp = Date.now();
+  private readonly startTimestamp =
+    typeof window !== 'undefined' && typeof (window as any).__lhSplashT0 === 'number' && typeof performance !== 'undefined'
+      ? (window as any).__lhSplashT0
+      : typeof performance !== 'undefined'
+        ? performance.now()
+        : Date.now();
   private dismissed: boolean = false;
   private fadeStarted: boolean = false;
   private timeoutId: any = null;
@@ -106,7 +111,8 @@ export class SplashScreenService {
       this.timeoutId = null;
     }
 
-    const elapsed = Date.now() - this.startTimestamp;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = Math.max(0, now - this.startTimestamp);
     const remaining = immediate ? 0 : Math.max(0, this.MIN_DISPLAY_MS - elapsed);
 
     if (remaining === 0) {
