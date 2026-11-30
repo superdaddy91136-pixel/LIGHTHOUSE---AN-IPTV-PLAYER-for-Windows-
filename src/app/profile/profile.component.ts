@@ -12,6 +12,8 @@ import { SourceType } from "../models/sourceType";
 import { ViewMode } from "../models/viewMode";
 import { EmbeddedPlayerService, WatchProgressRecord } from "../services/embedded-player.service";
 import { FavoritesService } from "../services/favorites.service";
+import { HomeDiscoveryStateService } from "../services/home-discovery-state.service";
+import { VersionMatchingService } from "../services/version-matching.service";
 import { MovieDetailService } from "../services/movie-detail.service";
 import { TvDetailService } from "../services/tv-detail.service";
 import { cleanMediaTitle } from "../utils/media-presentation";
@@ -196,6 +198,8 @@ export class ProfileComponent implements OnInit, AfterViewInit, OnDestroy {
     @Optional() private movieDetailService?: MovieDetailService,
     @Optional() private tvDetailService?: TvDetailService,
     @Optional() private ngZone?: NgZone,
+    @Optional() private discoveryState?: HomeDiscoveryStateService,
+    @Optional() private versionMatching?: VersionMatchingService,
   ) {}
 
   isInputFocused(): boolean {
@@ -1055,6 +1059,13 @@ export class ProfileComponent implements OnInit, AfterViewInit, OnDestroy {
           this.hiddenChannels = this.hiddenChannels.filter(
             (c) => !succeededKeys.has(this.getChannelKey(c)),
           );
+          const unhiddenChs = succeeded.filter((c) => c.media_type !== MediaType.group);
+          const unhiddenGrps = succeeded
+            .filter((c) => c.media_type === MediaType.group && c.id != null)
+            .map((c) => c.id!);
+          this.versionMatching?.removeUnhiddenItems(unhiddenChs, unhiddenGrps);
+          this.versionMatching?.clearVersionCache();
+          this.discoveryState?.markSnapshotStaleOnUnhide();
           this.memory.clearCatalogPageCache();
         }
         await this.loadProfileCounts();

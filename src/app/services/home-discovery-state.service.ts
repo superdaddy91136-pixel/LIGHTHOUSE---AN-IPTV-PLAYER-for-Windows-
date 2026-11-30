@@ -50,6 +50,9 @@ export class HomeDiscoveryStateService {
   /** Emits whenever underlying source catalogs are refreshed or deleted */
   public sourceDataInvalidated$ = new Subject<DiscoverySourceInvalidation>();
 
+  /** Emits whenever one or more channels or groups are hidden */
+  public hiddenItemsRemoved$ = new Subject<{ channelIds: Set<number>; groupIds: Set<number> }>();
+
   private unlistenSourceRefreshComplete?: UnlistenFn;
   private unlistenSourceDeleted?: UnlistenFn;
 
@@ -450,6 +453,118 @@ export class HomeDiscoveryStateService {
     return this.cachedContinueWatchingEntries
       ? [...this.cachedContinueWatchingEntries]
       : null;
+  }
+
+  public removeHiddenItems(
+    channelIds: number[],
+    groupIds: number[] = [],
+    hiddenChannels: Channel[] = [],
+  ): void {
+    const hiddenChannelSet = new Set(
+      (channelIds || []).filter((id): id is number => id != null)
+    );
+    const hiddenGroupSet = new Set(
+      (groupIds || []).filter((id): id is number => id != null)
+    );
+    const hiddenSeriesKeys = new Set<string>();
+    for (const ch of hiddenChannels || []) {
+      if (ch && Number(ch.media_type) === 2 && ch.series_id == null && ch.source_id != null) {
+        if (ch.url) hiddenSeriesKeys.add(`${ch.source_id}_${ch.url}`);
+        if (ch.stream_id != null) hiddenSeriesKeys.add(`${ch.source_id}_${ch.stream_id}`);
+        if (ch.id != null) hiddenSeriesKeys.add(`${ch.source_id}_${ch.id}`);
+      }
+    }
+    if (hiddenChannelSet.size === 0 && hiddenGroupSet.size === 0 && hiddenSeriesKeys.size === 0) {
+      return;
+    }
+
+    const isHidden = (ch?: Channel | null): boolean => {
+      if (!ch) return false;
+      if (ch.id != null && hiddenChannelSet.has(ch.id)) return true;
+      if (ch.group_id != null && hiddenGroupSet.has(ch.group_id)) return true;
+      if (
+        hiddenSeriesKeys.size > 0 &&
+        ch.series_id != null &&
+        ch.source_id != null &&
+        hiddenSeriesKeys.has(`${ch.source_id}_${ch.series_id}`)
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    for (const [key, ch] of this.resolvedCatalogMatches.entries()) {
+      if (isHidden(ch)) {
+        this.resolvedCatalogMatches.delete(key);
+      }
+    }
+
+    if (this.cachedContinueWatchingEntries) {
+      this.cachedContinueWatchingEntries = this.cachedContinueWatchingEntries
+        .filter((entry) => !isHidden(entry.channel))
+        .map((entry) =>
+          entry.next_episode && isHidden(entry.next_episode)
+            ? { ...entry, next_episode: null }
+            : entry
+        );
+    }
+
+    if (this.activeHeroChannelId != null && hiddenChannelSet.has(this.activeHeroChannelId)) {
+      this.activeHeroChannelId = undefined;
+    }
+
+    if (this.snapshot) {
+      this.snapshot.masterHeroItems = (this.snapshot.masterHeroItems || []).filter(
+        (hero) => !isHidden(hero.channel)
+      );
+      const filterRows = (rows?: DiscoveryRow[], updateBadge = false): DiscoveryRow[] => {
+        if (!rows) return [];
+        const updated: DiscoveryRow[] = [];
+        for (const row of rows) {
+          const items = (row.items || []).filter((item) => !isHidden(item));
+          if (items.length === 0) continue;
+          updated.push(
+            updateBadge
+              ? { ...row, items, badge: `${items.length}` }
+              : { ...row, items }
+          );
+        }
+        return updated;
+      };
+      this.snapshot.tmdbRows = filterRows(this.snapshot.tmdbRows, false);
+      this.snapshot.localRows = filterRows(this.snapshot.localRows, true);
+      this.snapshot.allRecommended = (this.snapshot.allRecommended || []).filter(
+        (item) => !isHidden(item)
+      );
+      this.snapshot.allLoadedMovies = (this.snapshot.allLoadedMovies || []).filter(
+        (item) => !isHidden(item)
+      );
+      this.snapshot.allLoadedSeries = (this.snapshot.allLoadedSeries || []).filter(
+        (item) => !isHidden(item)
+      );
+
+      if (
+        this.activeHeroChannelId != null &&
+        !this.snapshot.masterHeroItems.some((h) => h.channel?.id === this.activeHeroChannelId)
+      ) {
+        this.activeHeroChannelId = undefined;
+      }
+
+      this.persistSnapshot();
+    }
+
+    this.hiddenItemsRemoved$.next({
+      channelIds: hiddenChannelSet,
+      groupIds: hiddenGroupSet,
+    });
+  }
+
+  public markSnapshotStaleOnUnhide(): void {
+    this.resolvedCatalogMatches.clear();
+    if (this.snapshot) {
+      this.snapshot.timestamp = 0;
+      this.persistSnapshot();
+    }
   }
 
   /**

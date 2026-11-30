@@ -116,7 +116,10 @@ pub fn run() {
             is_container,
             cancel_play,
             hide_channel,
+            hide_channels,
             hide_group,
+            get_hidden_ids,
+            find_title_candidates,
             remove_from_history,
             get_all_expiries,
             get_source_content_counts,
@@ -412,8 +415,28 @@ fn hide_channel(id: i64, hidden: bool) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+fn hide_channels(ids: Vec<i64>, hidden: bool) -> Result<(), String> {
+    sql::hide_channels(ids, hidden).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
 fn hide_group(id: i64, hidden: bool) -> Result<(), String> {
     sql::hide_group(id, hidden).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_hidden_ids() -> Result<types::HiddenIds, String> {
+    sql::get_hidden_ids().map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn find_title_candidates(
+    source_ids: Vec<i64>,
+    media_type: u8,
+    keywords: Vec<String>,
+    hidden: bool,
+) -> Result<Vec<types::Channel>, String> {
+    sql::find_title_candidates(source_ids, media_type, keywords, hidden).map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]

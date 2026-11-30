@@ -495,3 +495,10 @@ pub struct ContinueWatchingEntry {
     pub episode_number: Option<i64>,
     pub next_episode: Option<Channel>,
 }
+
+#[derive(Clone, PartialEq, Debug, Deserialize, Serialize, Default)]
+pub struct HiddenIds {
+    pub channel_ids: Vec<i64>,
+    pub group_ids: Vec<i64>,
+    pub hidden_vod_channels: Vec<Channel>,
+}

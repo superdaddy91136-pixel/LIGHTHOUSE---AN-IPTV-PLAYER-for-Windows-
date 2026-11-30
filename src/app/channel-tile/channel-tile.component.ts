@@ -39,6 +39,9 @@ import { TvDetailService } from "../services/tv-detail.service";
 import { PinService } from "../services/pin.service";
 import { EmbeddedPlayerService } from "../services/embedded-player.service";
 import { FavoritesService } from "../services/favorites.service";
+import { HomeDiscoveryStateService } from "../services/home-discovery-state.service";
+import { SearchStateService } from "../services/search-state.service";
+import { VersionMatchingService } from "../services/version-matching.service";
 import { NavTab } from "../models/navTab";
 import { cleanMediaTitle } from "../utils/media-presentation";
 import { EpgQueueManager } from "../services/epg-queue-manager";
@@ -60,6 +63,9 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
     public pinService: PinService,
     public embeddedPlayer: EmbeddedPlayerService,
     private favoritesService: FavoritesService,
+    private discoveryState: HomeDiscoveryStateService,
+    private searchStateService: SearchStateService,
+    private versionMatching: VersionMatchingService,
     private cdr: ChangeDetectorRef,
     private ngZone: NgZone,
   ) { }
@@ -394,15 +400,41 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
       event.preventDefault();
     }
     const isGroup = this.channel?.media_type === MediaType.group;
-    const command = isGroup ? "hide_group" : "hide_channel";
-    const args = { id: this.channel!.id, hidden: false };
 
     try {
-      await invoke(command, args);
-      this.channel!.hidden = false;
-      this.unhidden.emit(this.channel!);
+      if (isGroup) {
+        await invoke("hide_group", { id: this.channel!.id, hidden: false });
+        this.channel!.hidden = false;
+        if (this.channel?.id != null) {
+          this.versionMatching.removeUnhiddenItems([], [this.channel.id]);
+        }
+        this.unhidden.emit(this.channel!);
+        this.toastr.success(`Unhidden "${this.channel?.name}"`);
+      } else {
+        const matchedChannels = await this.versionMatching.findStrictMatchingChannels(
+          this.channel!,
+          true,
+        );
+        const idsToUnhide = matchedChannels
+          .map((c) => c.id)
+          .filter((id): id is number => id != null);
+        if (idsToUnhide.length > 1) {
+          await invoke("hide_channels", { ids: idsToUnhide, hidden: false });
+        } else {
+          await invoke("hide_channel", { id: this.channel!.id, hidden: false });
+        }
+        this.channel!.hidden = false;
+        this.versionMatching.removeUnhiddenItems(matchedChannels, []);
+        for (const ch of matchedChannels) {
+          this.unhidden.emit(ch);
+        }
+        const versionSuffix =
+          idsToUnhide.length > 1 ? ` (${idsToUnhide.length} versions)` : "";
+        this.toastr.success(`Unhidden "${this.channel?.name}"${versionSuffix}`);
+      }
+      this.discoveryState.markSnapshotStaleOnUnhide();
+      this.versionMatching.clearVersionCache();
       this.memory.clearCatalogPageCache();
-      this.toastr.success(`Unhidden "${this.channel?.name}"`);
       this.cdr.markForCheck();
     } catch (e) {
       this.error.handleError(e, `Failed to unhide "${this.channel?.name}"`);
@@ -413,22 +445,74 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
     const isGroup = this.channel?.media_type === MediaType.group;
     const hide = !this.channel!.hidden;
 
-    const command = isGroup ? "hide_group" : "hide_channel";
-    const args = { id: this.channel!.id, hidden: hide };
-
-    const action = hide ? "Hidden" : "Unhidden";
-    const type = isGroup ? "group " : "";
-    const msg = `${action} ${type}"${this.channel?.name}"`;
-
     try {
-      await invoke(command, args);
-      this.channel!.hidden = hide;
+      if (isGroup) {
+        await invoke("hide_group", { id: this.channel!.id, hidden: hide });
+        this.channel!.hidden = hide;
+        if (hide && this.channel?.id != null) {
+          this.versionMatching.addHiddenItems([], [this.channel.id]);
+          this.discoveryState.removeHiddenItems([], [this.channel.id]);
+          this.searchStateService.removeHiddenItems([], [this.channel.id]);
+        } else {
+          if (this.channel?.id != null) {
+            this.versionMatching.removeUnhiddenItems([], [this.channel.id]);
+          }
+          this.discoveryState.markSnapshotStaleOnUnhide();
+        }
+        this.versionMatching.clearVersionCache();
+        this.memory.clearCatalogPageCache();
+        this.toastr.success(
+          `${hide ? "Hidden" : "Unhidden"} group "${this.channel?.name}"`,
+        );
+      } else if (hide) {
+        const matchedChannels = await this.versionMatching.findStrictMatchingChannels(
+          this.channel!,
+          false,
+        );
+        const idsToHide = matchedChannels
+          .map((c) => c.id)
+          .filter((id): id is number => id != null);
+        if (idsToHide.length > 1) {
+          await invoke("hide_channels", { ids: idsToHide, hidden: true });
+        } else {
+          await invoke("hide_channel", { id: this.channel!.id, hidden: true });
+        }
+        this.channel!.hidden = true;
+        this.versionMatching.addHiddenItems(matchedChannels, []);
+        this.discoveryState.removeHiddenItems(idsToHide, [], matchedChannels);
+        this.searchStateService.removeHiddenItems(idsToHide, []);
+        this.versionMatching.clearVersionCache();
+        this.memory.clearCatalogPageCache();
+        const versionSuffix =
+          idsToHide.length > 1 ? ` (${idsToHide.length} versions)` : "";
+        this.toastr.success(`Hidden "${this.channel?.name}"${versionSuffix}`);
+      } else {
+        const matchedChannels = await this.versionMatching.findStrictMatchingChannels(
+          this.channel!,
+          true,
+        );
+        const idsToUnhide = matchedChannels
+          .map((c) => c.id)
+          .filter((id): id is number => id != null);
+        if (idsToUnhide.length > 1) {
+          await invoke("hide_channels", { ids: idsToUnhide, hidden: false });
+        } else {
+          await invoke("hide_channel", { id: this.channel!.id, hidden: false });
+        }
+        this.channel!.hidden = false;
+        this.versionMatching.removeUnhiddenItems(matchedChannels, []);
+        this.discoveryState.markSnapshotStaleOnUnhide();
+        this.versionMatching.clearVersionCache();
+        this.memory.clearCatalogPageCache();
+        const versionSuffix =
+          idsToUnhide.length > 1 ? ` (${idsToUnhide.length} versions)` : "";
+        this.toastr.success(`Unhidden "${this.channel?.name}"${versionSuffix}`);
+      }
+
       if (this.viewMode == ViewMode.Hidden && !hide) {
         this.unhidden.emit(this.channel!);
       }
       this.fade = this.viewMode == ViewMode.Hidden ? !hide : hide;
-      this.memory.clearCatalogPageCache();
-      this.toastr.success(`${msg} (updates on reload)`);
       this.cdr.markForCheck();
     } catch (e) {
       this.error.handleError(e, `Failed to hide/unhide "${this.channel?.name}"`);

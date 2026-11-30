@@ -62,6 +62,7 @@ import { AmbientBackgroundService } from '../services/ambient-background.service
 import { SearchStateService, UniversalSearchResults, TabSearchState } from '../services/search-state.service';
 import { VersionMatchingService } from '../services/version-matching.service';
 import { FavoritesService } from '../services/favorites.service';
+import { HomeDiscoveryStateService } from '../services/home-discovery-state.service';
 
 export interface CategoryOption {
   id: number;
@@ -1857,6 +1858,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     private versionMatching: VersionMatchingService,
     private ambientBackground: AmbientBackgroundService,
     private favoritesService: FavoritesService,
+    private discoveryState: HomeDiscoveryStateService,
     private cdr: ChangeDetectorRef,
     private ngZone: NgZone,
   ) {
@@ -1934,10 +1936,21 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         query: savedSearch.query,
       };
       this.searchKeyword = savedSearch.searchKeyword;
-      this.rawSearchResults = savedSearch.rawSearchResults;
-      this.searchResults = savedSearch.searchResults;
-      this.allSearchResultsList = savedSearch.allSearchResultsList || [];
-      this.displayedSearchResults = savedSearch.displayedSearchResults || [];
+      const keepVisible = (c: Channel) => !this.versionMatching.isHiddenTitleOrGroup(c);
+      this.rawSearchResults = {
+        channels: (savedSearch.rawSearchResults?.channels || []).filter(keepVisible),
+        movies: (savedSearch.rawSearchResults?.movies || []).filter(keepVisible),
+        tvShows: (savedSearch.rawSearchResults?.tvShows || []).filter(keepVisible),
+        categories: (savedSearch.rawSearchResults?.categories || []).filter(keepVisible),
+      };
+      this.searchResults = {
+        channels: (savedSearch.searchResults?.channels || []).filter(keepVisible),
+        movies: (savedSearch.searchResults?.movies || []).filter(keepVisible),
+        tvShows: (savedSearch.searchResults?.tvShows || []).filter(keepVisible),
+        categories: (savedSearch.searchResults?.categories || []).filter(keepVisible),
+      };
+      this.allSearchResultsList = (savedSearch.allSearchResultsList || []).filter(keepVisible);
+      this.displayedSearchResults = (savedSearch.displayedSearchResults || []).filter(keepVisible);
       this.searchTypeFilter = savedSearch.searchTypeFilter;
       this.searchSortBy = savedSearch.searchSortBy;
       this.searchSortOrder = savedSearch.searchSortOrder;
@@ -1995,6 +2008,17 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.memory.Sources = new Map(sources.filter((x) => x.enabled).map(s => [s.id!, s]));
         if (sources.length == 0) this.reset();
         else {
+          void this.versionMatching.syncSiblingVersionsForHiddenTitles().then((newlyHidden) => {
+            if (!newlyHidden || newlyHidden.length === 0) return;
+            const newIds = newlyHidden
+              .map((c) => c.id)
+              .filter((id): id is number => id != null);
+            if (newIds.length > 0) {
+              this.discoveryState.removeHiddenItems(newIds, [], newlyHidden);
+              this.searchStateService.removeHiddenItems(newIds, []);
+              this.memory.clearCatalogPageCache();
+            }
+          });
           if (this.availableCategories && this.availableCategories.length > 0) {
             this.updateDisplayedLiveCategories();
             this.cdr.markForCheck();
@@ -2399,6 +2423,49 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         }
       }),
     );
+
+    this.subscriptions.push(
+      this.discoveryState.hiddenItemsRemoved$.subscribe(({ channelIds, groupIds }) => {
+        if (channelIds.size === 0 && groupIds.size === 0) return;
+        const keep = (ch: Channel): boolean => {
+          if (!ch) return false;
+          if (ch.media_type === MediaType.group) {
+            return !(ch.id != null && groupIds.has(ch.id));
+          }
+          if (ch.id != null && channelIds.has(ch.id)) return false;
+          if (ch.group_id != null && groupIds.has(ch.group_id)) return false;
+          return true;
+        };
+
+        this.channels = (this.channels || []).filter(keep);
+        this.regularChannels = (this.regularChannels || []).filter(keep);
+        this.renderedRegularChannels = (this.renderedRegularChannels || []).filter(keep);
+        this.currentPinnedItems = (this.currentPinnedItems || []).filter(keep);
+
+        if (this.rawSearchResults) {
+          this.rawSearchResults = {
+            channels: (this.rawSearchResults.channels || []).filter(keep),
+            movies: (this.rawSearchResults.movies || []).filter(keep),
+            tvShows: (this.rawSearchResults.tvShows || []).filter(keep),
+            categories: (this.rawSearchResults.categories || []).filter(keep),
+          };
+        }
+        if (this.searchResults) {
+          this.searchResults = {
+            channels: (this.searchResults.channels || []).filter(keep),
+            movies: (this.searchResults.movies || []).filter(keep),
+            tvShows: (this.searchResults.tvShows || []).filter(keep),
+            categories: (this.searchResults.categories || []).filter(keep),
+          };
+        }
+        this.allSearchResultsList = (this.allSearchResultsList || []).filter(keep);
+        this.displayedSearchResults = (this.displayedSearchResults || []).filter(keep);
+        if (this.isSearching) {
+          this.saveCurrentTabSearchState();
+        }
+        this.cdr.markForCheck();
+      }),
+    );
   }
 
   private matchesCurrentTabFilters(channel: Channel): boolean {
@@ -2488,6 +2555,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const searchId = ++this.searchRequestId;
     invoke("cancel_search").catch(() => {});
     this.searchHorizontalScrollPositions = {};
+    await this.versionMatching.ensureHiddenBaselineLoaded();
+    if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
     this.searchRelevanceCache.clear();
     this.activeScorerQuery = "";
 
@@ -2541,26 +2610,37 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       // Progressive streaming: update results as each content type resolves
       fetchMovies.then((movies) => {
         if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-        const clean = (movies || []).filter((m) => !isEpisodicOrTvContent(m));
+        const clean = (movies || []).filter(
+          (m) => !isEpisodicOrTvContent(m) && !this.versionMatching.isHiddenTitleOrGroup(m)
+        );
         this.rawSearchResults.movies = this.dedupeSearchResults(clean);
         this.updateCombinedSearchResults();
       });
 
       fetchSeries.then((series) => {
         if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-        this.rawSearchResults.tvShows = this.dedupeSearchResults(series || []);
+        const visibleSeries = (series || []).filter(
+          (s) => !this.versionMatching.isHiddenTitleOrGroup(s)
+        );
+        this.rawSearchResults.tvShows = this.dedupeSearchResults(visibleSeries);
         this.updateCombinedSearchResults();
       });
 
       fetchLive.then((channels) => {
         if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-        this.rawSearchResults.channels = this.dedupeSearchResults(channels || []);
+        const visibleLive = (channels || []).filter(
+          (ch) => !this.versionMatching.isHiddenTitleOrGroup(ch)
+        );
+        this.rawSearchResults.channels = this.dedupeSearchResults(visibleLive);
         this.updateCombinedSearchResults();
       });
 
       fetchCategories.then((categories) => {
         if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-        this.rawSearchResults.categories = this.dedupeSearchResults(categories || []);
+        const visibleCategories = (categories || []).filter(
+          (cat) => !this.versionMatching.isHiddenTitleOrGroup(cat)
+        );
+        this.rawSearchResults.categories = this.dedupeSearchResults(visibleCategories);
         for (const cat of this.rawSearchResults.categories) {
           if (cat && cat.id != null && cat.name && !this.liveCategoryByIdMap.has(cat.id)) {
             const clean = cleanMediaTitle(cat.name);
@@ -2641,11 +2721,14 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
 
       let deduped: Channel[];
+      const visibleChannelResults = (channelResults || []).filter(
+        (c) => !this.versionMatching.isHiddenTitleOrGroup(c)
+      );
       if (currentTab === NavTab.LiveTV) {
         // Live TV: preserve duplicate channel names as separate results
-        deduped = channelResults || [];
+        deduped = visibleChannelResults;
       } else {
-        const cleanChannels = (channelResults || []).filter((m) => {
+        const cleanChannels = visibleChannelResults.filter((m) => {
           if (m.media_type === MediaType.movie && isEpisodicOrTvContent(m)) return false;
           return true;
         });
@@ -2706,7 +2789,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         : undefined;
     const cached = cacheKey ? this.memory.getCatalogPage(cacheKey) : undefined;
     if (cached) {
-      this.channels = cached.channels;
+      this.channels =
+        filters.view_type === ViewMode.Hidden
+          ? cached.channels
+          : cached.channels.filter((c) => !this.versionMatching.isHiddenTitleOrGroup(c));
       this.reachedMax = cached.reachedMax;
       this.channelsVisible = true;
       this.viewType = filters.view_type;
@@ -2718,11 +2804,19 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     }
 
     try {
-      const channels: Channel[] = await invoke("search", { filters });
+      const [channels] = await Promise.all([
+        invoke("search", { filters }) as Promise<Channel[]>,
+        filters.view_type !== ViewMode.Hidden
+          ? this.versionMatching.ensureHiddenBaselineLoaded()
+          : Promise.resolve(),
+      ]);
       if (requestId !== this.catalogLoadRequestId) return;
-      const sanitized = filters.media_types?.includes(MediaType.movie) && !filters.media_types?.includes(MediaType.serie)
+      let sanitized = filters.media_types?.includes(MediaType.movie) && !filters.media_types?.includes(MediaType.serie)
         ? channels.filter((c) => !isEpisodicOrTvContent(c))
         : channels;
+      if (filters.view_type !== ViewMode.Hidden) {
+        sanitized = sanitized.filter((c) => !this.versionMatching.isHiddenTitleOrGroup(c));
+      }
       if (!more) {
         this.channels = sanitized;
         this.channelsVisible = true;
@@ -3444,6 +3538,17 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const actionName = BulkActionType[action].toLowerCase();
     try {
       await invoke("bulk_update", { filters: this.filters, action: action });
+      if (action === BulkActionType.Hide || action === BulkActionType.Unhide) {
+        this.memory.clearCatalogPageCache();
+        this.versionMatching.clearVersionCache();
+        await this.versionMatching.ensureHiddenBaselineLoaded(true);
+        if (action === BulkActionType.Hide) {
+          this.discoveryState.clearCache();
+          this.searchStateService.clearAll();
+        } else {
+          this.discoveryState.markSnapshotStaleOnUnhide();
+        }
+      }
       await this.load();
       this.toast.success(`Successfully executed bulk update: ${actionName}`);
     } catch (e) {

@@ -169,6 +169,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   allLoadedMovies: Channel[] = [];
   allLoadedSeries: Channel[] = [];
   allRecommended: Channel[] = [];
+  private hiddenChannelIds = new Set<number>();
+  private hiddenGroupIds = new Set<number>();
   private transitionTimeout?: any;
   private transitionResetTimeout?: any;
   private outgoingBackdropTimer?: any;
@@ -523,6 +525,14 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }),
     );
 
+    this.subs.push(
+      this.discoveryState.hiddenItemsRemoved$.subscribe(({ channelIds, groupIds }) => {
+        if (this.isDestroyed) return;
+        this.applyHiddenIds(channelIds, groupIds, false);
+        this.cdr.markForCheck();
+      }),
+    );
+
     // Refresh Continue Watching whenever last_watched is updated in the database
     this.subs.push(
       this.embeddedPlayer.lastWatchedUpdated$.subscribe(() => {
@@ -562,6 +572,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     if (!this.discoveryState.isFresh()) {
       this.loadDiscovery();
     } else {
+      void this.syncHiddenIdsFromDb();
       this.refreshContinueWatching();
       this.refreshFavorites();
     }
@@ -1466,6 +1477,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           sort: SortType.provider,
           use_keywords: false,
         }),
+        this.syncHiddenIdsFromDb(),
       ]);
 
       if (this.isDestroyed || requestId !== this.discoveryLoadRequestId) return;
@@ -1568,12 +1580,22 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       if (this.discoveryState.hasValidTmdbData()) {
         this.tmdbRecommendationsUnavailable = false;
         const snapshot = this.discoveryState.getSnapshot()!;
-        this.allRecommended = snapshot.allRecommended;
-        this.allLoadedMovies = snapshot.allLoadedMovies.length > 0 ? snapshot.allLoadedMovies : (moviesRes || []);
-        this.allLoadedSeries = snapshot.allLoadedSeries.length > 0 ? snapshot.allLoadedSeries : (seriesRes || []);
+        this.allRecommended = (snapshot.allRecommended || []).filter(
+          (c) => !this.isChannelHidden(c)
+        );
+        this.allLoadedMovies =
+          snapshot.allLoadedMovies.length > 0
+            ? snapshot.allLoadedMovies.filter((c) => !this.isChannelHidden(c))
+            : (moviesRes || []);
+        this.allLoadedSeries =
+          snapshot.allLoadedSeries.length > 0
+            ? snapshot.allLoadedSeries.filter((c) => !this.isChannelHidden(c))
+            : (seriesRes || []);
         const activeHeroId = this.discoveryState.getActiveHero();
-        const eligible = snapshot.masterHeroItems.filter((hero) =>
-          this.isEligibleHeroChannel(hero.channel, true)
+        const eligible = snapshot.masterHeroItems.filter(
+          (hero) =>
+            !this.isChannelHidden(hero.channel) &&
+            this.isEligibleHeroChannel(hero.channel, true)
         );
         if (isManualRefresh || !activeHeroId || this.masterHeroItems.length === 0) {
           this.masterHeroItems = this.shufflePool(eligible);
@@ -1586,7 +1608,12 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         // Restore all TMDB rows (Recommended, Popular, Trending, Genre, Korean)
         for (const tmdbRow of snapshot.tmdbRows) {
           if (tmdbRow.id !== "row-continue-watching" && tmdbRow.id !== "row-favorites") {
-            rows.push({ ...tmdbRow, items: [...tmdbRow.items] });
+            const visibleItems = (tmdbRow.items || []).filter(
+              (item) => !this.isChannelHidden(item)
+            );
+            if (visibleItems.length > 0) {
+              rows.push({ ...tmdbRow, items: visibleItems });
+            }
           }
         }
 
@@ -2926,6 +2953,22 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     );
 
     if (newHeroPool.length > 0) {
+      // Preserve currently active hero title unless it has been hidden
+      const activeHeroId = this.currentHero?.channel?.id || this.discoveryState.getActiveHero();
+      if (activeHeroId) {
+        const existingIdx = newHeroPool.findIndex((h) => h.channel?.id === activeHeroId);
+        if (existingIdx !== -1) {
+          this.currentHeroIndex = existingIdx;
+        } else if (this.currentHero && !this.isChannelHidden(this.currentHero.channel)) {
+          newHeroPool.unshift(this.currentHero);
+          this.currentHeroIndex = 0;
+        } else {
+          this.currentHeroIndex = 0;
+        }
+      } else {
+        this.currentHeroIndex = 0;
+      }
+
       const prevHeroCount = this.heroItems.length;
       this.masterHeroItems = newHeroPool;
       this.heroItems = [...this.masterHeroItems];
@@ -2935,20 +2978,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.allLoadedSeries,
         this.allRecommended
       );
-
-      // Preserve currently active hero title so background updates do not cause abrupt layout swaps
-      const activeHeroId = this.currentHero?.channel?.id || this.discoveryState.getActiveHero();
-      if (activeHeroId) {
-        const existingIdx = newHeroPool.findIndex((h) => h.channel?.id === activeHeroId);
-        if (existingIdx !== -1) {
-          this.currentHeroIndex = existingIdx;
-        } else if (this.currentHero) {
-          newHeroPool.unshift(this.currentHero);
-          this.currentHeroIndex = 0;
-        }
-      } else {
-        this.currentHeroIndex = 0;
-      }
       this.recordHeroShown(this.currentHero?.channel?.id);
       this.discoveryState.setActiveHero(this.currentHero?.channel?.id);
 
@@ -3156,6 +3185,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   isEligibleHeroChannel(channel: Channel, allowFallbackWithoutMetadata: boolean = false): boolean {
+    if (this.isChannelHidden(channel)) {
+      return false;
+    }
     const metadata = this.tmdbEnrichment.getEnrichmentSync(channel);
     if (!metadata) {
       return allowFallbackWithoutMetadata && !!(channel.image && channel.image.startsWith("http"));
@@ -3277,7 +3309,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     // 0. Fast in-memory cache lookup in HomeDiscoveryStateService
     if (item.id) {
       const stateMatch = this.discoveryState.getCachedCatalogMatch(item.id, isTv);
-      if (stateMatch) {
+      if (stateMatch && !this.isChannelHidden(stateMatch)) {
         return stateMatch;
       }
     }
@@ -3298,7 +3330,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         const cached = this.tmdbCache.getEnrichmentByTmdbIdSync(item.id);
         if (cached?.providerItemId) {
           const poolMatch = this.catalogPoolById.get(cached.providerItemId) || inMemoryPool.find((c) => c.id === cached.providerItemId);
-          if (poolMatch) {
+          if (poolMatch && !this.isChannelHidden(poolMatch)) {
             this.discoveryState.setCachedCatalogMatch(item.id, isTv, poolMatch);
             return poolMatch;
           }
@@ -3633,11 +3665,17 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.seedContinueWatchingState(cachedCwEntries, true);
     }
 
-    this.allRecommended = snapshot.allRecommended;
+    this.allRecommended = (snapshot.allRecommended || []).filter(
+      (c) => !this.isChannelHidden(c)
+    );
     this.allLoadedMovies =
-      snapshot.allLoadedMovies.length > 0 ? snapshot.allLoadedMovies : this.allLoadedMovies;
+      snapshot.allLoadedMovies.length > 0
+        ? snapshot.allLoadedMovies.filter((c) => !this.isChannelHidden(c))
+        : this.allLoadedMovies;
     this.allLoadedSeries =
-      snapshot.allLoadedSeries.length > 0 ? snapshot.allLoadedSeries : this.allLoadedSeries;
+      snapshot.allLoadedSeries.length > 0
+        ? snapshot.allLoadedSeries.filter((c) => !this.isChannelHidden(c))
+        : this.allLoadedSeries;
     if (this.allLoadedSeries.length > 0 && this.seriesNameMap.size === 0) {
       for (const s of this.allLoadedSeries) {
         const sId = s.url || (s.id ? String(s.id) : undefined);
@@ -3660,8 +3698,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
     }
     const activeHeroId = this.discoveryState.getActiveHero();
-    const eligible = snapshot.masterHeroItems.filter((hero) =>
-      this.isEligibleHeroChannel(hero.channel)
+    const eligible = snapshot.masterHeroItems.filter(
+      (hero) =>
+        !this.isChannelHidden(hero.channel) &&
+        this.isEligibleHeroChannel(hero.channel)
     );
     if (!activeHeroId) {
       this.masterHeroItems = this.shufflePool(eligible);
@@ -3671,14 +3711,24 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     const prevHeroCount = this.heroItems.length;
     this.heroItems = [...this.masterHeroItems];
 
-    const mergedRows: DiscoveryRow[] = (snapshot.localRows || []).map((row) => ({
-      ...row,
-      items: [...row.items],
-    }));
+    const mergedRows: DiscoveryRow[] = [];
+    for (const row of snapshot.localRows || []) {
+      const visibleItems = (row.items || []).filter((item) => !this.isChannelHidden(item));
+      if (visibleItems.length > 0) {
+        mergedRows.push({
+          ...row,
+          items: visibleItems,
+          badge: `${visibleItems.length}`,
+        });
+      }
+    }
 
     for (const tmdbRow of snapshot.tmdbRows) {
       if (tmdbRow.id !== "row-continue-watching" && tmdbRow.id !== "row-favorites") {
-        mergedRows.push({ ...tmdbRow, items: [...tmdbRow.items] });
+        const visibleItems = (tmdbRow.items || []).filter((item) => !this.isChannelHidden(item));
+        if (visibleItems.length > 0) {
+          mergedRows.push({ ...tmdbRow, items: visibleItems });
+        }
       }
     }
 
@@ -5128,6 +5178,150 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.updateAmbientBackground();
     this.preloadVisibleHeroImages();
     this.cdr.markForCheck();
+  }
+
+  private isChannelHidden(channel?: Channel | null): boolean {
+    if (!channel) return false;
+    if (channel.hidden) return true;
+    if (channel.id != null && this.hiddenChannelIds.has(channel.id)) return true;
+    if (channel.group_id != null && this.hiddenGroupIds.has(channel.group_id)) return true;
+    if (this.versionMatching.isHiddenTitleOrGroup?.(channel)) return true;
+    return false;
+  }
+
+  private applyHiddenIds(
+    channelIds: Iterable<number>,
+    groupIds: Iterable<number>,
+    replaceSets: boolean = false,
+  ): boolean {
+    if (replaceSets) {
+      this.hiddenChannelIds = new Set(channelIds);
+      this.hiddenGroupIds = new Set(groupIds);
+    } else {
+      for (const id of channelIds) {
+        if (id != null) this.hiddenChannelIds.add(id);
+      }
+      for (const gid of groupIds) {
+        if (gid != null) this.hiddenGroupIds.add(gid);
+      }
+    }
+
+    if (this.hiddenChannelIds.size === 0 && this.hiddenGroupIds.size === 0) {
+      return false;
+    }
+
+    let changed = false;
+    const prevHeroId = this.currentHero?.channel?.id;
+
+    const filterHeroList = (list: HeroItem[]): HeroItem[] => {
+      const next = list.filter((h) => !this.isChannelHidden(h.channel));
+      if (next.length !== list.length) changed = true;
+      return next;
+    };
+
+    const filterChannelList = (list: Channel[]): Channel[] => {
+      const next = list.filter((c) => !this.isChannelHidden(c));
+      if (next.length !== list.length) changed = true;
+      return next;
+    };
+
+    this.masterHeroItems = filterHeroList(this.masterHeroItems);
+    this.heroItems = filterHeroList(this.heroItems);
+    this.allRecommended = filterChannelList(this.allRecommended);
+    this.allLoadedMovies = filterChannelList(this.allLoadedMovies);
+    this.allLoadedSeries = filterChannelList(this.allLoadedSeries);
+
+    const nextRows: DiscoveryRow[] = [];
+    for (const row of this.masterDiscoveryRows) {
+      const items = filterChannelList(row.items || []);
+      if (items.length === 0) {
+        changed = true;
+        continue;
+      }
+      const needsBadgeUpdate =
+        row.id === "row-continue-watching" || row.id === "row-favorites";
+      nextRows.push(
+        needsBadgeUpdate ? { ...row, items, badge: `${items.length}` } : { ...row, items }
+      );
+    }
+    this.masterDiscoveryRows = nextRows;
+
+    for (const [id, ch] of this.catalogPoolById.entries()) {
+      if (this.isChannelHidden(ch)) {
+        this.catalogPoolById.delete(id);
+        changed = true;
+      }
+    }
+    for (const [key, list] of this.catalogPoolByNormTitle.entries()) {
+      const filtered = list.filter((c) => !this.isChannelHidden(c));
+      if (filtered.length !== list.length) {
+        if (filtered.length === 0) this.catalogPoolByNormTitle.delete(key);
+        else this.catalogPoolByNormTitle.set(key, filtered);
+        changed = true;
+      }
+    }
+    for (const [key, list] of this.catalogPoolByExactClean.entries()) {
+      const filtered = list.filter((c) => !this.isChannelHidden(c));
+      if (filtered.length !== list.length) {
+        if (filtered.length === 0) this.catalogPoolByExactClean.delete(key);
+        else this.catalogPoolByExactClean.set(key, filtered);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.applyContentPreferences();
+      if (this.currentHeroIndex >= this.heroItems.length) {
+        this.currentHeroIndex = 0;
+      }
+      if (this.currentHero?.channel?.id !== prevHeroId) {
+        this.discoveryState.setActiveHero(this.currentHero?.channel?.id);
+        this.hydrateHeroFromSyncCache(this.currentHero, true);
+        this.recordHeroShown(this.currentHero?.channel?.id);
+        this.updateAmbientBackground();
+        this.preloadVisibleHeroImages();
+      }
+      this.hasAnyContent = this.heroItems.length > 0 || this.discoveryRows.length > 0;
+    }
+
+    return changed;
+  }
+
+  private async syncHiddenIdsFromDb(): Promise<void> {
+    try {
+      const res = await this.invokeIpc<{
+        channel_ids?: number[];
+        group_ids?: number[];
+        hidden_vod_channels?: Channel[];
+      }>("get_hidden_ids");
+      if (this.isDestroyed || !res) return;
+      const channelIds = Array.isArray(res.channel_ids) ? res.channel_ids : [];
+      const groupIds = Array.isArray(res.group_ids) ? res.group_ids : [];
+      const hiddenVodChannels = Array.isArray(res.hidden_vod_channels)
+        ? res.hidden_vod_channels
+        : [];
+      this.versionMatching.setHiddenBaseline?.(hiddenVodChannels, channelIds, groupIds);
+      const changed = this.applyHiddenIds(channelIds, groupIds, true);
+      if (changed) {
+        this.discoveryState.removeHiddenItems(channelIds, groupIds, hiddenVodChannels);
+        this.cdr.markForCheck();
+      }
+      if (hiddenVodChannels.length > 0 && this.versionMatching.syncSiblingVersionsForHiddenTitles) {
+        void this.versionMatching.syncSiblingVersionsForHiddenTitles().then((newlyHidden) => {
+          if (this.isDestroyed || !newlyHidden || newlyHidden.length === 0) return;
+          const newIds = newlyHidden
+            .map((c) => c.id)
+            .filter((id): id is number => id != null);
+          if (newIds.length > 0) {
+            this.applyHiddenIds(newIds, [], false);
+            this.discoveryState.removeHiddenItems(newIds, [], newlyHidden);
+            this.cdr.markForCheck();
+          }
+        });
+      }
+    } catch {
+      // Ignore if backend command is unavailable (e.g. unit tests)
+    }
   }
 
   applyEnrichmentUpdate(enrichment: TmdbMediaEnrichment): void {

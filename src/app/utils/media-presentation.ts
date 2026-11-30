@@ -5,13 +5,13 @@ export const VIDEO_EXTENSIONS = /\.(mkv|mp4|avi|ts|m2ts|mov|wmv|iso|flv|webm|m4v
 
 export const BRAND_PREFIX_REGEX = /^(?:[\[\(|]\s*(?:4K-)?(?:A\s*\+|D\s*\+|P\s*\+|C\s*\+|MGM\+|CANAL\+|PARAMOUNT\+?|DISNEY\+?|APPLE(?:\s*TV\+?)?|NF|NETFLIX|ATVP|AMZN|PRIME(?:\s*VIDEO)?|DSNP|HMAX|MAX|HBO(?:\s*MAX)?|HULU|PEACOCK|BBC|SKY|CRUNCHYROLL|CR|STARZ|SHOWTIME)\s*[\]\)|]\s*[-:|–—\/]?|(?:4K-)?(?:A\s*\+|D\s*\+|P\s*\+|C\s*\+|MGM\+|CANAL\+|PARAMOUNT\+?|DISNEY\+?|APPLE(?:\s*TV\+?)?|NF|NETFLIX|ATVP|AMZN|PRIME(?:\s*VIDEO)?|DSNP|HMAX|MAX|HBO(?:\s*MAX)?|HULU|PEACOCK|BBC|SKY|CRUNCHYROLL|CR|STARZ|SHOWTIME)\s*[-:|–—\/])\s*/i;
 
-export const CATEGORY_PREFIX_REGEX = /^(?:[\ [\(|]\s*(?:TOP|VIP|NEW|EXCLUSIVE|PREMIUM|VOD|SERIES?|TV|SHOWS?|FILMS?|CINEMA|MOVIES?|S|M)\s*[\]\)|]\s*[-:|–—\/]?|(?:TOP|VIP|NEW|EXCLUSIVE|PREMIUM|VOD|SERIES?|TV|SHOWS?|FILMS?|CINEMA|MOVIES?|S|M)\s*[-:|–—\/])\s*/i;
+export const CATEGORY_PREFIX_REGEX = /^(?:[\ [\(|]\s*(?:TOP|VIP|NEW|EXCLUSIVE|PREMIUM|VOD|SERIES?|TV|SHOWS?|FILMS?|CINEMA|MOVIES?|BOLLYWOOD|HOLLYWOOD|TOLLYWOOD|KOLLYWOOD|INDIAN|SOUTH|S|M)\s*[\]\)|]\s*[-:|–—\/]?|(?:TOP|VIP|NEW|EXCLUSIVE|PREMIUM|VOD|SERIES?|TV|SHOWS?|FILMS?|CINEMA|MOVIES?|BOLLYWOOD|HOLLYWOOD|TOLLYWOOD|KOLLYWOOD|INDIAN|SOUTH|S|M)\s*[-:|–—\/])\s*/i;
 
 export const RESOLUTION_PREFIX_REGEX = /^[-*#~_+=|\s]*(\[?(?:4K(?:\s*UHD)?|UHD|2160p|1080p|1080i|FHD|720p|HD|SD|480p)\]?)\s*[-:|–—\/]?\s*/i;
 
 export const LEADING_LANG_CODE_REGEX = /^(?:\|[A-Za-z0-9\s_-]+\|\[[A-Za-z0-9\s_-]+\]|\([A-Za-z0-9\s_-]+\))\s*[-:|–—\/]?\s*/;
 
-export const FULL_LANGUAGE_PREFIX_REGEX = /^(?:ENGLISH|SPANISH|FRENCH|GERMAN|ITALIAN|PORTUGUESE|RUSSIAN|HINDI|TAMIL|TELUGU|KOREAN|JAPANESE|CHINESE|ARABIC|TURKISH|DUTCH|POLISH|SWEDISH|NORWEGIAN|DANISH|FINNISH|GREEK|HEBREW|THAI|VIETNAMESE|INDONESIAN|LATIN|MULTI|DUAL)\s*[-:|–—\/]\s*/i;
+export const FULL_LANGUAGE_PREFIX_REGEX = /^(?:ENGLISH|SPANISH|FRENCH|GERMAN|ITALIAN|PORTUGUESE|RUSSIAN|HINDI|TAMIL|TELUGU|MALAYALAM|KANNADA|PUNJABI|BENGALI|MARATHI|GUJARATI|KOREAN|JAPANESE|CHINESE|ARABIC|TURKISH|DUTCH|POLISH|SWEDISH|NORWEGIAN|DANISH|FINNISH|GREEK|HEBREW|THAI|VIETNAMESE|INDONESIAN|LATIN|MULTI|DUAL)\s*[-:|–—\/]\s*/i;
 
 export const COUNTRY_CODE_PREFIX_REGEX = /^(?:[A-Z]{2,4})\s*[-:|–—\/]\s*/;
 
@@ -26,9 +26,9 @@ export const NOISE_CHARS = '[\\-*#~_+=|:–—‐‑‒―−\u00AD\u2043\uFE63\
 export const LEADING_NOISE_RE  = new RegExp('^' + NOISE_CHARS + '+');
 export const TRAILING_NOISE_RE = new RegExp(NOISE_CHARS + '+$');
 
-export const TECHNICAL_TAGS_BRACKETS = /\[\s*(?:4K(?:\s*UHD)?|UHD|2160p|1080p|1080i|FHD|720p|HD|480p|SD|HEVC|H\.?26[45]|x26[45]|10bit|HDR(?:10\+?)?|DV|Dolby(?:\s*(?:Vision|Atmos|Digital))?|Atmos|DTS(?:-HD)?|TrueHD|5\.1|7\.1|WEBRip|WEB-Rip|WEB-DL|WEBDL|BluRay|Blu-Ray|BRRip|BDRip|HDTV|DVDRip|REMUX|PROPER|REPACK|MULTI|DUAL|VOSTFR|VF|Subbed|Dubbed|Dual\s*Audio)[^\]]*\]/gi;
+export const TECHNICAL_TAGS_BRACKETS = /\[\s*(?:4K(?:\s*UHD)?|UHD|2160p|1080p|1080i|FHD|720p|HD|480p|SD|HEVC|H\.?26[45]|x26[45]|10bit|HDR(?:10\+?)?|DV|Dolby(?:\s*(?:Vision|Atmos|Digital))?|Atmos|DTS(?:-HD)?|TrueHD|5\.1|7\.1|WEBRip|WEB-Rip|WEB-DL|WEBDL|BluRay|Blu-Ray|BRRip|BDRip|HDTV|DVDRip|DVDSCR|CAM|HDCAM|HDTS|PreDVD|REMUX|PROPER|REPACK|MULTI|DUAL|VOSTFR|VF|Subbed|Dubbed|Dual\s*Audio|Multi\s*Audio|(?:Hindi|Tamil|Telugu|Malayalam|Kannada|Punjabi|Bengali|Marathi|Gujarati|English|Spanish|French|German|Italian|Portuguese|Russian|Arabic|Turkish|Korean|Japanese|Chinese)(?:\s*(?:Dubbed|Subbed|Audio|Sub|Dub))?)[^\]]*\]/gi;
 
-export const TECHNICAL_TAGS_PARENS = /\(\s*(?:4K(?:\s*UHD)?|UHD|2160p|1080p|1080i|FHD|720p|HD|480p|SD|HEVC|x26[45]|H\.?26[45]|10bit|HDR|DV|BluRay|WEBRip|WEB-DL|REMUX|MULTI|VOSTFR|Subbed|Dubbed)\s*\)/gi;
+export const TECHNICAL_TAGS_PARENS = /\(\s*(?:4K(?:\s*UHD)?|UHD|2160p|1080p|1080i|FHD|720p|HD|480p|SD|HEVC|x26[45]|H\.?26[45]|10bit|HDR|DV|BluRay|WEBRip|WEB-DL|DVDSCR|CAM|HDCAM|HDTS|PreDVD|REMUX|MULTI|VOSTFR|Subbed|Dubbed|Dual\s*Audio|Multi\s*Audio|(?:Hindi|Tamil|Telugu|Malayalam|Kannada|Punjabi|Bengali|Marathi|Gujarati|English|Spanish|French|German|Italian|Portuguese|Russian|Arabic|Turkish|Korean|Japanese|Chinese)(?:\s*(?:Dubbed|Subbed|Audio|Sub|Dub))?)\s*\)/gi;
 
 export const TRAILING_SCENE_TAGS = /\b(?:REMUX|BluRay|Blu-Ray|BRRip|BDRip|WEBRip|WEB-Rip|WEB-DL|WEBDL|HDTV|DVDRip|DVD|x26[45]|h\.?26[45]|HEVC|AVC|10bit|2160p|4K|UHD|1080p|1080i|FHD|720p|HD|480p|HDR(?:10\+?)?|DV|Dolby|DTS-HD|DTS|TrueHD|Atmos|DDP5\.1|DD5\.1|AC3|AAC2\.0|AAC|PROPER|REPACK|REMASTERED|UNRATED|EXTENDED|DIRECTORS\s*CUT|THEATRICAL)\b/gi;
 
@@ -221,8 +221,9 @@ function computeCleanMediaTitle(raw: string): string {
     }
   }
 
-  // 7. Strip country/region/language tags in parentheses or brackets: (US), (UK), (KR), (Multi), (Sub)
+  // 7. Strip country/region/language tags in parentheses or brackets: (US), (UK), (KR), (Multi), (Sub), and trailing "- Hindi" / "| Dual Audio"
   title = title.replace(/\s*[\(\[]\s*(?:[A-Za-z]{2,3}|Multi|Sub|Dub|VF|VOSTFR|Dual)\s*[\)\]]/gi, '');
+  title = title.replace(/\s+[-:|–—\/]\s*(?:Hindi|Tamil|Telugu|Malayalam|Kannada|Punjabi|Bengali|Marathi|Gujarati|English|Spanish|French|German|Italian|Portuguese|Russian|Arabic|Turkish|Korean|Japanese|Chinese|Dual\s*Audio|Multi\s*Audio|Subbed|Dubbed|CAM|HDCAM|HDTS|PreDVD)(?:\s+(?:Dubbed|Subbed|Audio|Sub|Dub))?\s*$/gi, '');
 
   // 8. Strip season/episode markers from series titles:
   title = title.replace(/\s*[-–—:|/]?\s*\b(?:S\d{1,2}\s*[-–—.]?\s*E\d{1,3}|\d{1,2}x\d{1,3}|(?:Season|Series)\s*\d+(?:\s*(?:Episode|Ep\.?)\s*\d+)?|(?:Episode|Ep\.?)\s*\d+|S\d{1,2}|E\d{1,3})\b.*$/i, '');

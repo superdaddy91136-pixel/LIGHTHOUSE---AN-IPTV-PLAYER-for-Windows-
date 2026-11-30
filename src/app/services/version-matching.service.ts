@@ -26,6 +26,12 @@ export class VersionMatchingService {
   private versionRequests = new Map<string, Promise<MediaVersion[]>>();
   private titleInfoCache = new Map<string, { cleanTitle: string; normalizedTitle: string; year?: string }>();
   private englishVersionCache = new Map<string, boolean>();
+  private hiddenChannelIds = new Set<number>();
+  private hiddenGroupIds = new Set<number>();
+  private hiddenVodByTitleKey = new Map<string, Channel[]>();
+  private hiddenBaselineLoaded = false;
+  private hiddenBaselinePromise: Promise<void> | null = null;
+  private siblingSyncPromise: Promise<Channel[]> | null = null;
 
   constructor(private memory: MemoryService) {}
 
@@ -109,6 +115,297 @@ export class VersionMatchingService {
       isNaN(secondYearNumber) ||
       Math.abs(firstYearNumber - secondYearNumber) <= 1
     );
+  }
+
+  /**
+   * Finds all catalog entries across all enabled sources that share the same
+   * strict title identity as `channel` (e.g., 4K/1080p/multi-provider versions).
+   */
+  async findStrictMatchingChannels(
+    channel: Channel,
+    hidden: boolean = false,
+  ): Promise<Channel[]> {
+    if (!channel?.id) return [];
+
+    const targetMediaType =
+      channel.media_type != null ? Number(channel.media_type) : MediaType.movie;
+    const isTopLevelVod =
+      (targetMediaType === MediaType.movie || targetMediaType === MediaType.serie) &&
+      channel.season_id == null &&
+      (targetMediaType !== MediaType.movie || channel.series_id == null);
+
+    if (!isTopLevelVod) {
+      return [channel];
+    }
+
+    const sourceIdSet = new Set<number>(Array.from(this.memory.Sources.keys()));
+    if (channel.source_id != null) {
+      sourceIdSet.add(channel.source_id);
+    }
+    const sourceIds = Array.from(sourceIdSet);
+    if (sourceIds.length === 0) {
+      return [channel];
+    }
+
+    const cleanTitle = this.getTitleInfo(channel).cleanTitle.trim();
+    const rawWords = cleanTitle
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 1);
+    const nonNumericWords = rawWords.filter(
+      (w) =>
+        !/^(one|two|three|four|five|six|seven|eight|nine|ten|i|ii|iii|iv|v|vi|vii|viii|ix|x|\d+)$/i.test(
+          w,
+        ),
+    );
+    const keywordSource = nonNumericWords.length > 0 ? nonNumericWords : rawWords;
+    const keywords = [...keywordSource]
+      .sort((a, b) => b.length - a.length)
+      .slice(0, 3);
+    if (keywords.length === 0 && cleanTitle) {
+      keywords.push(cleanTitle);
+    }
+
+    const matchedById = new Map<number, Channel>();
+    matchedById.set(channel.id, channel);
+
+    if (keywords.length > 0) {
+      try {
+        const candidates = (await invoke('find_title_candidates', {
+          sourceIds,
+          mediaType: targetMediaType,
+          keywords,
+          hidden,
+        })) as Channel[];
+
+        for (const cand of candidates || []) {
+          if (!cand?.id || matchedById.has(cand.id)) continue;
+          if (this.hasSameStrictTitleIdentity(channel, cand)) {
+            matchedById.set(cand.id, cand);
+          }
+        }
+      } catch (err) {
+        console.warn('Failed to find matching title versions:', err);
+      }
+    }
+
+    return Array.from(matchedById.values());
+  }
+
+  private hiddenSeriesKeys = new Set<string>();
+
+  private getTopLevelVodTitleKey(channel?: Channel | null): string | undefined {
+    if (!channel) return undefined;
+    const mt = channel.media_type != null ? Number(channel.media_type) : MediaType.movie;
+    const isTopLevelVod =
+      (mt === MediaType.movie || mt === MediaType.serie) &&
+      channel.season_id == null &&
+      (mt !== MediaType.movie || channel.series_id == null);
+    if (!isTopLevelVod) return undefined;
+    const norm = this.getTitleInfo(channel).normalizedTitle;
+    return norm ? `${mt}_${norm}` : undefined;
+  }
+
+  private indexSeriesKeys(channel: Channel, target: Set<string>): void {
+    if (
+      Number(channel.media_type) === MediaType.serie &&
+      channel.series_id == null &&
+      channel.source_id != null
+    ) {
+      if (channel.url) target.add(`${channel.source_id}_${channel.url}`);
+      if (channel.stream_id != null) target.add(`${channel.source_id}_${channel.stream_id}`);
+      if (channel.id != null) target.add(`${channel.source_id}_${channel.id}`);
+    }
+  }
+
+  setHiddenBaseline(
+    hiddenVodChannels: Channel[],
+    hiddenChannelIds: number[],
+    hiddenGroupIds: number[],
+  ): void {
+    this.hiddenChannelIds = new Set(
+      (hiddenChannelIds || []).filter((id): id is number => id != null),
+    );
+    this.hiddenGroupIds = new Set(
+      (hiddenGroupIds || []).filter((id): id is number => id != null),
+    );
+    this.hiddenVodByTitleKey.clear();
+    this.hiddenSeriesKeys.clear();
+
+    for (const ch of hiddenVodChannels || []) {
+      if (!ch) continue;
+      if (ch.id != null) this.hiddenChannelIds.add(ch.id);
+      this.indexSeriesKeys(ch, this.hiddenSeriesKeys);
+      const key = this.getTopLevelVodTitleKey(ch);
+      if (!key) continue;
+      const list = this.hiddenVodByTitleKey.get(key);
+      if (list) list.push(ch);
+      else this.hiddenVodByTitleKey.set(key, [ch]);
+    }
+    this.hiddenBaselineLoaded = true;
+  }
+
+  addHiddenItems(channels: Channel[], groupIds: number[] = []): void {
+    for (const gid of groupIds || []) {
+      if (gid != null) this.hiddenGroupIds.add(gid);
+    }
+    for (const ch of channels || []) {
+      if (!ch) continue;
+      if (ch.id != null) this.hiddenChannelIds.add(ch.id);
+      this.indexSeriesKeys(ch, this.hiddenSeriesKeys);
+      const key = this.getTopLevelVodTitleKey(ch);
+      if (!key) continue;
+      const list = this.hiddenVodByTitleKey.get(key) || [];
+      if (!list.some((existing) => existing.id === ch.id)) {
+        list.push(ch);
+        this.hiddenVodByTitleKey.set(key, list);
+      }
+    }
+  }
+
+  removeUnhiddenItems(channels: Channel[], groupIds: number[] = []): void {
+    for (const gid of groupIds || []) {
+      if (gid != null) this.hiddenGroupIds.delete(gid);
+    }
+    const removedIds = new Set(
+      (channels || []).map((c) => c?.id).filter((id): id is number => id != null),
+    );
+    for (const id of removedIds) {
+      this.hiddenChannelIds.delete(id);
+    }
+    for (const ch of channels || []) {
+      if (!ch) continue;
+      const key = this.getTopLevelVodTitleKey(ch);
+      if (key) {
+        const list = this.hiddenVodByTitleKey.get(key);
+        if (list) {
+          const next = list.filter((item) => item.id == null || !removedIds.has(item.id));
+          if (next.length === 0) this.hiddenVodByTitleKey.delete(key);
+          else this.hiddenVodByTitleKey.set(key, next);
+        }
+      }
+      if (
+        Number(ch.media_type) === MediaType.serie &&
+        ch.series_id == null &&
+        ch.source_id != null
+      ) {
+        if (ch.url) this.hiddenSeriesKeys.delete(`${ch.source_id}_${ch.url}`);
+        if (ch.stream_id != null) this.hiddenSeriesKeys.delete(`${ch.source_id}_${ch.stream_id}`);
+        if (ch.id != null) this.hiddenSeriesKeys.delete(`${ch.source_id}_${ch.id}`);
+      }
+    }
+  }
+
+  isHiddenTitleOrGroup(channel?: Channel | null): boolean {
+    if (!channel) return false;
+    if (channel.hidden) return true;
+    if (channel.media_type === MediaType.group) {
+      return channel.id != null && this.hiddenGroupIds.has(channel.id);
+    }
+    if (channel.id != null && this.hiddenChannelIds.has(channel.id)) return true;
+    if (channel.group_id != null && this.hiddenGroupIds.has(channel.group_id)) return true;
+    if (
+      channel.series_id != null &&
+      channel.source_id != null &&
+      this.hiddenSeriesKeys.has(`${channel.source_id}_${channel.series_id}`)
+    ) {
+      return true;
+    }
+    if (this.hiddenVodByTitleKey.size > 0) {
+      const key = this.getTopLevelVodTitleKey(channel);
+      if (key) {
+        const hiddenMatches = this.hiddenVodByTitleKey.get(key);
+        if (hiddenMatches?.some((h) => this.hasSameStrictTitleIdentity(h, channel))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async ensureHiddenBaselineLoaded(forceRefresh: boolean = false): Promise<void> {
+    if (this.hiddenBaselineLoaded && !forceRefresh) return;
+    if (this.hiddenBaselinePromise && !forceRefresh) {
+      return this.hiddenBaselinePromise;
+    }
+
+    const request = (async () => {
+      try {
+        const res = (await invoke('get_hidden_ids')) as {
+          channel_ids?: number[];
+          group_ids?: number[];
+          hidden_vod_channels?: Channel[];
+        } | null;
+        if (res) {
+          this.setHiddenBaseline(
+            res.hidden_vod_channels || [],
+            res.channel_ids || [],
+            res.group_ids || [],
+          );
+        }
+      } catch {
+        // Ignore outside Tauri runtime (e.g. unit tests)
+      } finally {
+        this.hiddenBaselinePromise = null;
+      }
+    })();
+
+    this.hiddenBaselinePromise = request;
+    return request;
+  }
+
+  async syncSiblingVersionsForHiddenTitles(): Promise<Channel[]> {
+    if (this.siblingSyncPromise) {
+      return this.siblingSyncPromise;
+    }
+
+    const syncTask = (async () => {
+      await this.ensureHiddenBaselineLoaded();
+      if (this.hiddenVodByTitleKey.size === 0) return [];
+
+      const representatives = Array.from(this.hiddenVodByTitleKey.values())
+        .map((list) => list[0])
+        .filter((ch): ch is Channel => !!ch?.id);
+
+      const newlyHidden: Channel[] = [];
+      const newlyHiddenIds = new Set<number>();
+
+      for (let i = 0; i < representatives.length; i += 4) {
+        const batch = representatives.slice(i, i + 4);
+        const results = await Promise.all(
+          batch.map((rep) => this.findStrictMatchingChannels(rep, false)),
+        );
+        for (const matches of results) {
+          for (const ch of matches) {
+            if (
+              ch?.id != null &&
+              !this.hiddenChannelIds.has(ch.id) &&
+              !newlyHiddenIds.has(ch.id)
+            ) {
+              newlyHiddenIds.add(ch.id);
+              newlyHidden.push(ch);
+            }
+          }
+        }
+      }
+
+      if (newlyHiddenIds.size > 0) {
+        try {
+          await invoke('hide_channels', {
+            ids: Array.from(newlyHiddenIds),
+            hidden: true,
+          });
+          this.addHiddenItems(newlyHidden, []);
+        } catch (err) {
+          console.warn('Failed to persist sibling hidden title versions:', err);
+        }
+      }
+
+      return newlyHidden;
+    })();
+
+    this.siblingSyncPromise = syncTask;
+    return syncTask;
   }
 
   /**
@@ -329,6 +626,10 @@ export class VersionMatchingService {
   getCachedVersions(channel: Channel, knownYear?: string): MediaVersion[] | undefined {
     if (!channel) return undefined;
     return this.versionCache.get(this.getGroupedTitleKey(channel, knownYear));
+  }
+
+  clearVersionCache(): void {
+    this.versionCache.clear();
   }
 
   private async findVersionsUncached(channel: Channel, knownYear?: string): Promise<MediaVersion[]> {

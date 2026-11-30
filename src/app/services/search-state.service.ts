@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import { NavTab } from '../models/navTab';
 import { Channel } from '../models/channel';
+import { MediaType } from '../models/mediaType';
 
 export interface UniversalSearchResults {
   channels: Channel[];
@@ -49,5 +50,48 @@ export class SearchStateService {
   public hasSearch(tab: NavTab): boolean {
     const state = this.tabStates.get(tab);
     return !!(state && state.query && state.query.trim().length > 0);
+  }
+
+  public removeHiddenItems(channelIds: number[], groupIds: number[] = []): void {
+    const hiddenChannelSet = new Set(
+      (channelIds || []).filter((id): id is number => id != null)
+    );
+    const hiddenGroupSet = new Set(
+      (groupIds || []).filter((id): id is number => id != null)
+    );
+    if (hiddenChannelSet.size === 0 && hiddenGroupSet.size === 0) {
+      return;
+    }
+
+    const keep = (ch: Channel): boolean => {
+      if (!ch) return false;
+      if (ch.media_type === MediaType.group) {
+        return !(ch.id != null && hiddenGroupSet.has(ch.id));
+      }
+      if (ch.id != null && hiddenChannelSet.has(ch.id)) return false;
+      if (ch.group_id != null && hiddenGroupSet.has(ch.group_id)) return false;
+      return true;
+    };
+
+    for (const state of this.tabStates.values()) {
+      state.rawSearchResults = {
+        channels: (state.rawSearchResults.channels || []).filter(keep),
+        movies: (state.rawSearchResults.movies || []).filter(keep),
+        tvShows: (state.rawSearchResults.tvShows || []).filter(keep),
+        categories: (state.rawSearchResults.categories || []).filter(keep),
+      };
+      state.searchResults = {
+        channels: (state.searchResults.channels || []).filter(keep),
+        movies: (state.searchResults.movies || []).filter(keep),
+        tvShows: (state.searchResults.tvShows || []).filter(keep),
+        categories: (state.searchResults.categories || []).filter(keep),
+      };
+      if (state.allSearchResultsList) {
+        state.allSearchResultsList = state.allSearchResultsList.filter(keep);
+      }
+      if (state.displayedSearchResults) {
+        state.displayedSearchResults = state.displayedSearchResults.filter(keep);
+      }
+    }
   }
 }

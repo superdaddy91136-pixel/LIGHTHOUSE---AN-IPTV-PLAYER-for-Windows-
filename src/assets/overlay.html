@@ -762,6 +762,12 @@
       height: 44px;
     }
 
+    #btnReplay10 > svg,
+    #btnForward10 > svg {
+      width: 35px;
+      height: 35px;
+    }
+
     /* PLAY/PAUSE: PURE ICON WITHOUT CASING/BACKGROUND */
     .btn-play-pause {
       width: 48px;
@@ -3396,17 +3402,21 @@
 
           <!-- Replay 10s -->
           <button class="ctrl-btn" id="btnReplay10" title="Replay 10s (Left Arrow)">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12.5 3C17.15 3 21 6.85 21 11.5c0 4.65-3.85 8.5-8.5 8.5-3.66 0-6.77-2.34-7.96-5.63l1.9-0.64C7.27 16.29 9.69 18 12.5 18c3.59 0 6.5-2.91 6.5-6.5S16.09 5 12.5 5c-2.02 0-3.84 0.93-5.04 2.4L10 10H3V3l2.55 2.55C7.21 3.99 9.72 3 12.5 3z"/>
-              <text x="12.5" y="14.2" font-size="7.5" font-weight="700" text-anchor="middle" fill="currentColor">10</text>
+            <svg width="26" height="26" viewBox="0 0 100 100" fill="none">
+              <path d="M17 24A42 42 0 1 1 8 50" stroke="currentColor" stroke-width="7" stroke-linecap="round"/>
+              <path d="M16 6V24H34" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="miter"/>
+              <path d="M36 33.5H41.5V66.5H35V43.5H27.5V38.5C31.8 38.1 34.4 36.2 36 33.5Z" fill="currentColor"/>
+              <ellipse cx="59" cy="49.75" rx="8.5" ry="14" stroke="currentColor" stroke-width="6.5"/>
             </svg>
           </button>
 
           <!-- Skip 10s -->
           <button class="ctrl-btn" id="btnForward10" title="Skip 10s (Right Arrow)">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M11.5 3C6.85 3 3 6.85 3 11.5 3 16.15 6.85 20 11.5 20c3.66 0 6.77-2.34 7.96-5.63l-1.9-0.64C16.73 16.29 14.31 18 11.5 18 7.91 18 5 15.09 5 11.5S7.91 5 11.5 5c2.02 0 3.84 0.93 5.04 2.4L14 10h7V3l-2.55 2.55C16.79 3.99 14.28 3 11.5 3z"/>
-              <text x="11.5" y="14.2" font-size="7.5" font-weight="700" text-anchor="middle" fill="currentColor">10</text>
+            <svg width="26" height="26" viewBox="0 0 100 100" fill="none">
+              <path d="M83 24A42 42 0 1 0 92 50" stroke="currentColor" stroke-width="7" stroke-linecap="round"/>
+              <path d="M84 6V24H66" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="miter"/>
+              <path d="M36 33.5H41.5V66.5H35V43.5H27.5V38.5C31.8 38.1 34.4 36.2 36 33.5Z" fill="currentColor"/>
+              <ellipse cx="59" cy="49.75" rx="8.5" ry="14" stroke="currentColor" stroke-width="6.5"/>
             </svg>
           </button>
 

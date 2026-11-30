@@ -5,8 +5,8 @@ use crate::log::log;
 use crate::sort_type;
 use crate::types::{
     ChannelPreserve, ContinueWatchingEntry, CustomChannel, CustomChannelExtraData, EPGNotify,
-    ExportedGroup, FavoriteMapping, Group, IdName, LegacyWatchProgressEntry, ProfileCounts,
-    ProfileSectionCounts, Season, WatchProgressRecord, WatchProgressUpsert,
+    ExportedGroup, FavoriteMapping, Group, HiddenIds, IdName, LegacyWatchProgressEntry,
+    ProfileCounts, ProfileSectionCounts, Season, WatchProgressRecord, WatchProgressUpsert,
 };
 use crate::{
     media_type, source_type,
@@ -836,6 +836,18 @@ fn get_keywords_sql_aliased(size: usize, alias: &str) -> String {
         .join(" AND ")
 }
 
+fn not_hidden_group_sql(alias: &str) -> String {
+    format!(
+        "\nAND ({alias}.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM groups g WHERE g.id = {alias}.group_id AND g.hidden = 1))"
+    )
+}
+
+fn not_hidden_parent_series_sql(alias: &str) -> String {
+    format!(
+        "\nAND ({alias}.series_id IS NULL OR NOT EXISTS (SELECT 1 FROM channels p WHERE p.source_id = {alias}.source_id AND p.media_type = 2 AND p.series_id IS NULL AND (p.stream_id = {alias}.series_id OR p.url = CAST({alias}.series_id AS TEXT)) AND (p.hidden = 1 OR (p.group_id IS NOT NULL AND EXISTS (SELECT 1 FROM groups pg WHERE pg.id = p.group_id AND pg.hidden = 1)))))"
+    )
+}
+
 fn push_history_branch_filters<'a>(
     sql_query: &mut String,
     params: &mut Vec<&'a dyn rusqlite::ToSql>,
@@ -846,8 +858,10 @@ fn push_history_branch_filters<'a>(
 ) {
     let kw_sql = get_keywords_sql_aliased(keywords.len(), alias);
     let src_placeholders = generate_placeholders(source_ids.len());
+    let group_filter = not_hidden_group_sql(alias);
+    let parent_series_filter = not_hidden_parent_series_sql(alias);
     sql_query.push_str(&format!(
-        "\nAND ({kw_sql})\nAND {alias}.source_id IN ({src_placeholders})\nAND {alias}.url IS NOT NULL\nAND {alias}.hidden = 0"
+        "\nAND ({kw_sql})\nAND {alias}.source_id IN ({src_placeholders})\nAND {alias}.url IS NOT NULL\nAND {alias}.hidden = 0{group_filter}{parent_series_filter}"
     ));
     params.extend(to_to_sql(keywords));
     params.extend(to_to_sql(source_ids));
@@ -1009,6 +1023,7 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         return Ok(Vec::new());
     }
     let keywords = build_keyword_patterns(filters.query.as_deref(), filters.use_keywords);
+    let group_filter = not_hidden_group_sql("channels");
     let mut sql_query = format!(
         r#"
         SELECT * FROM CHANNELS
@@ -1016,10 +1031,11 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
         AND media_type IN ({})
         AND source_id IN ({})
         AND url IS NOT NULL
-        AND hidden = 0"#,
+        AND hidden = 0{}"#,
         get_keywords_sql(keywords.len()),
         generate_placeholders(media_types.len()),
         generate_placeholders(filters.source_ids.len()),
+        group_filter,
     );
     let mut baked_params = 2;
     if filters.view_type == view_type::FAVORITES && filters.series_id.is_none() {
@@ -1827,6 +1843,114 @@ pub fn hide_group(group_id: i64, hidden: bool) -> Result<()> {
         params![hidden, group_id],
     )?;
     Ok(())
+}
+
+pub fn hide_channels(channel_ids: Vec<i64>, hidden: bool) -> Result<()> {
+    let unique_ids: Vec<i64> = {
+        let mut seen = std::collections::HashSet::with_capacity(channel_ids.len());
+        channel_ids
+            .into_iter()
+            .filter(|id| *id > 0 && seen.insert(*id))
+            .collect()
+    };
+    if unique_ids.is_empty() {
+        return Ok(());
+    }
+    let mut sql = get_conn()?;
+    let tx = sql.transaction()?;
+    for chunk in unique_ids.chunks(400) {
+        let placeholders = generate_placeholders(chunk.len());
+        let query = format!(
+            "UPDATE channels SET hidden = ? WHERE id IN ({placeholders})"
+        );
+        let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+        params.push(&hidden);
+        params.extend(to_to_sql(chunk));
+        tx.execute(&query, params_from_iter(params))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn get_hidden_ids() -> Result<HiddenIds> {
+    let sql = get_conn()?;
+    let mut ch_stmt = sql.prepare("SELECT id FROM channels WHERE hidden = 1")?;
+    let channel_ids = ch_stmt
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .filter_map(Result::ok)
+        .collect();
+    let mut grp_stmt = sql.prepare("SELECT id FROM groups WHERE hidden = 1")?;
+    let group_ids = grp_stmt
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .filter_map(Result::ok)
+        .collect();
+    let mut vod_stmt = sql.prepare(
+        "SELECT * FROM channels WHERE hidden = 1 AND media_type IN (1, 2) AND series_id IS NULL AND season_id IS NULL",
+    )?;
+    let hidden_vod_channels = vod_stmt
+        .query_map([], row_to_channel)?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(HiddenIds {
+        channel_ids,
+        group_ids,
+        hidden_vod_channels,
+    })
+}
+
+pub fn find_title_candidates(
+    source_ids: Vec<i64>,
+    media_type: u8,
+    keywords: Vec<String>,
+    hidden: bool,
+) -> Result<Vec<Channel>> {
+    if source_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kw_patterns: Vec<String> = keywords
+        .into_iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .map(|k| format!("%{k}%"))
+        .collect();
+    if kw_patterns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = get_conn()?;
+    let hidden_val: u8 = if hidden { 1 } else { 0 };
+    let group_filter = if hidden {
+        String::new()
+    } else {
+        not_hidden_group_sql("channels")
+    };
+    let sql_query = format!(
+        r#"
+        SELECT * FROM channels
+        WHERE ({})
+        AND media_type = ?
+        AND source_id IN ({})
+        AND url IS NOT NULL
+        AND series_id IS NULL
+        AND season_id IS NULL
+        AND episode_num IS NULL
+        AND COALESCE(hidden, 0) = ?{}
+        LIMIT 500"#,
+        get_keywords_sql(kw_patterns.len()),
+        generate_placeholders(source_ids.len()),
+        group_filter,
+    );
+    let mut params: Vec<&dyn rusqlite::ToSql> =
+        Vec::with_capacity(kw_patterns.len() + source_ids.len() + 2);
+    params.extend(to_to_sql(&kw_patterns));
+    params.push(&media_type);
+    params.extend(to_to_sql(&source_ids));
+    params.push(&hidden_val);
+    let mut stmt = sql.prepare(&sql_query)?;
+    let channels = stmt
+        .query_map(params_from_iter(params), row_to_channel)?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(channels)
 }
 
 pub fn remove_last_watched(channel_id: i64) -> Result<()> {
@@ -3929,6 +4053,7 @@ WHERE c.source_id = ?1
   AND c.media_type != 0
   AND s.enabled = 1
   AND COALESCE(c.hidden, 0) = 0
+  AND (c.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM groups g WHERE g.id = c.group_id AND g.hidden = 1))
 LIMIT 1
 "#,
         )?;
@@ -3955,6 +4080,7 @@ WHERE c.source_id = ?1
   AND c.media_type != 0
   AND s.enabled = 1
   AND COALESCE(c.hidden, 0) = 0
+  AND (c.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM groups g WHERE g.id = c.group_id AND g.hidden = 1))
 LIMIT 1
 "#,
         )?;
@@ -3981,6 +4107,7 @@ WHERE c.id = ?1
   AND c.media_type != 0
   AND s.enabled = 1
   AND COALESCE(c.hidden, 0) = 0
+  AND (c.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM groups g WHERE g.id = c.group_id AND g.hidden = 1))
   AND (?3 IS NULL OR c.series_id = ?3)
   AND (?4 IS NULL OR c.stream_id IS NULL OR c.stream_id = ?4)
   AND (?5 IS NULL OR c.episode_num IS NULL OR c.episode_num = ?5)
@@ -4247,6 +4374,8 @@ WHERE wh.source_missing = 0
   AND c.media_type != 0
   AND s.enabled = 1
   AND COALESCE(c.hidden, 0) = 0
+  AND (c.group_id IS NULL OR NOT EXISTS (SELECT 1 FROM groups g WHERE g.id = c.group_id AND g.hidden = 1))
+  AND (c.series_id IS NULL OR NOT EXISTS (SELECT 1 FROM channels p WHERE p.source_id = c.source_id AND p.media_type = 2 AND p.series_id IS NULL AND (p.stream_id = c.series_id OR p.url = CAST(c.series_id AS TEXT)) AND (p.hidden = 1 OR (p.group_id IS NOT NULL AND EXISTS (SELECT 1 FROM groups pg WHERE pg.id = p.group_id AND pg.hidden = 1)))))
   {extra_where}
 ORDER BY wh.last_watched DESC, wh.updated_at DESC, wh.id DESC
 LIMIT ?
@@ -4709,8 +4838,9 @@ pub fn record_source_refresh_error(source_id: i64, timestamp: i64, error: &str) 
 
 fn build_live_scope_clause(source_count: usize, has_group: bool) -> String {
     let mut clause = format!(
-        "media_type = 0 AND source_id IN ({}) AND url IS NOT NULL AND hidden = 0 AND series_id IS NULL AND season_id IS NULL AND episode_num IS NULL",
-        generate_placeholders(source_count)
+        "media_type = 0 AND source_id IN ({}) AND url IS NOT NULL AND hidden = 0 AND series_id IS NULL AND season_id IS NULL AND episode_num IS NULL{}",
+        generate_placeholders(source_count),
+        not_hidden_group_sql("channels")
     );
     if has_group {
         clause.push_str(" AND group_id = ?");
