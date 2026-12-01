@@ -409,9 +409,14 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const query = this.searchKeyword || this.filters?.query || "";
     let list = [...this.allSearchResultsList];
 
-    // Filter by category if scoped
+    // Filter by category if scoped (Movies and TV Shows already scope by group_id in SQL)
     const currentTab = this.memory.activeNavTab.value;
-    if (this.selectedCategoryId != null && currentTab !== NavTab.LiveTV) {
+    if (
+      this.selectedCategoryId != null &&
+      currentTab !== NavTab.LiveTV &&
+      currentTab !== NavTab.Movies &&
+      currentTab !== NavTab.TVShows
+    ) {
       list = list.filter((c) => c.group_id === this.selectedCategoryId || (c.media_type === MediaType.group && c.id === this.selectedCategoryId));
     }
 
@@ -2573,10 +2578,13 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         // Scoped search for specific tab (Movies, TV Shows, or Live TV)
         let mediaTypes: MediaType[];
         let effectiveSourceIds = sourceIds;
+        let effectiveGroupId: number | undefined;
         if (currentTab === NavTab.Movies) {
           mediaTypes = [MediaType.movie];
+          effectiveGroupId = this.selectedCategoryId ?? this.filters?.group_id;
         } else if (currentTab === NavTab.TVShows) {
           mediaTypes = [MediaType.serie];
+          effectiveGroupId = this.selectedCategoryId ?? this.filters?.group_id;
         } else {
           mediaTypes = [MediaType.livestream];
           effectiveSourceIds = this.liveSearchSourceId === 'all'
@@ -2594,19 +2602,21 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           use_keywords: true,
           page: 1,
           sort: SortType.provider,
+          ...(effectiveGroupId != null ? { group_id: effectiveGroupId } : {}),
         };
         const p2: Filters = { ...p1, page: 2 };
 
-        let channelResults: Channel[] = [];
+        const r1 = (await invoke("search", { filters: p1, scope: "home" }).catch(() => [])) as Channel[];
+        let channelResults: Channel[] = r1 || [];
+        if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+
         if (currentTab === NavTab.LiveTV) {
-          const r1 = (await invoke("search", { filters: p1, scope: "home" }).catch(() => [])) as Channel[];
-          channelResults = r1 || [];
           if (channelResults.length < this.PAGE_SIZE) {
             this.liveSearchReachedMax = true;
           } else {
             const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch(() => [])) as Channel[];
             if (r2 && r2.length > 0) {
-              channelResults.push(...r2);
+              channelResults = [...channelResults, ...r2];
               this.liveSearchPage = 2;
               if (r2.length < this.PAGE_SIZE) {
                 this.liveSearchReachedMax = true;
@@ -2615,12 +2625,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
               this.liveSearchReachedMax = true;
             }
           }
-        } else {
-          channelResults = await Promise.all([
-            invoke("search", { filters: p1, scope: "home" }) as Promise<Channel[]>,
-            invoke("search", { filters: p2, scope: "home" }) as Promise<Channel[]>,
-          ]).then(([r1, r2]) => [...(r1 || []), ...(r2 || [])])
-            .catch(() => [] as Channel[]);
+        } else if (channelResults.length >= this.PAGE_SIZE) {
+          const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch(() => [])) as Channel[];
+          if (r2 && r2.length > 0) {
+            channelResults = [...channelResults, ...r2];
+          }
         }
 
         if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
