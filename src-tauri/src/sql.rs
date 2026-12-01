@@ -821,6 +821,20 @@ pub(crate) fn get_profile_counts_on_conn(sql: &rusqlite::Connection) -> Result<P
     Ok(counts)
 }
 
+fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn build_keyword_patterns(query: Option<&str>, use_keywords: bool) -> Vec<String> {
     let q = query.unwrap_or("").trim();
     if use_keywords {
@@ -829,18 +843,52 @@ fn build_keyword_patterns(query: Option<&str>, use_keywords: bool) -> Vec<String
         if words.is_empty() {
             vec!["%".to_string()]
         } else {
-            words.into_iter().map(|w| format!("%{w}%")).collect()
+            words
+                .into_iter()
+                .map(|w| format!("%{}%", escape_like(w)))
+                .collect()
         }
     } else {
-        vec![format!("%{q}%")]
+        vec![format!("%{}%", escape_like(q))]
     }
 }
 
 fn get_keywords_sql_aliased(size: usize, alias: &str) -> String {
-    std::iter::repeat(format!("{alias}.name LIKE ?"))
+    std::iter::repeat(format!("{alias}.name LIKE ? ESCAPE '\\'"))
         .take(size)
         .collect::<Vec<_>>()
         .join(" AND ")
+}
+
+fn build_relevance_order_clause() -> &'static str {
+    r#"
+ORDER BY CASE
+  WHEN name LIKE ? ESCAPE '\' THEN 0
+  WHEN name LIKE ? ESCAPE '\' THEN 1
+  WHEN name LIKE ? ESCAPE '\'
+    OR name LIKE ? ESCAPE '\'
+    OR name LIKE ? ESCAPE '\'
+    OR name LIKE ? ESCAPE '\'
+    OR name LIKE ? ESCAPE '\'
+    OR name LIKE ? ESCAPE '\'
+    OR name LIKE ? ESCAPE '\' THEN 2
+  ELSE 3
+END, length(name) ASC, name ASC, id ASC"#
+}
+
+fn build_relevance_patterns(phrase: &str) -> Vec<String> {
+    let escaped = escape_like(phrase);
+    vec![
+        escaped.clone(),
+        format!("{escaped}%"),
+        format!("% {escaped}%"),
+        format!("%[{escaped}%"),
+        format!("%({escaped}%"),
+        format!("%-{escaped}%"),
+        format!("%:{escaped}%"),
+        format!("%.{escaped}%"),
+        format!("%\\_{escaped}%"),
+    ]
 }
 
 fn not_hidden_group_sql(alias: &str) -> String {
@@ -1045,6 +1093,12 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
         return Ok(Vec::new());
     }
     let keywords = build_keyword_patterns(filters.query.as_deref(), filters.use_keywords);
+    let trimmed_query = filters
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty());
+    let mut relevance_patterns: Option<Vec<String>> = None;
     let group_filter = not_hidden_group_sql("channels");
     let mut sql_query = format!(
         r#"
@@ -1093,10 +1147,17 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
         sql_query += &format!("\nORDER BY episode_num {0}, name {0}", order)
     } else if filters.sort != sort_type::PROVIDER {
         sql_query += &format!("\nORDER BY name {}", order);
+    } else if let Some(phrase) = trimmed_query {
+        sql_query += build_relevance_order_clause();
+        relevance_patterns = Some(build_relevance_patterns(phrase));
     }
     sql_query += "\nLIMIT ?, ?";
     let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(
-        baked_params + media_types.len() + filters.source_ids.len() + keywords.len(),
+        baked_params
+            + media_types.len()
+            + filters.source_ids.len()
+            + keywords.len()
+            + relevance_patterns.as_ref().map_or(0, Vec::len),
     );
     params.extend(to_to_sql(&keywords));
     params.extend(to_to_sql(&media_types));
@@ -1108,6 +1169,9 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
     }
     if let Some(ref season) = filters.season {
         params.push(season);
+    }
+    if let Some(ref rel) = relevance_patterns {
+        params.extend(to_to_sql(rel));
     }
     params.push(&offset);
     params.push(&PAGE_SIZE);
@@ -1128,15 +1192,7 @@ fn search_series(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> 
     let sql = get_conn()?;
     let _guard = register_search_handle(&sql, filters.query.as_deref(), scope);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
-    let query = filters.query.unwrap_or("".to_string());
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => {
-            let mut words: Vec<&str> = query.split(' ').filter(|w| !w.is_empty()).collect();
-            words.sort_by(|a, b| b.len().cmp(&a.len()));
-            words.into_iter().map(|f| format!("%{f}%")).collect()
-        }
-        false => vec![format!("%{query}%")],
-    };
+    let keywords = build_keyword_patterns(filters.query.as_deref(), filters.use_keywords);
     let mut sql_query = format!(
         r#"
       SELECT *
@@ -1497,7 +1553,7 @@ fn to_to_sql<T: rusqlite::ToSql>(values: &[T]) -> Vec<&dyn rusqlite::ToSql> {
 }
 
 fn get_keywords_sql(size: usize) -> String {
-    std::iter::repeat("name LIKE ?")
+    std::iter::repeat("name LIKE ? ESCAPE '\\'")
         .take(size)
         .collect::<Vec<_>>()
         .join(" AND ")
@@ -1529,7 +1585,9 @@ pub fn series_has_episodes(series_id: u64, source_id: i64) -> Result<bool> {
 }
 
 fn to_sql_like(query: Option<String>) -> String {
-    query.map(|x| format!("%{x}%")).unwrap_or("%".to_string())
+    query
+        .map(|x| format!("%{}%", escape_like(&x)))
+        .unwrap_or("%".to_string())
 }
 
 pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
@@ -1540,18 +1598,25 @@ fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Chan
     let sql = get_conn()?;
     let _guard = register_search_handle(&sql, filters.query.as_deref(), scope);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
-    let query = filters.query.unwrap_or("".to_string());
     let media_types = filters.media_types.context("no media types")?;
-    let keywords: Vec<String> = match filters.use_keywords {
-        true => {
-            let mut words: Vec<&str> = query.split(' ').filter(|w| !w.is_empty()).collect();
-            words.sort_by(|a, b| b.len().cmp(&a.len()));
-            words.into_iter().map(|f| format!("%{f}%")).collect()
-        }
-        false => vec![format!("%{query}%")],
+    let keywords = build_keyword_patterns(filters.query.as_deref(), filters.use_keywords);
+    let trimmed_query = filters
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty());
+    let relevance_patterns = if filters.sort == sort_type::PROVIDER {
+        trimmed_query.map(build_relevance_patterns)
+    } else {
+        None
     };
-    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(2 + filters.source_ids.len());
-    let count_subquery = if query.trim().is_empty() {
+    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(
+        2 + keywords.len()
+            + filters.source_ids.len()
+            + media_types.len()
+            + relevance_patterns.as_ref().map_or(0, Vec::len),
+    );
+    let count_subquery = if trimmed_query.is_none() {
         "(SELECT COUNT(1) FROM channels c WHERE c.group_id = groups.id AND c.hidden = 0) as channel_count"
     } else {
         "NULL as channel_count"
@@ -1577,11 +1642,16 @@ fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Chan
             _ => "ASC",
         };
         sql_query += &format!("\nORDER BY name {}", order);
+    } else if relevance_patterns.is_some() {
+        sql_query += build_relevance_order_clause();
     }
     sql_query += "\nLIMIT ?, ?";
     params.extend(to_to_sql(&keywords));
     params.extend(to_to_sql(&filters.source_ids));
     params.extend(to_to_sql(&media_types));
+    if let Some(ref rel) = relevance_patterns {
+        params.extend(to_to_sql(rel));
+    }
     params.push(&offset);
     params.push(&PAGE_SIZE);
     let channels: Vec<Channel> = {
@@ -1937,7 +2007,7 @@ pub fn find_title_candidates(
         .into_iter()
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
-        .map(|k| format!("%{k}%"))
+        .map(|k| format!("%{}%", escape_like(&k)))
         .collect();
     if kw_patterns.is_empty() {
         return Ok(Vec::new());
@@ -2229,7 +2299,7 @@ pub fn group_auto_complete(query: Option<String>, source_id: i64) -> Result<Vec<
             r#"
         SELECT id, name
         FROM groups
-        WHERE name LIKE ?
+        WHERE name LIKE ? ESCAPE '\'
         AND source_id = ?
     "#,
         )?
