@@ -25,7 +25,7 @@ use url::Url;
 const PAGE_SIZE: u8 = 36;
 pub const DB_NAME: &str = "db.sqlite";
 static CONN: LazyLock<Pool<SqliteConnectionManager>> = LazyLock::new(|| create_connection_pool());
-static ACTIVE_SEARCH_HANDLES: LazyLock<std::sync::Mutex<Vec<(u64, InterruptHandle)>>> =
+static ACTIVE_SEARCH_HANDLES: LazyLock<std::sync::Mutex<Vec<(u64, Option<String>, InterruptHandle)>>> =
     LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 static SEARCH_HANDLE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -33,7 +33,7 @@ struct SearchHandleGuard(u64);
 impl Drop for SearchHandleGuard {
     fn drop(&mut self) {
         if let Ok(mut handles) = ACTIVE_SEARCH_HANDLES.lock() {
-            handles.retain(|(id, _)| *id != self.0);
+            handles.retain(|(id, _, _)| *id != self.0);
         }
     }
 }
@@ -41,23 +41,30 @@ impl Drop for SearchHandleGuard {
 fn register_search_handle(
     sql: &PooledConnection<SqliteConnectionManager>,
     query: Option<&str>,
+    scope: Option<&str>,
 ) -> Option<SearchHandleGuard> {
-    if let Some(q) = query {
-        if !q.trim().is_empty() {
-            let query_id = SEARCH_HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
-            if let Ok(mut handles) = ACTIVE_SEARCH_HANDLES.lock() {
-                handles.push((query_id, sql.get_interrupt_handle()));
-            }
-            return Some(SearchHandleGuard(query_id));
-        }
-    }
-    None
+    register_search_handle_optional(sql, query, scope)
 }
 
-pub fn cancel_active_searches() {
+pub fn cancel_active_searches(scope: Option<&str>) {
     if let Ok(mut handles) = ACTIVE_SEARCH_HANDLES.lock() {
-        for (_, handle) in handles.drain(..) {
-            handle.interrupt();
+        match scope {
+            Some(target_scope) => {
+                let mut i = 0;
+                while i < handles.len() {
+                    if handles[i].1.as_deref() == Some(target_scope) {
+                        let (_, _, handle) = handles.swap_remove(i);
+                        handle.interrupt();
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            None => {
+                for (_, _, handle) in handles.drain(..) {
+                    handle.interrupt();
+                }
+            }
         }
     }
 }
@@ -878,8 +885,17 @@ fn push_history_branch_filters<'a>(
     }
 }
 
+#[cfg(test)]
 fn search_history_on_conn(sql: &rusqlite::Connection, filters: &Filters) -> Result<Vec<Channel>> {
-    let _guard = register_search_handle_optional(sql, filters.query.as_deref());
+    search_history_on_conn_scoped(sql, filters, None)
+}
+
+fn search_history_on_conn_scoped(
+    sql: &rusqlite::Connection,
+    filters: &Filters,
+    scope: Option<&str>,
+) -> Result<Vec<Channel>> {
+    let _guard = register_search_handle_optional(sql, filters.query.as_deref(), scope);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
     let media_types = match filters.series_id.is_some() {
         true => vec![1],
@@ -979,12 +995,17 @@ fn search_history_on_conn(sql: &rusqlite::Connection, filters: &Filters) -> Resu
 fn register_search_handle_optional(
     sql: &rusqlite::Connection,
     query: Option<&str>,
+    scope: Option<&str>,
 ) -> Option<SearchHandleGuard> {
     if let Some(q) = query {
         if !q.trim().is_empty() {
             let query_id = SEARCH_HANDLE_COUNTER.fetch_add(1, Ordering::Relaxed);
             if let Ok(mut handles) = ACTIVE_SEARCH_HANDLES.lock() {
-                handles.push((query_id, sql.get_interrupt_handle()));
+                handles.push((
+                    query_id,
+                    scope.map(|s| s.to_string()),
+                    sql.get_interrupt_handle(),
+                ));
             }
             return Some(SearchHandleGuard(query_id));
         }
@@ -992,28 +1013,29 @@ fn register_search_handle_optional(
     None
 }
 
-pub fn search(filters: Filters) -> Result<Vec<Channel>> {
+pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
+    let scope_ref = scope.as_deref();
     if filters.view_type == view_type::CATEGORIES
         && filters.group_id.is_none()
         && filters.series_id.is_none()
     {
-        return search_group(filters);
+        return search_group_scoped(filters, scope_ref);
     }
     if filters.view_type == view_type::HIDDEN {
-        return search_hidden(filters);
+        return search_hidden(filters, scope_ref);
     }
     if filters.series_id.is_some()
         && filters.season.is_none()
         && filters.view_type != view_type::HISTORY
     {
-        return search_series(filters);
+        return search_series(filters, scope_ref);
     }
     if filters.view_type == view_type::HISTORY {
         let sql = get_conn()?;
-        return search_history_on_conn(&sql, &filters);
+        return search_history_on_conn_scoped(&sql, &filters, scope_ref);
     }
     let sql = get_conn()?;
-    let _guard = register_search_handle(&sql, filters.query.as_deref());
+    let _guard = register_search_handle(&sql, filters.query.as_deref(), scope_ref);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
     let media_types = match filters.series_id.is_some() {
         true => vec![1],
@@ -1102,9 +1124,9 @@ pub fn search(filters: Filters) -> Result<Vec<Channel>> {
     Ok(channels)
 }
 
-fn search_series(filters: Filters) -> Result<Vec<Channel>> {
+fn search_series(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let _guard = register_search_handle(&sql, filters.query.as_deref());
+    let _guard = register_search_handle(&sql, filters.query.as_deref(), scope);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
     let query = filters.query.unwrap_or("".to_string());
     let keywords: Vec<String> = match filters.use_keywords {
@@ -1384,9 +1406,9 @@ fn apply_bulk_channels(
     Ok(())
 }
 
-fn search_hidden(filters: Filters) -> Result<Vec<Channel>> {
+fn search_hidden(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let _guard = register_search_handle(&sql, filters.query.as_deref());
+    let _guard = register_search_handle(&sql, filters.query.as_deref(), scope);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
 
     let media_types = match filters.series_id.is_some() {
@@ -1511,8 +1533,12 @@ fn to_sql_like(query: Option<String>) -> String {
 }
 
 pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
+    search_group_scoped(filters, None)
+}
+
+fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
-    let _guard = register_search_handle(&sql, filters.query.as_deref());
+    let _guard = register_search_handle(&sql, filters.query.as_deref(), scope);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
     let query = filters.query.unwrap_or("".to_string());
     let media_types = filters.media_types.context("no media types")?;

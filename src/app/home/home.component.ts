@@ -162,6 +162,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   allSearchResultsList: Channel[] = [];
   displayedSearchResults: Channel[] = [];
   private searchRequestId = 0;
+  private lastLoadedQuery = "";
   private searchRelevanceCache: Map<string, number> = new Map();
   private activeScorerQuery: string = '';
   private activeScoreFn?: (name: string, cleanTitle?: string) => number;
@@ -904,11 +905,13 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const query = this.searchKeyword || this.filters?.query;
     if (!query) return;
 
+    const expectedSearchId = this.searchRequestId;
+    const expectedSourceId = this.liveSearchSourceId;
     this.loading = true;
     const nextPage = this.liveSearchPage + 1;
-    const sourceIds = this.liveSearchSourceId === 'all'
+    const sourceIds = expectedSourceId === 'all'
       ? Array.from(this.memory.Sources.keys())
-      : [this.liveSearchSourceId];
+      : [expectedSourceId];
 
     const filters: Filters = {
       source_ids: sourceIds,
@@ -921,7 +924,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     };
 
     try {
-      const moreChannels = (await invoke("search", { filters })) as Channel[];
+      const moreChannels = (await invoke("search", { filters, scope: "home" })) as Channel[];
+      if (expectedSearchId !== this.searchRequestId || expectedSourceId !== this.liveSearchSourceId) {
+        return;
+      }
       if (moreChannels && moreChannels.length > 0) {
         this.liveSearchPage = nextPage;
         this.rawSearchResults.channels = [
@@ -938,8 +944,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     } catch (e) {
       console.error("Failed to load more live search channels:", e);
     } finally {
-      this.loading = false;
-      this.cdr.markForCheck();
+      if (expectedSearchId === this.searchRequestId && expectedSourceId === this.liveSearchSourceId) {
+        this.loading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -1852,6 +1860,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         query: savedSearch.query,
       };
       this.searchKeyword = savedSearch.searchKeyword;
+      this.lastLoadedQuery = savedSearch.query.trim();
       const keepVisible = (c: Channel) => !this.versionMatching.isHiddenTitleOrGroup(c);
       this.rawSearchResults = {
         channels: (savedSearch.rawSearchResults?.channels || []).filter(keepVisible),
@@ -2372,10 +2381,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     return false;
   }
 
-  clearSearch() {
+  private resetSearchResultsState(clearInput: boolean): void {
     this.searchRequestId++;
-    invoke("cancel_search").catch(() => {});
-    if (this.search?.nativeElement) {
+    this.lastLoadedQuery = "";
+    invoke("cancel_search", { scope: "home" }).catch(() => {});
+    if (clearInput && this.search?.nativeElement) {
       this.search.nativeElement.value = "";
     }
     if (this.filters) {
@@ -2387,8 +2397,13 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.searchKeyword = "";
     this.searchRelevanceCache.clear();
     this.activeScorerQuery = "";
+    this.loading = false;
     this.searchStateService.clearSearchState(this.memory.activeNavTab.value);
     this.memory.searchScrollPositions.delete(this.memory.activeNavTab.value);
+  }
+
+  clearSearch() {
+    this.resetSearchResultsState(true);
   }
 
   async loadMore() {
@@ -2426,212 +2441,217 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   async performUniversalSearch(rawQuery: string): Promise<void> {
-    const query = rawQuery.trim();
-    this.searchKeyword = query;
-    if (!query || query.length < 2) {
-      invoke("cancel_search").catch(() => {});
-      this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
-      this.allSearchResultsList = [];
-      this.displayedSearchResults = [];
-      this.searchRelevanceCache.clear();
-      this.activeScorerQuery = "";
-      this.searchStateService.clearSearchState(this.memory.activeNavTab.value);
-      return;
-    }
-
     const currentTab = this.memory.activeNavTab.value;
     const searchId = ++this.searchRequestId;
-    invoke("cancel_search").catch(() => {});
-    await this.versionMatching.ensureHiddenBaselineLoaded();
-    if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-    this.searchRelevanceCache.clear();
-    this.activeScorerQuery = "";
-
-    const sourceIds = this.filters?.source_ids?.length
-      ? this.filters.source_ids
-      : Array.from(this.memory.Sources.keys());
-
-    if (sourceIds.length === 0) {
-      this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
-      this.allSearchResultsList = [];
-      this.displayedSearchResults = [];
-      this.searchStateService.clearSearchState(currentTab);
-      return;
-    }
-
-    if (currentTab === NavTab.Home) {
-      if (this.liveCategoryByIdMap.size === 0) {
-        this.preloadLiveCategories();
+    this.loading = true;
+    try {
+      const query = rawQuery.trim();
+      this.searchKeyword = query;
+      if (!query || query.length < 2) {
+        invoke("cancel_search", { scope: "home" }).catch(() => {});
+        this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
+        this.allSearchResultsList = [];
+        this.displayedSearchResults = [];
+        this.searchRelevanceCache.clear();
+        this.activeScorerQuery = "";
+        this.searchStateService.clearSearchState(currentTab);
+        return;
       }
-      // Balanced candidate retrieval: query Movies, Series, Live TV, and Categories in parallel
-      // so no media type starves the others in global search
-      const movieFilters: Filters = {
-        source_ids: sourceIds,
-        view_type: ViewMode.All,
-        media_types: [MediaType.movie],
-        query: query,
-        use_keywords: true,
-        page: 1,
-        sort: SortType.provider,
-      };
-      const seriesFilters: Filters = {
-        ...movieFilters,
-        media_types: [MediaType.serie],
-      };
-      const liveFilters: Filters = {
-        ...movieFilters,
-        media_types: [MediaType.livestream],
-      };
-      const categoryFilters: Filters = {
-        ...movieFilters,
-        view_type: ViewMode.Categories,
-        media_types: [MediaType.movie, MediaType.serie, MediaType.livestream],
-      };
 
-      const fetchMovies = (invoke("search", { filters: movieFilters }) as Promise<Channel[]>).catch(() => [] as Channel[]);
-      const fetchSeries = (invoke("search", { filters: seriesFilters }) as Promise<Channel[]>).catch(() => [] as Channel[]);
-      const fetchLive = (invoke("search", { filters: liveFilters }) as Promise<Channel[]>).catch(() => [] as Channel[]);
-      const fetchCategories = (invoke("search", { filters: categoryFilters }) as Promise<Channel[]>).catch(() => [] as Channel[]);
+      await invoke("cancel_search", { scope: "home" }).catch(() => {});
+      if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+      await this.versionMatching.ensureHiddenBaselineLoaded();
+      if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+      this.searchRelevanceCache.clear();
+      this.activeScorerQuery = "";
 
-      // Progressive streaming: update results as each content type resolves
-      fetchMovies.then((movies) => {
-        if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-        const clean = (movies || []).filter(
-          (m) => !isEpisodicOrTvContent(m) && !this.versionMatching.isHiddenTitleOrGroup(m)
-        );
-        this.rawSearchResults.movies = this.dedupeSearchResults(clean);
-        this.updateCombinedSearchResults();
-      });
+      const sourceIds = this.filters?.source_ids?.length
+        ? this.filters.source_ids
+        : Array.from(this.memory.Sources.keys());
 
-      fetchSeries.then((series) => {
-        if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-        const visibleSeries = (series || []).filter(
-          (s) => !this.versionMatching.isHiddenTitleOrGroup(s)
-        );
-        this.rawSearchResults.tvShows = this.dedupeSearchResults(visibleSeries);
-        this.updateCombinedSearchResults();
-      });
+      if (sourceIds.length === 0) {
+        this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
+        this.allSearchResultsList = [];
+        this.displayedSearchResults = [];
+        this.searchStateService.clearSearchState(currentTab);
+        return;
+      }
 
-      fetchLive.then((channels) => {
-        if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-        const visibleLive = (channels || []).filter(
-          (ch) => !this.versionMatching.isHiddenTitleOrGroup(ch)
-        );
-        this.rawSearchResults.channels = this.dedupeSearchResults(visibleLive);
-        this.updateCombinedSearchResults();
-      });
-
-      fetchCategories.then((categories) => {
-        if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-        const visibleCategories = (categories || []).filter(
-          (cat) => !this.versionMatching.isHiddenTitleOrGroup(cat)
-        );
-        this.rawSearchResults.categories = this.dedupeSearchResults(visibleCategories);
-        for (const cat of this.rawSearchResults.categories) {
-          if (cat && cat.id != null && cat.name && !this.liveCategoryByIdMap.has(cat.id)) {
-            const clean = cleanMediaTitle(cat.name);
-            this.liveCategoryByIdMap.set(cat.id, {
-              id: cat.id,
-              name: cat.name,
-              cleanName: clean,
-              cleanNameLower: clean.toLowerCase(),
-              sourceId: cat.source_id ?? 0,
-              sourceName: cat.source_id ? this.memory.Sources.get(cat.source_id)?.name : undefined,
-            });
-          }
+      if (currentTab === NavTab.Home) {
+        if (this.liveCategoryByIdMap.size === 0) {
+          this.preloadLiveCategories();
         }
-        this.updateCombinedSearchResults();
-      });
+        // Balanced candidate retrieval: query Movies, Series, Live TV, and Categories in parallel
+        // so no media type starves the others in global search
+        const movieFilters: Filters = {
+          source_ids: sourceIds,
+          view_type: ViewMode.All,
+          media_types: [MediaType.movie],
+          query: query,
+          use_keywords: true,
+          page: 1,
+          sort: SortType.provider,
+        };
+        const seriesFilters: Filters = {
+          ...movieFilters,
+          media_types: [MediaType.serie],
+        };
+        const liveFilters: Filters = {
+          ...movieFilters,
+          media_types: [MediaType.livestream],
+        };
+        const categoryFilters: Filters = {
+          ...movieFilters,
+          view_type: ViewMode.Categories,
+          media_types: [MediaType.movie, MediaType.serie, MediaType.livestream],
+        };
 
-      await Promise.allSettled([fetchMovies, fetchSeries, fetchLive, fetchCategories]);
-      if (searchId === this.searchRequestId && currentTab === this.memory.activeNavTab.value) {
-        this.loading = false;
-        this.channelsVisible = true;
-        this.saveCurrentTabSearchState();
-        this.cdr.markForCheck();
-      }
-    } else {
-      // Scoped search for specific tab (Movies, TV Shows, or Live TV)
-      let mediaTypes: MediaType[];
-      let effectiveSourceIds = sourceIds;
-      if (currentTab === NavTab.Movies) {
-        mediaTypes = [MediaType.movie];
-      } else if (currentTab === NavTab.TVShows) {
-        mediaTypes = [MediaType.serie];
+        const fetchMovies = (invoke("search", { filters: movieFilters, scope: "home" }) as Promise<Channel[]>).catch(() => [] as Channel[]);
+        const fetchSeries = (invoke("search", { filters: seriesFilters, scope: "home" }) as Promise<Channel[]>).catch(() => [] as Channel[]);
+        const fetchLive = (invoke("search", { filters: liveFilters, scope: "home" }) as Promise<Channel[]>).catch(() => [] as Channel[]);
+        const fetchCategories = (invoke("search", { filters: categoryFilters, scope: "home" }) as Promise<Channel[]>).catch(() => [] as Channel[]);
+
+        // Progressive streaming: update results as each content type resolves
+        fetchMovies.then((movies) => {
+          if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+          const clean = (movies || []).filter(
+            (m) => !isEpisodicOrTvContent(m) && !this.versionMatching.isHiddenTitleOrGroup(m)
+          );
+          this.rawSearchResults.movies = this.dedupeSearchResults(clean);
+          this.updateCombinedSearchResults();
+        });
+
+        fetchSeries.then((series) => {
+          if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+          const visibleSeries = (series || []).filter(
+            (s) => !this.versionMatching.isHiddenTitleOrGroup(s)
+          );
+          this.rawSearchResults.tvShows = this.dedupeSearchResults(visibleSeries);
+          this.updateCombinedSearchResults();
+        });
+
+        fetchLive.then((channels) => {
+          if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+          const visibleLive = (channels || []).filter(
+            (ch) => !this.versionMatching.isHiddenTitleOrGroup(ch)
+          );
+          this.rawSearchResults.channels = this.dedupeSearchResults(visibleLive);
+          this.updateCombinedSearchResults();
+        });
+
+        fetchCategories.then((categories) => {
+          if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+          const visibleCategories = (categories || []).filter(
+            (cat) => !this.versionMatching.isHiddenTitleOrGroup(cat)
+          );
+          this.rawSearchResults.categories = this.dedupeSearchResults(visibleCategories);
+          for (const cat of this.rawSearchResults.categories) {
+            if (cat && cat.id != null && cat.name && !this.liveCategoryByIdMap.has(cat.id)) {
+              const clean = cleanMediaTitle(cat.name);
+              this.liveCategoryByIdMap.set(cat.id, {
+                id: cat.id,
+                name: cat.name,
+                cleanName: clean,
+                cleanNameLower: clean.toLowerCase(),
+                sourceId: cat.source_id ?? 0,
+                sourceName: cat.source_id ? this.memory.Sources.get(cat.source_id)?.name : undefined,
+              });
+            }
+          }
+          this.updateCombinedSearchResults();
+        });
+
+        await Promise.allSettled([fetchMovies, fetchSeries, fetchLive, fetchCategories]);
+        if (searchId === this.searchRequestId && currentTab === this.memory.activeNavTab.value) {
+          this.channelsVisible = true;
+          this.saveCurrentTabSearchState();
+        }
       } else {
-        mediaTypes = [MediaType.livestream];
-        effectiveSourceIds = this.liveSearchSourceId === 'all'
-          ? Array.from(this.memory.Sources.keys())
-          : [this.liveSearchSourceId];
-        this.liveSearchPage = 1;
-        this.liveSearchReachedMax = false;
-      }
-
-      const p1: Filters = {
-        source_ids: effectiveSourceIds,
-        view_type: ViewMode.All,
-        media_types: mediaTypes,
-        query: query,
-        use_keywords: true,
-        page: 1,
-        sort: SortType.provider,
-      };
-      const p2: Filters = { ...p1, page: 2 };
-
-      let channelResults: Channel[] = [];
-      if (currentTab === NavTab.LiveTV) {
-        const r1 = (await invoke("search", { filters: p1 }).catch(() => [])) as Channel[];
-        channelResults = r1 || [];
-        if (channelResults.length < this.PAGE_SIZE) {
-          this.liveSearchReachedMax = true;
+        // Scoped search for specific tab (Movies, TV Shows, or Live TV)
+        let mediaTypes: MediaType[];
+        let effectiveSourceIds = sourceIds;
+        if (currentTab === NavTab.Movies) {
+          mediaTypes = [MediaType.movie];
+        } else if (currentTab === NavTab.TVShows) {
+          mediaTypes = [MediaType.serie];
         } else {
-          const r2 = (await invoke("search", { filters: p2 }).catch(() => [])) as Channel[];
-          if (r2 && r2.length > 0) {
-            channelResults.push(...r2);
-            this.liveSearchPage = 2;
-            if (r2.length < this.PAGE_SIZE) {
+          mediaTypes = [MediaType.livestream];
+          effectiveSourceIds = this.liveSearchSourceId === 'all'
+            ? Array.from(this.memory.Sources.keys())
+            : [this.liveSearchSourceId];
+          this.liveSearchPage = 1;
+          this.liveSearchReachedMax = false;
+        }
+
+        const p1: Filters = {
+          source_ids: effectiveSourceIds,
+          view_type: ViewMode.All,
+          media_types: mediaTypes,
+          query: query,
+          use_keywords: true,
+          page: 1,
+          sort: SortType.provider,
+        };
+        const p2: Filters = { ...p1, page: 2 };
+
+        let channelResults: Channel[] = [];
+        if (currentTab === NavTab.LiveTV) {
+          const r1 = (await invoke("search", { filters: p1, scope: "home" }).catch(() => [])) as Channel[];
+          channelResults = r1 || [];
+          if (channelResults.length < this.PAGE_SIZE) {
+            this.liveSearchReachedMax = true;
+          } else {
+            const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch(() => [])) as Channel[];
+            if (r2 && r2.length > 0) {
+              channelResults.push(...r2);
+              this.liveSearchPage = 2;
+              if (r2.length < this.PAGE_SIZE) {
+                this.liveSearchReachedMax = true;
+              }
+            } else {
               this.liveSearchReachedMax = true;
             }
-          } else {
-            this.liveSearchReachedMax = true;
           }
+        } else {
+          channelResults = await Promise.all([
+            invoke("search", { filters: p1, scope: "home" }) as Promise<Channel[]>,
+            invoke("search", { filters: p2, scope: "home" }) as Promise<Channel[]>,
+          ]).then(([r1, r2]) => [...(r1 || []), ...(r2 || [])])
+            .catch(() => [] as Channel[]);
         }
-      } else {
-        channelResults = await Promise.all([
-          invoke("search", { filters: p1 }) as Promise<Channel[]>,
-          invoke("search", { filters: p2 }) as Promise<Channel[]>,
-        ]).then(([r1, r2]) => [...(r1 || []), ...(r2 || [])])
-          .catch(() => [] as Channel[]);
+
+        if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+
+        let deduped: Channel[];
+        const visibleChannelResults = (channelResults || []).filter(
+          (c) => !this.versionMatching.isHiddenTitleOrGroup(c)
+        );
+        if (currentTab === NavTab.LiveTV) {
+          // Live TV: preserve duplicate channel names as separate results
+          deduped = visibleChannelResults;
+        } else {
+          const cleanChannels = visibleChannelResults.filter((m) => {
+            if (m.media_type === MediaType.movie && isEpisodicOrTvContent(m)) return false;
+            return true;
+          });
+          deduped = this.dedupeSearchResults(cleanChannels);
+        }
+
+        this.rawSearchResults = {
+          movies: deduped.filter((c) => c.media_type === MediaType.movie),
+          tvShows: deduped.filter((c) => c.media_type === MediaType.serie),
+          channels: deduped.filter((c) => c.media_type === MediaType.livestream),
+          categories: [],
+        };
+        this.updateCombinedSearchResults();
+        this.channelsVisible = true;
+        this.saveCurrentTabSearchState();
       }
-
-      if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-
-      let deduped: Channel[];
-      const visibleChannelResults = (channelResults || []).filter(
-        (c) => !this.versionMatching.isHiddenTitleOrGroup(c)
-      );
-      if (currentTab === NavTab.LiveTV) {
-        // Live TV: preserve duplicate channel names as separate results
-        deduped = visibleChannelResults;
-      } else {
-        const cleanChannels = visibleChannelResults.filter((m) => {
-          if (m.media_type === MediaType.movie && isEpisodicOrTvContent(m)) return false;
-          return true;
-        });
-        deduped = this.dedupeSearchResults(cleanChannels);
+    } finally {
+      if (searchId === this.searchRequestId) {
+        this.loading = false;
+        this.cdr.markForCheck();
       }
-
-      this.rawSearchResults = {
-        movies: deduped.filter((c) => c.media_type === MediaType.movie),
-        tvShows: deduped.filter((c) => c.media_type === MediaType.serie),
-        channels: deduped.filter((c) => c.media_type === MediaType.livestream),
-        categories: [],
-      };
-      this.updateCombinedSearchResults();
-      this.loading = false;
-      this.channelsVisible = true;
-      this.saveCurrentTabSearchState();
-      this.cdr.markForCheck();
     }
   }
 
@@ -2786,10 +2806,16 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
               return;
             }
             if (term.length < 2) {
+              this.resetSearchResultsState(false);
+              this.cdr.markForCheck();
+              return;
+            }
+            if (term === this.lastLoadedQuery) {
               return;
             }
             this.focus = 0;
             this.focusArea = FocusArea.Tiles;
+            this.lastLoadedQuery = term;
             this.filters!.query = term;
             await this.load();
           }),
@@ -3228,6 +3254,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       if (currentVal.length >= 2) {
         this.focus = 0;
         this.focusArea = FocusArea.Tiles;
+        this.lastLoadedQuery = currentVal;
         this.filters!.query = currentVal;
         this.load();
       }

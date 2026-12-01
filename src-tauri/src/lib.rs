@@ -335,13 +335,13 @@ fn import_settings_backup(path: String) -> Result<types::BackupRestoreSummary, S
 }
 
 #[tauri::command(async)]
-fn search(filters: Filters) -> Result<Vec<Channel>, String> {
-    sql::search(filters).map_err(map_err_frontend)
+fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>, String> {
+    sql::search(filters, scope).map_err(map_err_frontend)
 }
 
 #[tauri::command]
-fn cancel_search() -> Result<(), String> {
-    sql::cancel_active_searches();
+fn cancel_search(scope: Option<String>) -> Result<(), String> {
+    sql::cancel_active_searches(scope.as_deref());
     Ok(())
 }
 
