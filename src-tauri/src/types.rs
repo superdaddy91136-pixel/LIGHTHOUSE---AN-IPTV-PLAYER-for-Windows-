@@ -220,6 +220,13 @@ pub struct IdName {
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
+pub struct GroupName {
+    pub id: i64,
+    pub name: String,
+    pub source_id: i64,
+}
+
+#[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
 pub struct CustomChannelExtraData {
     pub headers: Option<ChannelHttpHeaders>,
     pub group: Option<Group>,

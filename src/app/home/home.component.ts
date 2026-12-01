@@ -232,6 +232,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   highlightedChannelId?: number;
   categoryByIdMap: Map<number, CategoryOption> = new Map();
   liveCategoryByIdMap: Map<number, CategoryOption> = new Map();
+  private preloadedLiveCategoriesSourceKey?: string;
+  private preloadLiveCategoriesInFlightKey?: string;
   startingPlayChannelId?: number;
   liveSidebarSelection: {
     type: 'favorites' | 'all' | 'recent' | 'category';
@@ -1496,62 +1498,56 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   preloadLiveCategories(): void {
     const sourceIds = Array.from(this.memory.Sources.keys());
-    if (sourceIds.length === 0) return;
-    const cacheKey = `${NavTab.LiveTV}_${sourceIds.slice().sort().join(',')}`;
-    if (this.categoryCache.has(cacheKey) || this.categoryLoadingInFlight.has(cacheKey)) {
+    if (sourceIds.length === 0) {
+      this.preloadedLiveCategoriesSourceKey = undefined;
       return;
     }
-    this.categoryLoadingInFlight.add(cacheKey);
+    const sourceKey = sourceIds.slice().sort((a, b) => a - b).join(',');
+    if (
+      this.preloadedLiveCategoriesSourceKey === sourceKey ||
+      this.preloadLiveCategoriesInFlightKey === sourceKey
+    ) {
+      return;
+    }
+    this.preloadLiveCategoriesInFlightKey = sourceKey;
 
     this.ngZone.runOutsideAngular(() => {
       (async () => {
         try {
-          const collected: CategoryOption[] = [];
-          let page = 1;
-          let hasMore = true;
-          while (hasMore) {
-            const catFilters: Filters = {
-              source_ids: sourceIds,
-              media_types: [MediaType.livestream],
-              view_type: ViewMode.Categories,
-              page,
-              use_keywords: false,
-              sort: SortType.provider,
-            };
-            const groups = (await invoke('search', { filters: catFilters })) as Channel[];
-            if (groups && groups.length > 0) {
-              for (const g of groups) {
-                if (g.media_type === MediaType.group && g.id != null && g.name) {
-                  const clean = cleanMediaTitle(g.name);
-                  const opt: CategoryOption = {
-                    id: g.id,
-                    name: g.name,
-                    cleanName: clean,
-                    cleanNameLower: (clean || g.name).toLowerCase(),
-                    sourceId: g.source_id ?? 0,
-                    sourceName: g.source_id ? this.memory.Sources.get(g.source_id)?.name : undefined,
-                    channelCount: g.stream_id ?? 0,
-                  };
-                  collected.push(opt);
-                  this.liveCategoryByIdMap.set(opt.id, opt);
-                }
-              }
-              if (groups.length < this.PAGE_SIZE) {
-                hasMore = false;
-              } else {
-                page++;
-                if (page > 250) hasMore = false;
-              }
-            } else {
-              hasMore = false;
+          const groups = (await invoke('get_group_names', { sourceIds })) as Array<{
+            id: number;
+            name: string;
+            source_id: number;
+          }>;
+
+          const currentSourceKey = Array.from(this.memory.Sources.keys())
+            .slice()
+            .sort((a, b) => a - b)
+            .join(',');
+          if (currentSourceKey !== sourceKey) {
+            return;
+          }
+
+          const nextMap = new Map<number, CategoryOption>();
+          for (const g of groups || []) {
+            if (g && g.id != null && g.name) {
+              const clean = cleanMediaTitle(g.name);
+              nextMap.set(g.id, {
+                id: g.id,
+                name: g.name,
+                cleanName: clean,
+                cleanNameLower: (clean || g.name).toLowerCase(),
+                sourceId: g.source_id ?? 0,
+                sourceName: g.source_id ? this.memory.Sources.get(g.source_id)?.name : undefined,
+              });
             }
           }
-          if (!hasMore) {
-            this.categoryCache.set(cacheKey, collected);
-          }
+          this.liveCategoryByIdMap = nextMap;
+          this.preloadedLiveCategoriesSourceKey = sourceKey;
+
           this.ngZone.run(() => {
             if (this.memory.activeNavTab.value === NavTab.LiveTV && this.availableCategories.length === 0) {
-              this.setAvailableCategories(collected);
+              this.setAvailableCategories(Array.from(nextMap.values()));
               this.updateDisplayedLiveCategories();
             }
             this.cdr.markForCheck();
@@ -1559,7 +1555,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         } catch (err) {
           console.error('Failed to preload live categories:', err);
         } finally {
-          this.categoryLoadingInFlight.delete(cacheKey);
+          if (this.preloadLiveCategoriesInFlightKey === sourceKey) {
+            this.preloadLiveCategoriesInFlightKey = undefined;
+          }
         }
       })();
     });
@@ -1881,6 +1879,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     listen<number>("source-refresh-complete", () => {
       this.ngZone.run(() => {
         this.categoryCache.clear();
+        this.preloadedLiveCategoriesSourceKey = undefined;
         this.memory.clearCatalogPageCache();
         invoke<Source[]>("get_sources").then((sources) => {
           this.memory.Sources = new Map(sources.filter((x) => x.enabled).map((s) => [s.id!, s]));
@@ -1905,6 +1904,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           this.memory.SeriesRefreshed.delete(sourceId);
         }
         this.categoryCache.clear();
+        this.preloadedLiveCategoriesSourceKey = undefined;
         this.memory.clearCatalogPageCache();
         this.getSources();
         if ((this.isCatalogTab || this.isLiveTvTab) && !this.isSearching) {
@@ -2608,9 +2608,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       }
 
       if (currentTab === NavTab.Home) {
-        if (this.liveCategoryByIdMap.size === 0) {
-          this.preloadLiveCategories();
-        }
+        this.preloadLiveCategories();
         // Balanced candidate retrieval: query Movies, Series, Live TV, and Categories in parallel
         // so no media type starves the others in global search
         const movieFilters: Filters = {

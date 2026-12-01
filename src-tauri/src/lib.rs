@@ -8,8 +8,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 use types::{
     AppState, Channel, ContinueWatchingEntry, CustomChannel, CustomChannelExtraData, EPG,
-    EPGNotify, Filters, Group, IdName, LegacyWatchProgressEntry, NetworkInfo, ProfileCounts,
-    Settings, Source, SourceContentCounts, WatchProgressRecord, WatchProgressUpsert,
+    EPGNotify, Filters, Group, GroupName, IdName, LegacyWatchProgressEntry, NetworkInfo,
+    ProfileCounts, Settings, Source, SourceContentCounts, WatchProgressRecord, WatchProgressUpsert,
 };
 
 pub mod auto_refresh;
@@ -80,6 +80,7 @@ pub fn run() {
             add_custom_source,
             share_custom_channel,
             group_auto_complete,
+            get_group_names,
             edit_custom_channel,
             edit_custom_group,
             add_custom_group,
@@ -517,6 +518,11 @@ fn share_custom_channel(channel: Channel, path: String) -> Result<(), String> {
 #[tauri::command(async)]
 fn group_auto_complete(query: Option<String>, source_id: i64) -> Result<Vec<IdName>, String> {
     sql::group_auto_complete(query, source_id).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_group_names(source_ids: Vec<i64>) -> Result<Vec<GroupName>, String> {
+    sql::get_group_names(source_ids).map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]

@@ -5,7 +5,7 @@ use crate::log::log;
 use crate::sort_type;
 use crate::types::{
     ChannelPreserve, ContinueWatchingEntry, CustomChannel, CustomChannelExtraData, EPGNotify,
-    ExportedGroup, FavoriteMapping, Group, HiddenIds, IdName, LegacyWatchProgressEntry,
+    ExportedGroup, FavoriteMapping, Group, GroupName, HiddenIds, IdName, LegacyWatchProgressEntry,
     ProfileCounts, ProfileSectionCounts, Season, WatchProgressRecord, WatchProgressUpsert,
 };
 use crate::{
@@ -1592,6 +1592,38 @@ fn to_sql_like(query: Option<String>) -> String {
 
 pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
     search_group_scoped(filters, None)
+}
+
+pub fn get_group_names(source_ids: Vec<i64>) -> Result<Vec<GroupName>> {
+    if source_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = get_conn()?;
+    let sql_query = format!(
+        r#"
+        SELECT id, name, source_id
+        FROM groups
+        WHERE source_id IN ({})
+          AND (media_type IS NULL OR media_type = ?)
+          AND hidden = 0
+        "#,
+        generate_placeholders(source_ids.len()),
+    );
+    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(source_ids.len() + 1);
+    params.extend(to_to_sql(&source_ids));
+    params.push(&media_type::LIVESTREAM);
+    let mut stmt = sql.prepare(&sql_query)?;
+    let groups = stmt
+        .query_map(params_from_iter(params), |row| {
+            Ok(GroupName {
+                id: row.get("id")?,
+                name: row.get("name")?,
+                source_id: row.get("source_id")?,
+            })
+        })?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(groups)
 }
 
 fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> {
