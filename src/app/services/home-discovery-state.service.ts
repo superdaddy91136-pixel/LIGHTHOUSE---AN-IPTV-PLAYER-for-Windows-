@@ -63,8 +63,9 @@ export class HomeDiscoveryStateService {
   private snapshot: HomeDiscoverySnapshot | null = null;
   private cachedContinueWatchingEntries: ContinueWatchingEntry[] | null = null;
 
-  /** Active banner identity survives Home's tab-driven component recreation. */
+  /** Active banner identity and remaining rotation time survive Home's tab-driven recreation. */
   private activeHeroChannelId?: number;
+  private activeHeroRemainingMs?: number;
 
   /** Fast in-memory cache of resolved catalog matches: `${isTv ? 'tv' : 'mv'}_${tmdbId}` -> Channel */
   private resolvedCatalogMatches: Map<string, Channel> = new Map();
@@ -177,11 +178,23 @@ export class HomeDiscoveryStateService {
   }
 
   public setActiveHero(channelId?: number): void {
+    if (this.activeHeroChannelId !== channelId) {
+      this.activeHeroRemainingMs = undefined;
+    }
     this.activeHeroChannelId = channelId;
+  }
+
+  public setActiveHeroState(channelId?: number, remainingMs?: number): void {
+    this.activeHeroChannelId = channelId;
+    this.activeHeroRemainingMs = remainingMs;
   }
 
   public getActiveHero(): number | undefined {
     return this.activeHeroChannelId;
+  }
+
+  public getActiveHeroRemainingMs(): number | undefined {
+    return this.activeHeroRemainingMs;
   }
 
   public getActiveHeroIndex(heroItems: HeroItem[]): number {
@@ -511,6 +524,7 @@ export class HomeDiscoveryStateService {
 
     if (this.activeHeroChannelId != null && hiddenChannelSet.has(this.activeHeroChannelId)) {
       this.activeHeroChannelId = undefined;
+      this.activeHeroRemainingMs = undefined;
     }
 
     if (this.snapshot) {
@@ -548,6 +562,7 @@ export class HomeDiscoveryStateService {
         !this.snapshot.masterHeroItems.some((h) => h.channel?.id === this.activeHeroChannelId)
       ) {
         this.activeHeroChannelId = undefined;
+        this.activeHeroRemainingMs = undefined;
       }
 
       this.persistSnapshot();
@@ -578,6 +593,7 @@ export class HomeDiscoveryStateService {
     this.snapshot = null;
     this.cachedContinueWatchingEntries = null;
     this.activeHeroChannelId = undefined;
+    this.activeHeroRemainingMs = undefined;
     this.resolvedCatalogMatches.clear();
     this.inFlightPipelinePromise = null;
     this.currentRunId++;

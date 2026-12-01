@@ -33,7 +33,6 @@ import { sanitizeFileName } from "../utils";
 import { NodeType, fromMediaType } from "../models/nodeType";
 
 import { ViewMode } from "../models/viewMode";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { MovieDetailService } from "../services/movie-detail.service";
 import { TvDetailService } from "../services/tv-detail.service";
 import { PinService } from "../services/pin.service";
@@ -85,7 +84,6 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   menuTopLeftPosition = { x: 0, y: 0 };
   showImage: boolean = true;
   starting: boolean = false;
-  alreadyExistsInFav = false;
   alreadyHidden = false;
   mediaTypeEnum = MediaType;
   viewModeEnum = ViewMode;
@@ -112,12 +110,10 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
 
   ngOnInit(): void {
     this.updateChannelState();
-    this.alreadyExistsInFav = !!this.channel?.favorite;
     this.subscriptions.push(
       this.favoritesService.favoriteChanged$.subscribe((event) => {
         if (this.channel && Number(this.channel.id) === Number(event.channelId)) {
           this.channel.favorite = event.isFavorite;
-          this.alreadyExistsInFav = event.isFavorite;
           if (this.viewMode === ViewMode.Favorites && !event.isFavorite) {
             this.fade = true;
           }
@@ -315,9 +311,12 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
       event.preventDefault();
       return;
     }
-    if (this.channel?.media_type == MediaType.season) return;
-    this.alreadyExistsInFav = this.channel!.favorite!;
-    this.alreadyHidden = this.channel!.hidden!;
+    if (!this.channel || this.channel.media_type == MediaType.season) return;
+    this.alreadyHidden = !!this.channel.hidden || this.viewMode === ViewMode.Hidden;
+    if (!this.hasContextMenuItems()) {
+      event.preventDefault();
+      return;
+    }
     event.preventDefault();
     this.menuTopLeftPosition.x = event.clientX;
     this.menuTopLeftPosition.y = event.clientY;
@@ -332,7 +331,15 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   }
 
   canPin(): boolean {
-    if (!this.channel || this.channel.media_type === MediaType.season) return false;
+    if (
+      !this.channel ||
+      this.channel.media_type === MediaType.season ||
+      this.viewMode === ViewMode.History ||
+      this.viewMode === ViewMode.Hidden ||
+      this.channel.hidden
+    ) {
+      return false;
+    }
     const tab = this.memory.activeNavTab.value;
     return (
       tab === NavTab.LiveTV ||
@@ -343,6 +350,60 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
       this.channel.media_type === MediaType.serie ||
       this.channel.media_type === MediaType.group
     );
+  }
+
+  canShowRemoveFromHistory(): boolean {
+    return !!this.channel && this.viewMode === ViewMode.History;
+  }
+
+  canShowHide(): boolean {
+    return (
+      !!this.channel &&
+      this.channel.media_type !== MediaType.season &&
+      !this.isCustom() &&
+      this.viewMode !== ViewMode.History
+    );
+  }
+
+  canShowEpg(): boolean {
+    return (
+      !!this.channel &&
+      this.viewMode !== ViewMode.History &&
+      this.viewMode !== ViewMode.Hidden &&
+      this.showEPG()
+    );
+  }
+
+  canShowRestream(): boolean {
+    return (
+      !!this.channel &&
+      this.viewMode !== ViewMode.History &&
+      this.viewMode !== ViewMode.Hidden &&
+      this.isLivestream()
+    );
+  }
+
+  canShowCustomActions(): boolean {
+    return (
+      !!this.channel &&
+      this.viewMode !== ViewMode.History &&
+      this.viewMode !== ViewMode.Hidden &&
+      this.isCustom()
+    );
+  }
+
+  hasSecondaryMenuItems(): boolean {
+    return (
+      this.canShowRemoveFromHistory() ||
+      this.canShowHide() ||
+      this.canShowEpg() ||
+      this.canShowRestream() ||
+      this.canShowCustomActions()
+    );
+  }
+
+  hasContextMenuItems(): boolean {
+    return this.canPin() || this.hasSecondaryMenuItems();
   }
 
   togglePin(): void {
@@ -370,7 +431,6 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   favorite() {
     if (!this.channel) return;
     this.favoritesService.toggleFavorite(this.channel);
-    this.alreadyExistsInFav = !!this.channel.favorite;
     if (this.viewMode === ViewMode.Favorites) {
       this.fade = !this.channel.favorite;
     }
@@ -391,6 +451,14 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
       this.cdr.markForCheck();
     } catch (e) {
       this.error.handleError(e, `Failed to remove "${this.channel?.name}" from history`);
+    }
+  }
+
+  private unpinChannels(channels: Channel[]): void {
+    for (const ch of channels) {
+      if (this.pinService.isPinned(ch)) {
+        this.pinService.unpin(ch);
+      }
     }
   }
 
@@ -432,6 +500,8 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
           idsToUnhide.length > 1 ? ` (${idsToUnhide.length} versions)` : "";
         this.toastr.success(`Unhidden "${this.channel?.name}"${versionSuffix}`);
       }
+      this.alreadyHidden = false;
+      this.fade = this.viewMode === ViewMode.Hidden;
       this.discoveryState.markSnapshotStaleOnUnhide();
       this.versionMatching.clearVersionCache();
       this.memory.clearCatalogPageCache();
@@ -442,31 +512,30 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   }
 
   async hide() {
-    const isGroup = this.channel?.media_type === MediaType.group;
-    const hide = !this.channel!.hidden;
+    if (!this.channel) return;
+    if (this.viewMode === ViewMode.Hidden || this.channel.hidden) {
+      await this.unhideItem();
+      return;
+    }
+
+    const isGroup = this.channel.media_type === MediaType.group;
 
     try {
       if (isGroup) {
-        await invoke("hide_group", { id: this.channel!.id, hidden: hide });
-        this.channel!.hidden = hide;
-        if (hide && this.channel?.id != null) {
+        await invoke("hide_group", { id: this.channel.id, hidden: true });
+        this.channel.hidden = true;
+        this.unpinChannels([this.channel]);
+        if (this.channel.id != null) {
           this.versionMatching.addHiddenItems([], [this.channel.id]);
           this.discoveryState.removeHiddenItems([], [this.channel.id]);
           this.searchStateService.removeHiddenItems([], [this.channel.id]);
-        } else {
-          if (this.channel?.id != null) {
-            this.versionMatching.removeUnhiddenItems([], [this.channel.id]);
-          }
-          this.discoveryState.markSnapshotStaleOnUnhide();
         }
         this.versionMatching.clearVersionCache();
         this.memory.clearCatalogPageCache();
-        this.toastr.success(
-          `${hide ? "Hidden" : "Unhidden"} group "${this.channel?.name}"`,
-        );
-      } else if (hide) {
+        this.toastr.success(`Hidden group "${this.channel.name}"`);
+      } else {
         const matchedChannels = await this.versionMatching.findStrictMatchingChannels(
-          this.channel!,
+          this.channel,
           false,
         );
         const idsToHide = matchedChannels
@@ -475,9 +544,10 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
         if (idsToHide.length > 1) {
           await invoke("hide_channels", { ids: idsToHide, hidden: true });
         } else {
-          await invoke("hide_channel", { id: this.channel!.id, hidden: true });
+          await invoke("hide_channel", { id: this.channel.id, hidden: true });
         }
-        this.channel!.hidden = true;
+        this.channel.hidden = true;
+        this.unpinChannels([this.channel, ...matchedChannels]);
         this.versionMatching.addHiddenItems(matchedChannels, []);
         this.discoveryState.removeHiddenItems(idsToHide, [], matchedChannels);
         this.searchStateService.removeHiddenItems(idsToHide, []);
@@ -485,37 +555,14 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
         this.memory.clearCatalogPageCache();
         const versionSuffix =
           idsToHide.length > 1 ? ` (${idsToHide.length} versions)` : "";
-        this.toastr.success(`Hidden "${this.channel?.name}"${versionSuffix}`);
-      } else {
-        const matchedChannels = await this.versionMatching.findStrictMatchingChannels(
-          this.channel!,
-          true,
-        );
-        const idsToUnhide = matchedChannels
-          .map((c) => c.id)
-          .filter((id): id is number => id != null);
-        if (idsToUnhide.length > 1) {
-          await invoke("hide_channels", { ids: idsToUnhide, hidden: false });
-        } else {
-          await invoke("hide_channel", { id: this.channel!.id, hidden: false });
-        }
-        this.channel!.hidden = false;
-        this.versionMatching.removeUnhiddenItems(matchedChannels, []);
-        this.discoveryState.markSnapshotStaleOnUnhide();
-        this.versionMatching.clearVersionCache();
-        this.memory.clearCatalogPageCache();
-        const versionSuffix =
-          idsToUnhide.length > 1 ? ` (${idsToUnhide.length} versions)` : "";
-        this.toastr.success(`Unhidden "${this.channel?.name}"${versionSuffix}`);
+        this.toastr.success(`Hidden "${this.channel.name}"${versionSuffix}`);
       }
 
-      if (this.viewMode == ViewMode.Hidden && !hide) {
-        this.unhidden.emit(this.channel!);
-      }
-      this.fade = this.viewMode == ViewMode.Hidden ? !hide : hide;
+      this.alreadyHidden = true;
+      this.fade = true;
       this.cdr.markForCheck();
     } catch (e) {
-      this.error.handleError(e, `Failed to hide/unhide "${this.channel?.name}"`);
+      this.error.handleError(e, `Failed to hide "${this.channel?.name}"`);
     }
   }
 
@@ -841,16 +888,6 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
       invoke("delete_custom_channel", { id: this.channel?.id }),
     );
     this.memory.Refresh.next(true);
-  }
-
-  async copyURL() {
-    try {
-      await writeText(this.channel?.url ?? "");
-      this.error.success("Copied channel URL");
-    }
-    catch (e) {
-      this.error.handleError(e);
-    }
   }
 
   ngOnDestroy() {

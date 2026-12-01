@@ -3421,10 +3421,30 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   transition: background-color 0.15s ease, color 0.15s ease !important;
 }
 
+.liquid-glass-context-menu .mat-mdc-menu-item[hidden] {
+  display: none !important;
+}
+
+.liquid-glass-context-menu .mat-mdc-menu-item .mat-mdc-menu-item-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .liquid-glass-context-menu .mat-mdc-menu-item:hover,
 .liquid-glass-context-menu .mat-mdc-menu-item:focus {
   background: rgba(255, 255, 255, 0.1) !important;
   color: #ffffff !important;
+}
+
+.liquid-glass-context-menu .mat-mdc-menu-item.context-menu-item--danger {
+  color: #fca5a5 !important;
+}
+
+.liquid-glass-context-menu .mat-mdc-menu-item.context-menu-item--danger:hover,
+.liquid-glass-context-menu .mat-mdc-menu-item.context-menu-item--danger:focus {
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #fecaca !important;
 }
 
 .liquid-glass-context-menu .context-menu-icon {
@@ -3437,6 +3457,11 @@ body:has(app-tv-detail)::-webkit-scrollbar {
 
 .liquid-glass-context-menu .mat-mdc-menu-item:hover .context-menu-icon {
   color: #ffffff;
+}
+
+.liquid-glass-context-menu .mat-mdc-menu-item.context-menu-item--danger .context-menu-icon,
+.liquid-glass-context-menu .mat-mdc-menu-item.context-menu-item--danger:hover .context-menu-icon {
+  color: currentColor;
 }
 
 .liquid-glass-context-menu .context-menu-divider {

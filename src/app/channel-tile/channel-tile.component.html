@@ -179,35 +179,58 @@
 <mat-menu #rightMenu="matMenu" class="liquid-glass-context-menu">
   <ng-template matMenuContent let-item="item">
     <button mat-menu-item (click)="togglePin()" *ngIf="canPin()">
-      <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor">
+      <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path *ngIf="!isPinned()" d="M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12Z" />
         <path *ngIf="isPinned()" d="M2,5.27L3.28,4L20,20.72L18.73,22L12.8,16.07V22H11.2V16H6V14L8,12V11.27L2,5.27M16,12L18,14V16H17.82L8,6.18V4H7V2H17V4H16V12Z" />
       </svg>
       <span>{{ isPinned() ? 'Unpin' : 'Pin' }}</span>
     </button>
-    <div class="context-menu-divider" *ngIf="canPin()"></div>
-    <button [hidden]="viewMode != viewModeEnum.History" mat-menu-item (click)="removeFromHistory()">
-      Remove
+    <div class="context-menu-divider" *ngIf="canPin() && hasSecondaryMenuItems()"></div>
+    <button *ngIf="canShowRemoveFromHistory()" mat-menu-item (click)="removeFromHistory()">
+      <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z" />
+      </svg>
+      <span>Remove from history</span>
     </button>
-    <button [hidden]="
-        channel?.media_type == mediaTypeEnum.group || channel?.media_type == mediaTypeEnum.season || viewMode == viewModeEnum.History
-      " mat-menu-item (click)="favorite()">
-      <ng-container *ngIf="alreadyExistsInFav">Unfavorite</ng-container>
-      <ng-container *ngIf="!alreadyExistsInFav">Favorite</ng-container>
+    <button *ngIf="canShowHide()" mat-menu-item (click)="hide()">
+      <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path *ngIf="!alreadyHidden" d="M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 12,9C11.94,9 11.89,9 11.83,9M7.53,9.8L9.08,11.35C9.03,11.56 9,11.77 9,12A3,3 0 0,0 12,15C12.22,15 12.44,14.97 12.65,14.92L14.2,16.47C13.53,16.8 12.79,17 12,17A5,5 0 0,1 7,12C7,11.21 7.2,10.47 7.53,9.8M2,4.27L4.28,6.55L4.73,7C3.08,8.3 1.78,10 1,12C2.73,16.39 7,19.5 12,19.5C13.55,19.5 15.03,19.2 16.38,18.66L16.81,19.08L19.73,22L21,20.73L3.27,3M12,7A5,5 0 0,1 17,12C17,12.64 16.87,13.26 16.64,13.82L19.57,16.75C21.07,15.5 22.27,13.86 23,12C21.27,7.61 17,4.5 12,4.5C10.6,4.5 9.26,4.75 8,5.2L10.17,7.35C10.74,7.13 11.35,7 12,7Z" />
+        <path *ngIf="alreadyHidden" d="M12,4.5C7,4.5 2.73,7.61 1,12C2.73,16.39 7,19.5 12,19.5C17,19.5 21.27,16.39 23,12C21.27,7.61 17,4.5 12,4.5M12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9Z" />
+      </svg>
+      <span>{{ alreadyHidden ? 'Unhide' : 'Hide' }}</span>
     </button>
-    <button [hidden]="isCustom() || viewMode == viewModeEnum.History" mat-menu-item (click)="hide()"> <ng-container
-        *ngIf="alreadyHidden">Unhide</ng-container>
-      <ng-container *ngIf="!alreadyHidden">Hide</ng-container>
+    <button *ngIf="canShowEpg()" mat-menu-item (click)="showEPGModal()">
+      <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M19,4H18V2H16V4H8V2H6V4H5C3.89,4 3,4.9 3,6V20A2,2 0 0,0 5,22H19A2,2 0 0,0 21,20V6A2,2 0 0,0 19,4M19,20H5V10H19V20M19,8H5V6H19V8M7,12H12V17H7V12Z" />
+      </svg>
+      <span>EPG</span>
     </button>
-    <button [hidden]="!showEPG()" mat-menu-item (click)="showEPGModal()">EPG</button>
-    <button [hidden]="!isCustom()" mat-menu-item (click)="edit()">Edit</button>
-    <button [hidden]="!isCustom()" mat-menu-item (click)="share()">Share</button>
-    <button [hidden]="!isLivestream()" mat-menu-item (click)="openRestreamModal()">
-      Re-stream
+    <button *ngIf="canShowRestream()" mat-menu-item (click)="openRestreamModal()">
+      <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12,5A7,7 0 0,1 19,12C19,13.93 18.21,15.68 16.95,16.95L15.53,15.53C16.44,14.63 17,13.38 17,12A5,5 0 0,0 12,7A5,5 0 0,0 7,12C7,13.38 7.56,14.63 8.47,15.53L7.05,16.95C5.79,15.68 5,13.93 5,12A7,7 0 0,1 12,5M12,9A3,3 0 0,1 15,12C15,12.83 14.66,13.58 14.12,14.12L12.71,12.71C12.89,12.53 13,12.28 13,12A1,1 0 0,0 12,11A1,1 0 0,0 11,12C11,12.28 11.11,12.53 11.29,12.71L9.88,14.12C9.34,13.58 9,12.83 9,12A3,3 0 0,1 12,9M12,1C18.08,1 23,5.92 23,12C23,15.04 21.77,17.79 19.78,19.78L18.36,18.36C20,16.74 21,14.49 21,12A9,9 0 0,0 12,3A9,9 0 0,0 3,12C3,14.49 4,16.74 5.64,18.36L4.22,19.78C2.23,17.79 1,15.04 1,12C1,5.92 5.92,1 12,1M12,14A2,2 0 0,1 14,16A2,2 0 0,1 12,18A2,2 0 0,1 10,16A2,2 0 0,1 12,14Z" />
+      </svg>
+      <span>Re-stream</span>
     </button>
-    <button mat-menu-item
-      [hidden]="channel?.media_type == mediaTypeEnum.group || channel?.media_type == mediaTypeEnum.season"
-      (click)="copyURL()">Copy URL</button>
-    <button [hidden]="!isCustom()" mat-menu-item (click)="delete()">Delete</button>
+    <ng-container *ngIf="canShowCustomActions()">
+      <button mat-menu-item (click)="edit()">
+        <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M20.71,7.04C21.1,6.65 21.1,6 20.71,5.63L18.37,3.29C18,2.9 17.35,2.9 16.96,3.29L15.12,5.12L18.87,8.87M3,17.25V21H6.75L17.81,9.93L14.06,6.18L3,17.25Z" />
+        </svg>
+        <span>Edit</span>
+      </button>
+      <button mat-menu-item (click)="share()">
+        <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M18,16.08C17.24,16.08 16.56,16.38 16.04,16.85L8.91,12.7C8.96,12.47 9,12.24 9,12C9,11.76 8.96,11.53 8.91,11.3L15.96,7.19C16.5,7.69 17.21,8 18,8A3,3 0 0,0 21,5A3,3 0 0,0 18,2A3,3 0 0,0 15,5C15,5.24 15.04,5.47 15.09,5.7L8.04,9.81C7.5,9.31 6.79,9 6,9A3,3 0 0,0 3,12A3,3 0 0,0 6,15C6.79,15 7.5,14.69 8.04,14.19L15.16,18.34C15.11,18.55 15.08,18.77 15.08,19C15.08,20.61 16.39,21.91 18,21.91C19.61,21.91 20.92,20.61 20.92,19A2.92,2.92 0 0,0 18,16.08Z" />
+        </svg>
+        <span>Share</span>
+      </button>
+      <div class="context-menu-divider"></div>
+      <button mat-menu-item class="context-menu-item--danger" (click)="delete()">
+        <svg class="context-menu-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19Z" />
+        </svg>
+        <span>Delete</span>
+      </button>
+    </ng-container>
   </ng-template>
 </mat-menu>

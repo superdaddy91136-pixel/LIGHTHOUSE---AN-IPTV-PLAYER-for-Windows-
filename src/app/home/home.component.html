@@ -318,6 +318,7 @@
     <!-- HOME DISCOVERY MODE (Streaming Discovery Experience) -->
     <app-home-discovery 
       *ngIf="isHomeDiscoveryMode" 
+      [isSearchOpen]="isSearchExpanded || isSearching"
       (play)="playMedia($event)" 
       (resume)="resumeMedia($event)" 
       (openSeries)="openSeries($event)" 

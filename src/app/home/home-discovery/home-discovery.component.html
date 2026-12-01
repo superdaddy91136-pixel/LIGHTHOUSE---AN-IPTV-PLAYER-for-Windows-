@@ -32,6 +32,7 @@
     <!-- 1. HERO BANNER (Full-Bleed Cinematic Hero matching reference) -->
     <div 
       *ngIf="currentHero" 
+      #heroBanner
       class="hero-banner" 
       [style.--banner-rotate-ms]="BANNER_ROTATE_MS + 'ms'"
       [class.hero-transitioning]="isTransitioning"
@@ -162,7 +163,8 @@
             <span
               *ngFor="let k of [currentHeroIndex]"
               class="hero-dot-fill"
-              [class.paused]="isHeroTimerPaused">
+              [class.paused]="isHeroTimerPaused"
+              [style.animation-delay.ms]="heroDotAnimationDelayMs">
             </span>
           </ng-container>
         </button>

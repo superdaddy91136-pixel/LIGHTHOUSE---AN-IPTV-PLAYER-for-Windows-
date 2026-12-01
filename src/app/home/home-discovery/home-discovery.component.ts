@@ -3,12 +3,16 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
   EventEmitter,
   HostListener,
+  Input,
   NgZone,
   OnDestroy,
   OnInit,
+  Optional,
   Output,
+  ViewChild,
 } from "@angular/core";
 import { invoke } from "@tauri-apps/api/core";
 import { ToastrService } from "ngx-toastr";
@@ -51,6 +55,7 @@ import { EmbeddedPlayerService } from "../../services/embedded-player.service";
 import { AmbientBackgroundService } from "../../services/ambient-background.service";
 import { FavoritesService } from "../../services/favorites.service";
 import { SplashScreenService } from "../../services/splash-screen.service";
+import { AppPreferencesService } from "../../services/app-preferences.service";
 
 export const BANNER_ROTATE_MS = 10000;
 
@@ -124,6 +129,28 @@ export const MIXED_GENRES: MixedGenreDef[] = [
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy {
+  @Input()
+  set isSearchOpen(value: boolean) {
+    const next = !!value;
+    if (next === this._isSearchOpen) return;
+    this._isSearchOpen = next;
+    this.updateHeroTimer();
+  }
+  get isSearchOpen(): boolean {
+    return this._isSearchOpen;
+  }
+
+  @ViewChild('heroBanner')
+  set heroBannerRef(ref: ElementRef<HTMLElement> | undefined) {
+    const el = ref?.nativeElement;
+    if (el === this.heroBannerEl) return;
+    this.disconnectHeroViewportObserver();
+    this.heroBannerEl = el;
+    if (el && !this.isDestroyed) {
+      this.observeHeroViewport(el);
+    }
+  }
+
   @Output() play = new EventEmitter<Channel>();
   @Output() resume = new EventEmitter<Channel>();
   @Output() openSeries = new EventEmitter<Channel>();
@@ -223,9 +250,16 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   private heroTimer?: any;
   private heroTimerStartTime: number = 0;
   private heroRemainingMs: number = BANNER_ROTATE_MS;
+  heroDotAnimationDelayMs: number = 0;
   isHeroTimerPaused: boolean = false;
   private isHeroFocused: boolean = false;
   private isHeroDragging: boolean = false;
+  private isHeroInViewport: boolean = true;
+  private isAppLocked: boolean = false;
+  private _isSearchOpen: boolean = false;
+  private hasRestoredHeroCountdown: boolean = false;
+  private heroBannerEl?: HTMLElement;
+  private heroViewportObserver?: IntersectionObserver;
   private subs: Subscription[] = [];
   private isDestroyed: boolean = false;
   private discoveryLoadRequestId = 0;
@@ -509,6 +543,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     private ngZone: NgZone,
     private splashScreen: SplashScreenService,
     private favoritesService: FavoritesService,
+    @Optional() private appPreferences?: AppPreferencesService,
   ) {}
 
   ngOnInit(): void {
@@ -516,6 +551,17 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     const savedPref = localStorage.getItem("fred_tv_home_content_pref") as ContentPreference | null;
     if (savedPref && ["all", "english", "hindi", "korean"].includes(savedPref)) {
       this.selectedContentPref = savedPref;
+    }
+
+    if (this.appPreferences?.isLocked$) {
+      this.isAppLocked = this.appPreferences.isLocked$.value;
+      this.subs.push(
+        this.appPreferences.isLocked$.subscribe((locked) => {
+          if (this.isDestroyed || this.isAppLocked === locked) return;
+          this.isAppLocked = locked;
+          this.updateHeroTimer();
+        }),
+      );
     }
 
     this.subs.push(
@@ -540,7 +586,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }),
     );
 
-    // Refresh Continue Watching whenever embedded player stops/closes
+    // Refresh Continue Watching whenever embedded player stops/closes and pause hero during playback
     let wasPlaying = false;
     this.subs.push(
       this.embeddedPlayer.isPlayingEmbedded$.subscribe((isPlaying) => {
@@ -548,6 +594,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           this.refreshContinueWatching();
         }
         wasPlaying = isPlaying;
+        if (!this.isDestroyed) {
+          this.updateHeroTimer();
+        }
       }),
     );
 
@@ -715,7 +764,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     );
 
     this.attachActivityListeners();
-    this.startHeroTimer();
+    this.updateHeroTimer();
   }
 
   ngAfterViewInit(): void {
@@ -775,8 +824,13 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   ngOnDestroy(): void {
+    const activeHeroId = this.currentHero?.channel?.id;
+    this.stopHeroTimer(true);
+    if (activeHeroId) {
+      this.discoveryState.setActiveHeroState(activeHeroId, this.heroRemainingMs);
+    }
     this.isDestroyed = true;
-    this.stopHeroTimer();
+    this.disconnectHeroViewportObserver();
     if (this.scrollCheckTimer) {
       clearTimeout(this.scrollCheckTimer);
       this.scrollCheckTimer = null;
@@ -813,17 +867,86 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.splashScreen.dismiss('destroyed');
   }
 
+  private observeHeroViewport(el: HTMLElement): void {
+    if (typeof IntersectionObserver === 'undefined') {
+      this.isHeroInViewport = true;
+      return;
+    }
+    this.ngZone.runOutsideAngular(() => {
+      this.heroViewportObserver = new IntersectionObserver(
+        (entries) => {
+          if (this.isDestroyed) return;
+          const entry = entries[0];
+          if (!entry) return;
+          const inView = entry.isIntersecting && entry.intersectionRatio >= 0.2;
+          if (inView !== this.isHeroInViewport) {
+            this.ngZone.run(() => {
+              if (this.isDestroyed) return;
+              this.isHeroInViewport = inView;
+              this.updateHeroTimer();
+            });
+          }
+        },
+        { threshold: [0, 0.2] },
+      );
+      this.heroViewportObserver.observe(el);
+    });
+  }
+
+  private disconnectHeroViewportObserver(): void {
+    if (this.heroViewportObserver) {
+      this.heroViewportObserver.disconnect();
+      this.heroViewportObserver = undefined;
+    }
+    this.heroBannerEl = undefined;
+  }
+
+  private restoreActiveHeroCountdown(activeHeroId?: number): void {
+    if (this.hasRestoredHeroCountdown) return;
+    this.hasRestoredHeroCountdown = true;
+    if (!activeHeroId || this.currentHero?.channel?.id !== activeHeroId) {
+      this.heroRemainingMs = BANNER_ROTATE_MS;
+      this.heroDotAnimationDelayMs = 0;
+      return;
+    }
+    const savedRemainingMs = this.discoveryState.getActiveHeroRemainingMs();
+    if (
+      savedRemainingMs != null &&
+      savedRemainingMs > 0 &&
+      savedRemainingMs < BANNER_ROTATE_MS
+    ) {
+      this.heroRemainingMs = savedRemainingMs;
+      this.heroDotAnimationDelayMs = -(BANNER_ROTATE_MS - savedRemainingMs);
+    } else {
+      this.heroRemainingMs = BANNER_ROTATE_MS;
+      this.heroDotAnimationDelayMs = 0;
+    }
+  }
+
   startHeroTimer() {
-    if (this.heroTimer || this.shouldPauseHeroTimer() || this.heroItems.length <= 1) return;
+    if (this.heroItems.length <= 1) return;
+    if (this.shouldPauseHeroTimer()) {
+      if (!this.isHeroTimerPaused) {
+        this.stopHeroTimer(true);
+      }
+      return;
+    }
+    if (this.heroTimer) return;
+    if (this.heroRemainingMs <= 0) {
+      this.heroRemainingMs = BANNER_ROTATE_MS;
+      this.heroDotAnimationDelayMs = 0;
+    }
     this.isHeroTimerPaused = false;
     this.heroTimerStartTime = Date.now();
-    const duration = this.heroRemainingMs > 0 ? this.heroRemainingMs : BANNER_ROTATE_MS;
+    const duration = this.heroRemainingMs;
 
     this.ngZone.runOutsideAngular(() => {
       this.heroTimer = setTimeout(() => {
         this.heroTimer = undefined;
         if (this.isDestroyed) return;
+        this.heroTimerStartTime = 0;
         this.heroRemainingMs = BANNER_ROTATE_MS;
+        this.heroDotAnimationDelayMs = 0;
         this.ngZone.run(() => {
           if (this.isDestroyed) return;
           this.nextHero(true);
@@ -842,10 +965,13 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       if (!this.isHeroTimerPaused && this.heroTimerStartTime > 0) {
         const elapsed = Date.now() - this.heroTimerStartTime;
         this.heroRemainingMs = Math.max(0, this.heroRemainingMs - elapsed);
-        this.isHeroTimerPaused = true;
       }
+      this.heroTimerStartTime = 0;
+      this.isHeroTimerPaused = true;
     } else {
+      this.heroTimerStartTime = 0;
       this.heroRemainingMs = BANNER_ROTATE_MS;
+      this.heroDotAnimationDelayMs = 0;
       this.isHeroTimerPaused = false;
     }
     this.cdr.markForCheck();
@@ -853,7 +979,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private restartHeroTimer(): void {
     this.stopHeroTimer(false);
-    this.startHeroTimer();
+    this.updateHeroTimer();
   }
 
   onHeroMouseEnter() {
@@ -950,7 +1076,16 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   private shouldPauseHeroTimer(): boolean {
-    return this.isPageInactive() || this.isHeroHovered || this.isHeroFocused || this.isHeroDragging;
+    return (
+      this.isPageInactive() ||
+      !this.isHeroInViewport ||
+      this.isHeroHovered ||
+      this.isHeroFocused ||
+      this.isHeroDragging ||
+      this._isSearchOpen ||
+      !!this.embeddedPlayer?.isPlayingEmbedded ||
+      this.isAppLocked
+    );
   }
 
   private updateHeroTimer(): void {
@@ -1171,6 +1306,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   ): void {
     if (!isAuto) {
       this.stopHeroTimer(false);
+    } else {
+      this.heroTimerStartTime = 0;
+      this.heroRemainingMs = BANNER_ROTATE_MS;
+      this.heroDotAnimationDelayMs = 0;
     }
 
     const outgoing = this.currentHero;
@@ -1209,7 +1348,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.updateAmbientBackground();
       this.preloadVisibleHeroImages();
       this.cdr.markForCheck();
-      this.startHeroTimer();
+      this.updateHeroTimer();
 
       this.transitionResetTimeout = setTimeout(() => {
         this.transitionResetTimeout = undefined;
@@ -1597,13 +1736,29 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
             !this.isChannelHidden(hero.channel) &&
             this.isEligibleHeroChannel(hero.channel, true)
         );
-        if (isManualRefresh || !activeHeroId || this.masterHeroItems.length === 0) {
+        if (isManualRefresh || !activeHeroId) {
           this.masterHeroItems = this.shufflePool(eligible);
         } else {
           this.masterHeroItems = [...eligible];
         }
         const prevHeroCount = this.heroItems.length;
         this.heroItems = [...this.masterHeroItems];
+
+        // Select an active hero title before applying preferences/timer:
+        // start at index 0 on fresh startup/manual refresh, or restore activeHeroId if returning to Home.
+        if (activeHeroId && !isManualRefresh) {
+          const activeIdx = this.heroItems.findIndex((h) => h.channel?.id === activeHeroId);
+          this.currentHeroIndex = activeIdx !== -1 ? activeIdx : 0;
+          this.restoreActiveHeroCountdown(activeHeroId);
+        } else {
+          this.currentHeroIndex = 0;
+          if (isManualRefresh) {
+            this.hasRestoredHeroCountdown = true;
+            this.heroTimerStartTime = 0;
+            this.heroRemainingMs = BANNER_ROTATE_MS;
+            this.heroDotAnimationDelayMs = 0;
+          }
+        }
 
         // Restore all TMDB rows (Recommended, Popular, Trending, Genre, Korean)
         for (const tmdbRow of snapshot.tmdbRows) {
@@ -1623,15 +1778,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.cacheLocalRows();
         this.applyContentPreferences();
         if (prevHeroCount <= 1 && this.heroItems.length > 1) {
-          this.startHeroTimer();
-        }
-
-        // Select an active hero title: start at index 0 on fresh startup, or restore activeHeroId if returning to Home
-        if (activeHeroId && !isManualRefresh) {
-          const activeIdx = this.heroItems.findIndex((h) => h.channel?.id === activeHeroId);
-          this.currentHeroIndex = activeIdx !== -1 ? activeIdx : 0;
-        } else {
-          this.currentHeroIndex = 0;
+          this.updateHeroTimer();
         }
         this.recordHeroShown(this.currentHero?.channel?.id);
         this.discoveryState.setActiveHero(this.currentHero?.channel?.id);
@@ -1685,11 +1832,11 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       );
       const prevHeroCount = this.heroItems.length;
       this.heroItems = [...this.masterHeroItems];
+      this.currentHeroIndex = 0;
       this.applyContentPreferences();
       if (prevHeroCount <= 1 && this.heroItems.length > 1) {
-        this.startHeroTimer();
+        this.updateHeroTimer();
       }
-      this.currentHeroIndex = 0;
       this.recordHeroShown(this.currentHero?.channel?.id);
       this.discoveryState.setActiveHero(this.currentHero?.channel?.id);
       this.tmdbRecommendationsUnavailable = !this.tmdbConfig.isEnabled();
@@ -2183,13 +2330,20 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.heroItems = prefHeroPool.length > 0 ? prefHeroPool : [...this.masterHeroItems];
     }
 
-    if (this.currentHeroIndex >= this.heroItems.length) {
+    if (prevHeroId != null) {
+      const preservedIdx = this.heroItems.findIndex((h) => h.channel?.id === prevHeroId);
+      if (preservedIdx !== -1) {
+        this.currentHeroIndex = preservedIdx;
+      } else if (this.currentHeroIndex >= this.heroItems.length) {
+        this.currentHeroIndex = 0;
+      }
+    } else if (this.currentHeroIndex >= this.heroItems.length) {
       this.currentHeroIndex = 0;
     }
     this.hydrateHeroFromSyncCache(this.currentHero, true);
 
     if (prevHeroCount <= 1 && this.heroItems.length > 1) {
-      this.startHeroTimer();
+      this.updateHeroTimer();
     } else if (this.heroItems.length <= 1) {
       this.stopHeroTimer(false);
     }
@@ -2990,7 +3144,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       if (!this.isDestroyed) {
         this.applyContentPreferences();
         if (prevHeroCount <= 1 && this.heroItems.length > 1) {
-          this.startHeroTimer();
+          this.updateHeroTimer();
         }
         this.cdr.markForCheck();
       }
@@ -3710,6 +3864,13 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
     const prevHeroCount = this.heroItems.length;
     this.heroItems = [...this.masterHeroItems];
+    if (activeHeroId) {
+      const activeIdx = this.heroItems.findIndex((h) => h.channel?.id === activeHeroId);
+      this.currentHeroIndex = activeIdx !== -1 ? activeIdx : 0;
+      this.restoreActiveHeroCountdown(activeHeroId);
+    } else {
+      this.currentHeroIndex = 0;
+    }
 
     const mergedRows: DiscoveryRow[] = [];
     for (const row of snapshot.localRows || []) {
@@ -3737,13 +3898,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     );
     this.applyContentPreferences();
     if (prevHeroCount <= 1 && this.heroItems.length > 1) {
-      this.startHeroTimer();
+      this.updateHeroTimer();
     }
-    if (activeHeroId) {
-      const activeIdx = this.heroItems.findIndex((h) => h.channel?.id === activeHeroId);
-      this.currentHeroIndex = activeIdx !== -1 ? activeIdx : 0;
-    } else {
-      this.currentHeroIndex = 0;
+    if (!activeHeroId) {
       this.recordHeroShown(this.currentHero?.channel?.id);
       this.discoveryState.setActiveHero(this.currentHero?.channel?.id);
     }
