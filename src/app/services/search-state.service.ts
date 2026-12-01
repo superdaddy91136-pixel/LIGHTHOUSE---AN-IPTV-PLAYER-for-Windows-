@@ -10,6 +10,18 @@ export interface UniversalSearchResults {
   categories: Channel[];
 }
 
+export interface SearchTypePagination {
+  page: number;
+  reachedMax: boolean;
+}
+
+export interface UniversalSearchPagination {
+  movies: SearchTypePagination;
+  tvShows: SearchTypePagination;
+  channels: SearchTypePagination;
+  categories: SearchTypePagination;
+}
+
 export interface TabSearchState {
   query: string;
   searchKeyword: string;
@@ -21,6 +33,11 @@ export interface TabSearchState {
   searchSortOrder: 'asc' | 'desc';
   isSearchExpanded: boolean;
   scrollPosition?: number;
+  selectedCategoryId?: number;
+  pagination?: UniversalSearchPagination;
+  liveSearchPage?: number;
+  liveSearchReachedMax?: boolean;
+  liveSearchSourceId?: number | 'all';
 }
 
 @Injectable({

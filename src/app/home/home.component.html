@@ -537,6 +537,20 @@
             Show all results ({{ totalSearchResultsCount }})
           </button>
         </div>
+
+        <!-- Loading Spinner -->
+        <div *ngIf="loading" class="text-center py-4">
+          <div class="spinner-border spinner-border-sm text-primary" role="status"></div>
+          <span class="ms-2 text-muted">Searching...</span>
+        </div>
+
+        <!-- Load More Button -->
+        <button 
+          *ngIf="canLoadMoreUniversalSearch" 
+          (click)="loadMoreUniversalSearch()" 
+          class="btn btn-outline-primary mx-auto d-block mt-3 mb-4">
+          Load More
+        </button>
       </div>
     </ng-container>
 
