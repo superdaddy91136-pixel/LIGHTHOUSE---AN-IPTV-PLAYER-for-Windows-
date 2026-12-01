@@ -814,8 +814,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   onLiveFolderSearchKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
-      event.preventDefault();
-      this.clearLiveFolderSearch();
+      if (this.liveFolderSearchQuery || this.liveSearchInput?.nativeElement?.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.clearLiveFolderSearch();
+      }
     }
   }
 
@@ -3083,13 +3086,17 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  mainSearchFocused(): boolean {
+    return document.activeElement?.id == "search";
+  }
+
   searchFocused(): boolean {
-    return document.activeElement?.id == "search" || document.activeElement?.id == "liveSearchInput";
+    return this.mainSearchFocused() || document.activeElement?.id == "liveSearchInput";
   }
 
   focusSearch() {
     this.isSearchExpanded = true;
-    if (this.searchFocused()) {
+    if (this.mainSearchFocused()) {
       this.selectFirstChannel();
       return;
     } else {
@@ -3098,7 +3105,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
     setTimeout(() => {
-      this.search.nativeElement.focus({
+      this.search?.nativeElement?.focus({
         preventScroll: true,
       });
     }, 50);
@@ -3233,10 +3240,19 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   onSearchKeydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
-      this.clearSearch();
-      this.search?.nativeElement?.blur();
-      this.isSearchExpanded = false;
-      this.load();
+      const hasSearchToClear = !!(
+        this.filters?.query ||
+        this.search?.nativeElement?.value ||
+        this.isSearchExpanded
+      );
+      if (hasSearchToClear) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.clearSearch();
+        this.search?.nativeElement?.blur();
+        this.isSearchExpanded = false;
+        this.load();
+      }
       return;
     }
     if (event.key === "Enter") {
@@ -3392,7 +3408,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       this.goBackHotkey();
       event.preventDefault();
     }
-    if (event.key == "Tab" && !this.memory.ModalRef && !this.isHomeDiscoveryMode) {
+    if (event.key == "Tab" && !this.memory.ModalRef && !this.isHomeDiscoveryMode && !isInputFocused()) {
       event.preventDefault();
       this.nav(event.shiftKey ? "ShiftTab" : "Tab");
     }
