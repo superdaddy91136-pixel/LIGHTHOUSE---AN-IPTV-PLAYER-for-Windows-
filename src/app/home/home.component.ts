@@ -141,7 +141,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   readonly PAGE_SIZE = 36;
   private catalogLoadRequestId = 0;
   channelsVisible = true;
-  prevSearchValue: String = "";
   loading = false;
   get nodeStack(): Stack {
     return this.memory.nodeStack;
@@ -149,12 +148,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   showScrollTop = false;
   livePlayingChannel?: Channel;
 
-  searchResults: UniversalSearchResults = {
-    channels: [],
-    movies: [],
-    tvShows: [],
-    categories: [],
-  };
   rawSearchResults: UniversalSearchResults = {
     channels: [],
     movies: [],
@@ -174,11 +167,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   private activeScoreFn?: (name: string, cleanTitle?: string) => number;
   private pendingTabClick?: NavTab;
   private currentScrollPosition: number = 0;
-  @ViewChild('searchRowMovies') searchRowMovies?: ElementRef<HTMLElement>;
-  @ViewChild('searchRowTvShows') searchRowTvShows?: ElementRef<HTMLElement>;
-  @ViewChild('searchRowChannels') searchRowChannels?: ElementRef<HTMLElement>;
-  @ViewChild('searchRowCategories') searchRowCategories?: ElementRef<HTMLElement>;
-  searchHorizontalScrollPositions: Record<string, number> = {};
 
   @ViewChild('filterSortWrapper') filterSortWrapper?: ElementRef;
   @ViewChild('liveFolderFilterWrapper') liveFolderFilterWrapper?: ElementRef;
@@ -212,7 +200,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   liveFolderSort: LiveFolderSort = 'default';
   liveFolderSearchQuery = '';
   isFolderFilterMenuOpen = false;
-  liveSearchSubject = new Subject<string>();
   liveSearchSourceId: number | 'all' = 'all';
   liveSearchPage: number = 1;
   liveSearchReachedMax: boolean = false;
@@ -282,10 +269,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     return this.allSearchResultsList.length;
   }
 
-  get visibleSearchResultsCount(): number {
-    return this.displayedSearchResults.length;
-  }
-
   setSearchTypeFilter(filter: 'all' | 'movies' | 'tv' | 'live'): void {
     this.searchTypeFilter = filter;
     this.applySearchSortAndFilter();
@@ -304,56 +287,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.saveCurrentTabSearchState();
   }
 
-  onSearchRowScroll(category: string, event: Event): void {
-    const el = event.target as HTMLElement;
-    if (el) {
-      this.searchHorizontalScrollPositions[category] = el.scrollLeft;
-    }
-  }
-
-  private captureHorizontalScrollPositions(): void {
-    if (this.searchRowMovies?.nativeElement) {
-      this.searchHorizontalScrollPositions['movies'] = this.searchRowMovies.nativeElement.scrollLeft;
-    }
-    if (this.searchRowTvShows?.nativeElement) {
-      this.searchHorizontalScrollPositions['tvShows'] = this.searchRowTvShows.nativeElement.scrollLeft;
-    }
-    if (this.searchRowChannels?.nativeElement) {
-      this.searchHorizontalScrollPositions['channels'] = this.searchRowChannels.nativeElement.scrollLeft;
-    }
-    if (this.searchRowCategories?.nativeElement) {
-      this.searchHorizontalScrollPositions['categories'] = this.searchRowCategories.nativeElement.scrollLeft;
-    }
-  }
-
-  private restoreHorizontalScrollPositions(positions: Record<string, number>): void {
-    if (!positions) return;
-    this.cdr.detectChanges();
-    const applyScrolls = () => {
-      if (this.searchRowMovies?.nativeElement && positions['movies'] != null) {
-        this.searchRowMovies.nativeElement.scrollLeft = positions['movies'];
-      }
-      if (this.searchRowTvShows?.nativeElement && positions['tvShows'] != null) {
-        this.searchRowTvShows.nativeElement.scrollLeft = positions['tvShows'];
-      }
-      if (this.searchRowChannels?.nativeElement && positions['channels'] != null) {
-        this.searchRowChannels.nativeElement.scrollLeft = positions['channels'];
-      }
-      if (this.searchRowCategories?.nativeElement && positions['categories'] != null) {
-        this.searchRowCategories.nativeElement.scrollLeft = positions['categories'];
-      }
-    };
-
-    requestAnimationFrame(() => {
-      applyScrolls();
-      requestAnimationFrame(() => {
-        applyScrolls();
-        setTimeout(applyScrolls, 60);
-        setTimeout(applyScrolls, 150);
-      });
-    });
-  }
-
   private saveCurrentTabSearchState(): void {
     const tab = this.memory.activeNavTab.value;
     if (this.isSearching) {
@@ -361,12 +294,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         (window.scrollY || document.documentElement.scrollTop || window.pageYOffset || 0) ||
         this.currentScrollPosition ||
         0;
-      this.captureHorizontalScrollPositions();
       this.searchStateService.setSearchState(tab, {
         query: this.filters?.query || "",
         searchKeyword: this.searchKeyword,
         rawSearchResults: this.rawSearchResults,
-        searchResults: this.searchResults,
         allSearchResultsList: this.allSearchResultsList,
         displayedSearchResults: this.displayedSearchResults,
         searchTypeFilter: this.searchTypeFilter,
@@ -374,15 +305,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         searchSortOrder: this.searchSortOrder,
         isSearchExpanded: this.isSearchExpanded,
         scrollPosition: scrollPos,
-        horizontalScrollPositions: { ...this.searchHorizontalScrollPositions },
       });
       this.memory.searchScrollPositions.set(tab, scrollPos);
-      this.memory.searchHorizontalScrollPositions.set(tab, { ...this.searchHorizontalScrollPositions });
     } else {
       this.searchStateService.clearSearchState(tab);
       this.memory.searchScrollPositions.delete(tab);
-      this.memory.searchHorizontalScrollPositions.delete(tab);
-      this.searchHorizontalScrollPositions = {};
     }
   }
 
@@ -395,12 +322,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
     if (this.isSearching) {
       this.memory.searchScrollPositions.set(tab, currentScroll);
-      this.captureHorizontalScrollPositions();
-      this.memory.searchHorizontalScrollPositions.set(tab, { ...this.searchHorizontalScrollPositions });
       const searchState = this.searchStateService.getSearchState(tab);
       if (searchState) {
         searchState.scrollPosition = currentScroll;
-        searchState.horizontalScrollPositions = { ...this.searchHorizontalScrollPositions };
       }
     } else if (this.filters?.group_id) {
       const key = `${tab}_${this.filters.group_id}`;
@@ -537,14 +461,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     }
 
     this.displayedSearchResults = list;
-
-    // Keep categorized searchResults populated for backward compatibility
-    this.searchResults = {
-      movies: list.filter((c) => c.media_type === MediaType.movie),
-      tvShows: list.filter((c) => c.media_type === MediaType.serie),
-      channels: list.filter((c) => c.media_type === MediaType.livestream),
-      categories: list.filter((c) => c.media_type === MediaType.group),
-    };
   }
 
   get isHomeSearchTab(): boolean {
@@ -1943,22 +1859,12 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         tvShows: (savedSearch.rawSearchResults?.tvShows || []).filter(keepVisible),
         categories: (savedSearch.rawSearchResults?.categories || []).filter(keepVisible),
       };
-      this.searchResults = {
-        channels: (savedSearch.searchResults?.channels || []).filter(keepVisible),
-        movies: (savedSearch.searchResults?.movies || []).filter(keepVisible),
-        tvShows: (savedSearch.searchResults?.tvShows || []).filter(keepVisible),
-        categories: (savedSearch.searchResults?.categories || []).filter(keepVisible),
-      };
       this.allSearchResultsList = (savedSearch.allSearchResultsList || []).filter(keepVisible);
       this.displayedSearchResults = (savedSearch.displayedSearchResults || []).filter(keepVisible);
       this.searchTypeFilter = savedSearch.searchTypeFilter;
       this.searchSortBy = savedSearch.searchSortBy;
       this.searchSortOrder = savedSearch.searchSortOrder;
       this.isSearchExpanded = savedSearch.isSearchExpanded;
-      this.prevSearchValue = savedSearch.query;
-      this.searchHorizontalScrollPositions = savedSearch.horizontalScrollPositions
-        ? { ...savedSearch.horizontalScrollPositions }
-        : {};
       this.channelsVisible = true;
       if (this.displayedSearchResults.length === 0 && this.allSearchResultsList.length > 0) {
         this.applySearchSortAndFilter();
@@ -2060,9 +1966,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
             const targetSearchScroll = this.memory.searchScrollPositions.get(currentTab) ?? savedSearch.scrollPosition;
             if (targetSearchScroll && targetSearchScroll > 0) {
               this.restoreScrollPosition(targetSearchScroll);
-            }
-            if (savedSearch.horizontalScrollPositions) {
-              this.restoreHorizontalScrollPositions(savedSearch.horizontalScrollPositions);
             }
             return;
           }
@@ -2450,14 +2353,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
             categories: (this.rawSearchResults.categories || []).filter(keep),
           };
         }
-        if (this.searchResults) {
-          this.searchResults = {
-            channels: (this.searchResults.channels || []).filter(keep),
-            movies: (this.searchResults.movies || []).filter(keep),
-            tvShows: (this.searchResults.tvShows || []).filter(keep),
-            categories: (this.searchResults.categories || []).filter(keep),
-          };
-        }
         this.allSearchResultsList = (this.allSearchResultsList || []).filter(keep);
         this.displayedSearchResults = (this.displayedSearchResults || []).filter(keep);
         if (this.isSearching) {
@@ -2483,12 +2378,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     if (this.search?.nativeElement) {
       this.search.nativeElement.value = "";
     }
-    this.prevSearchValue = "";
     if (this.filters) {
       this.filters.query = "";
     }
     this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
-    this.searchResults = { channels: [], movies: [], tvShows: [], categories: [] };
     this.allSearchResultsList = [];
     this.displayedSearchResults = [];
     this.searchKeyword = "";
@@ -2496,8 +2389,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.activeScorerQuery = "";
     this.searchStateService.clearSearchState(this.memory.activeNavTab.value);
     this.memory.searchScrollPositions.delete(this.memory.activeNavTab.value);
-    this.memory.searchHorizontalScrollPositions.delete(this.memory.activeNavTab.value);
-    this.searchHorizontalScrollPositions = {};
   }
 
   async loadMore() {
@@ -2540,13 +2431,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     if (!query || query.length < 2) {
       invoke("cancel_search").catch(() => {});
       this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
-      this.searchResults = { channels: [], movies: [], tvShows: [], categories: [] };
       this.allSearchResultsList = [];
       this.displayedSearchResults = [];
-      this.searchHorizontalScrollPositions = {};
       this.searchRelevanceCache.clear();
       this.activeScorerQuery = "";
-      this.memory.searchHorizontalScrollPositions.delete(this.memory.activeNavTab.value);
       this.searchStateService.clearSearchState(this.memory.activeNavTab.value);
       return;
     }
@@ -2554,7 +2442,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const currentTab = this.memory.activeNavTab.value;
     const searchId = ++this.searchRequestId;
     invoke("cancel_search").catch(() => {});
-    this.searchHorizontalScrollPositions = {};
     await this.versionMatching.ensureHiddenBaselineLoaded();
     if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
     this.searchRelevanceCache.clear();
@@ -2566,7 +2453,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
     if (sourceIds.length === 0) {
       this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
-      this.searchResults = { channels: [], movies: [], tvShows: [], categories: [] };
       this.allSearchResultsList = [];
       this.displayedSearchResults = [];
       this.searchStateService.clearSearchState(currentTab);
@@ -2870,7 +2756,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   ngAfterViewInit(): void {
     if (this.search?.nativeElement && this.filters?.query) {
       this.search.nativeElement.value = this.filters.query;
-      this.prevSearchValue = this.filters.query;
     }
     const currentTab = this.memory.activeNavTab.value;
     const savedSearch = this.searchStateService.getSearchState(currentTab);
@@ -2878,9 +2763,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       const targetSearchScroll = this.memory.searchScrollPositions.get(currentTab) ?? savedSearch.scrollPosition;
       if (targetSearchScroll && targetSearchScroll > 0) {
         this.restoreScrollPosition(targetSearchScroll);
-      }
-      if (savedSearch.horizontalScrollPositions) {
-        this.restoreHorizontalScrollPositions(savedSearch.horizontalScrollPositions);
       }
     }
     this.addEvents().then((_) => _);
@@ -3028,8 +2910,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.memory.categoryScrollPositions.delete(tab);
     this.memory.allScrollPositions.delete(tab);
     this.memory.searchScrollPositions.delete(tab);
-    this.memory.searchHorizontalScrollPositions.delete(tab);
-    this.searchHorizontalScrollPositions = {};
     this.clearSearch();
     this.isSearchExpanded = false;
     if (this.search?.nativeElement) {
@@ -3375,10 +3255,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.search?.nativeElement?.focus();
       }, 50);
     }
-  }
-
-  exitSearch(event?: Event): void {
-    this.collapseAndClearSearch(event);
   }
 
   collapseAndClearSearch(event?: Event): void {

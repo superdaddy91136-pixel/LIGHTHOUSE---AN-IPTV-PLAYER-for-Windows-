@@ -14,7 +14,6 @@ export interface TabSearchState {
   query: string;
   searchKeyword: string;
   rawSearchResults: UniversalSearchResults;
-  searchResults: UniversalSearchResults;
   allSearchResultsList?: Channel[];
   displayedSearchResults?: Channel[];
   searchTypeFilter: 'all' | 'movies' | 'tv' | 'live';
@@ -22,7 +21,6 @@ export interface TabSearchState {
   searchSortOrder: 'asc' | 'desc';
   isSearchExpanded: boolean;
   scrollPosition?: number;
-  horizontalScrollPositions?: Record<string, number>;
 }
 
 @Injectable({
@@ -79,12 +77,6 @@ export class SearchStateService {
         movies: (state.rawSearchResults.movies || []).filter(keep),
         tvShows: (state.rawSearchResults.tvShows || []).filter(keep),
         categories: (state.rawSearchResults.categories || []).filter(keep),
-      };
-      state.searchResults = {
-        channels: (state.searchResults.channels || []).filter(keep),
-        movies: (state.searchResults.movies || []).filter(keep),
-        tvShows: (state.searchResults.tvShows || []).filter(keep),
-        categories: (state.searchResults.categories || []).filter(keep),
       };
       if (state.allSearchResultsList) {
         state.allSearchResultsList = state.allSearchResultsList.filter(keep);
