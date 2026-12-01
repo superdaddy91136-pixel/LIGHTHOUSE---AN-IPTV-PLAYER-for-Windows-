@@ -479,8 +479,8 @@
               </button>
             </div>
 
-            <!-- Compact Order Control: Ascending vs Descending -->
-            <div class="search-order-pill-group" role="group" aria-label="Sort order">
+            <!-- Compact Order Control: Ascending vs Descending (hidden for Relevance, which is always best-first) -->
+            <div class="search-order-pill-group" role="group" aria-label="Sort order" *ngIf="searchSortBy !== 'relevance'">
               <button 
                 type="button" 
                 class="search-order-pill" 

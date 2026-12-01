@@ -335,6 +335,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   setSearchSortOrder(order: 'asc' | 'desc'): void {
+    if (this.searchSortBy === 'relevance') return;
     this.searchSortOrder = order;
     this.applySearchSortAndFilter();
     this.saveCurrentTabSearchState();
@@ -503,9 +504,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         return (a.item.name || '').localeCompare(b.item.name || '');
       });
       list = scored.map((s) => s.item);
-      if (this.searchSortOrder === 'desc') {
-        list.reverse();
-      }
     } else if (this.searchSortBy === 'alphabetical') {
       const mapped = list.map((item) => ({
         item,
@@ -1963,8 +1961,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       this.allSearchResultsList = (savedSearch.allSearchResultsList || []).filter(keepVisible);
       this.displayedSearchResults = (savedSearch.displayedSearchResults || []).filter(keepVisible);
       this.searchTypeFilter = savedSearch.searchTypeFilter;
+      const wasReversedRelevance =
+        savedSearch.searchSortBy === 'relevance' && savedSearch.searchSortOrder === 'desc';
       this.searchSortBy = savedSearch.searchSortBy;
-      this.searchSortOrder = savedSearch.searchSortOrder;
+      this.searchSortOrder = wasReversedRelevance ? 'asc' : savedSearch.searchSortOrder;
       this.isSearchExpanded = savedSearch.isSearchExpanded;
       this.searchPagination = this.cloneSearchPagination(savedSearch.pagination);
       if (currentTab === NavTab.LiveTV) {
@@ -1973,7 +1973,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.liveSearchSourceId = savedSearch.liveSearchSourceId ?? 'all';
       }
       this.channelsVisible = true;
-      if (this.displayedSearchResults.length === 0 && this.allSearchResultsList.length > 0) {
+      if (
+        wasReversedRelevance ||
+        (this.displayedSearchResults.length === 0 && this.allSearchResultsList.length > 0)
+      ) {
         this.applySearchSortAndFilter();
       }
       return true;
@@ -2515,9 +2518,15 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   private getSearchDedupeKey(c: Channel): string {
     const clean = cleanMediaTitle(c.name || '').toLowerCase();
     // For live TV channels, keep duplicate channel names from different sources distinguishable
-    return c.media_type === MediaType.livestream
-      ? `${c.media_type}_${c.source_id ?? 0}_${c.id ?? clean}`
-      : `${c.media_type}_${clean}`;
+    if (c.media_type === MediaType.livestream) {
+      return `${c.media_type}_${c.source_id ?? 0}_${c.id ?? clean}`;
+    }
+    // For categories, keep distinct category rows across sources/media scopes distinguishable
+    if (c.media_type === MediaType.group) {
+      return `${c.media_type}_${c.source_id ?? 0}_${c.id ?? clean}`;
+    }
+    const year = extractYear(c.name);
+    return year ? `${c.media_type}_${clean}_${year}` : `${c.media_type}_${clean}`;
   }
 
   private dedupeSearchResults(channels: Channel[], seenKeys: Set<string> = new Set<string>()): Channel[] {
