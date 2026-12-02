@@ -848,7 +848,11 @@
       </aside>
 
       <!-- RIGHT COLUMN: CHANNEL CONTENT (~75%) -->
-      <main class="live-tv-content" #liveTvContent aria-label="Channel content">
+      <main
+        class="live-tv-content"
+        [class.epg-guide-mode]="liveTvDisplayMode === 'guide' && !isSearching && !!liveSidebarSelection"
+        #liveTvContent
+        aria-label="Channel content">
         <!-- 1. LIVE TV ADVANCED CHANNEL SEARCH RESULTS -->
         <ng-container *ngIf="isSearching">
           <div class="live-search-results-wrapper">
@@ -936,7 +940,7 @@
 
         <!-- 2. NORMAL CHANNEL BROWSING IN RIGHT COLUMN -->
         <ng-container *ngIf="!isSearching && liveSidebarSelection">
-          <!-- Content Header: Title and Channel Count -->
+          <!-- Content Header: Title, Channel Count & View Mode Switcher -->
           <div class="live-content-header d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
             <div class="d-flex align-items-center gap-2">
               <h3 class="live-content-title mb-0">{{ liveSelectedTitle }}</h3>
@@ -944,62 +948,103 @@
                 {{ regularChannels.length + liveContentPinnedItems.length }}
               </span>
             </div>
+
+            <div class="live-view-toggle" role="group" aria-label="Live TV view mode">
+              <button
+                type="button"
+                class="live-view-pill"
+                [class.active]="liveTvDisplayMode === 'grid'"
+                (click)="setLiveTvDisplayMode('grid')"
+                title="Normal Channel Grid">
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M3,3H11V11H3V3M13,3H21V11H13V3M3,13H11V21H3V13M13,13H21V21H13V13Z"/>
+                </svg>
+                <span>Grid</span>
+              </button>
+              <button
+                type="button"
+                class="live-view-pill"
+                [class.active]="liveTvDisplayMode === 'guide'"
+                (click)="setLiveTvDisplayMode('guide')"
+                title="Modern EPG Timeline Grid">
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M3,4H21V8H3V4M3,10H14V14H3V10M16,10H21V14H16V10M3,16H9V20H3V16M11,16H21V20H11V16Z"/>
+                </svg>
+                <span>TV Guide</span>
+              </button>
+            </div>
           </div>
 
-          <!-- PINNED CHANNELS SECTION -->
-          <div class="pinned-section mb-4" *ngIf="liveContentPinnedItems.length > 0">
-            <div class="pinned-header d-flex align-items-center gap-2 mb-3">
-              <svg class="pinned-header-icon" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12Z" />
-              </svg>
-              <h4 class="pinned-section-title mb-0">Pinned Channels</h4>
-              <span class="pinned-count-badge">{{ liveContentPinnedItems.length }}</span>
+          <ng-container *ngIf="liveTvDisplayMode === 'grid'">
+            <!-- PINNED CHANNELS SECTION -->
+            <div class="pinned-section mb-4" *ngIf="liveContentPinnedItems.length > 0">
+              <div class="pinned-header d-flex align-items-center gap-2 mb-3">
+                <svg class="pinned-header-icon" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12Z" />
+                </svg>
+                <h4 class="pinned-section-title mb-0">Pinned Channels</h4>
+                <span class="pinned-count-badge">{{ liveContentPinnedItems.length }}</span>
+              </div>
+              <div class="row g-2 g-md-3">
+                <app-channel-tile 
+                  *ngFor="let item of liveContentPinnedItems; let i = index; trackBy: trackPinnedChannelById"
+                  class="col-compact-card" 
+                  [attr.data-channel-id]="item.id"
+                  [class.channel-highlight-pulse]="item.id === highlightedChannelId"
+                  [id]="i + 50000" 
+                  [channel]="item" 
+                  [viewMode]="viewType" 
+                  [isLiveTvCard]="true">
+                </app-channel-tile>
+              </div>
             </div>
-            <div class="row g-2 g-md-3">
+
+            <!-- REGULAR CHANNELS GRID -->
+            <div class="row g-2 g-md-3" [@fade]="channelsVisible ? 'visible' : 'hidden'">
               <app-channel-tile 
-                *ngFor="let item of liveContentPinnedItems; let i = index; trackBy: trackPinnedChannelById"
+                [attr.id]="i == 0 ? 'first' : null" 
+                [attr.data-channel-id]="channel.id"
+                [class.channel-highlight-pulse]="channel.id === highlightedChannelId"
+                *ngFor="let channel of renderedRegularChannels; let i = index; trackBy: trackChannelById"
                 class="col-compact-card" 
-                [attr.data-channel-id]="item.id"
-                [class.channel-highlight-pulse]="item.id === highlightedChannelId"
-                [id]="i + 50000" 
-                [channel]="item" 
+                [id]="i" 
+                [channel]="channel" 
                 [viewMode]="viewType" 
                 [isLiveTvCard]="true">
               </app-channel-tile>
             </div>
-          </div>
 
-          <!-- REGULAR CHANNELS GRID -->
-          <div class="row g-2 g-md-3" [@fade]="channelsVisible ? 'visible' : 'hidden'">
-            <app-channel-tile 
-              [attr.id]="i == 0 ? 'first' : null" 
-              [attr.data-channel-id]="channel.id"
-              [class.channel-highlight-pulse]="channel.id === highlightedChannelId"
-              *ngFor="let channel of renderedRegularChannels; let i = index; trackBy: trackChannelById"
-              class="col-compact-card" 
-              [id]="i" 
-              [channel]="channel" 
-              [viewMode]="viewType" 
-              [isLiveTvCard]="true">
-            </app-channel-tile>
-          </div>
+            <!-- Empty State -->
+            <div *ngIf="!loading && regularChannels.length === 0 && liveContentPinnedItems.length === 0" class="text-center py-5 text-muted">
+              <p class="fs-5">{{ liveEmptyStateMessage }}</p>
+              <button *ngIf="hasActiveFilters" type="button" class="btn btn-sm btn-outline-light mt-2" (click)="resetFilters()">
+                Clear filters
+              </button>
+            </div>
 
-          <!-- Empty State -->
-          <div *ngIf="!loading && regularChannels.length === 0 && liveContentPinnedItems.length === 0" class="text-center py-5 text-muted">
-            <p class="fs-5">{{ liveEmptyStateMessage }}</p>
-            <button *ngIf="hasActiveFilters" type="button" class="btn btn-sm btn-outline-light mt-2" (click)="resetFilters()">
-              Clear filters
+            <!-- Load More Button -->
+            <button 
+              [@fade]="channelsVisible ? 'visible' : 'hidden'" 
+              *ngIf="reachedMax === false && channels.length > 0" 
+              (click)="loadMore()"
+              class="btn btn-outline-primary mx-auto d-block mt-3">
+              Load More
             </button>
-          </div>
+          </ng-container>
 
-          <!-- Load More Button -->
-          <button 
-            [@fade]="channelsVisible ? 'visible' : 'hidden'" 
-            *ngIf="reachedMax === false && channels.length > 0" 
-            (click)="loadMore()"
-            class="btn btn-outline-primary mx-auto d-block mt-3">
-            Load More
-          </button>
+          <!-- MODERN EPG TIMELINE GUIDE VIEW -->
+          <app-live-epg-timeline
+            *ngIf="liveTvDisplayMode === 'guide'"
+            [pinnedChannels]="liveContentPinnedItems"
+            [channels]="regularChannels"
+            [highlightedChannelId]="highlightedChannelId"
+            [startingPlayChannelId]="startingPlayChannelId"
+            [loading]="loading"
+            [reachedMax]="reachedMax"
+            [emptyMessage]="liveEmptyStateMessage"
+            (channelPlay)="playLiveChannel($event)"
+            (loadMore)="onTimelineLoadMore()">
+          </app-live-epg-timeline>
         </ng-container>
       </main>
     </div>

@@ -93,6 +93,7 @@ pub fn run() {
             channel_exists,
             update_source,
             get_epg,
+            get_epg_timeline,
             get_now_next_epg,
             add_epg,
             remove_epg,
@@ -590,6 +591,16 @@ fn update_source(source: Source) -> Result<(), String> {
 #[tauri::command]
 async fn get_epg(channel: Channel) -> Result<Vec<EPG>, String> {
     xtream::get_epg(channel).await.map_err(map_err_frontend)
+}
+
+#[tauri::command]
+async fn get_epg_timeline(
+    channel: Channel,
+    past_hours: Option<i64>,
+) -> Result<Vec<EPG>, String> {
+    xtream::get_epg_timeline(channel, past_hours)
+        .await
+        .map_err(map_err_frontend)
 }
 
 #[tauri::command]

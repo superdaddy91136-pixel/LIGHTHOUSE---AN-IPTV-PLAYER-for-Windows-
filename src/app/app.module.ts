@@ -15,6 +15,7 @@ import { SourceNameExistsValidator } from './setup/validators/source-name-exists
 import { NotEmptyValidatorDirective } from './setup/validators/not-empty-validator.directive';
 import { ConfirmModalComponent } from './setup/confirm-modal/confirm-modal.component';
 import { HomeComponent } from './home/home.component';
+import { LiveEpgTimelineComponent } from './home/live-epg-timeline/live-epg-timeline.component';
 import { ChannelTileComponent } from './channel-tile/channel-tile.component';
 import { SettingsComponent } from './settings/settings.component';
 import { ProfileComponent } from './profile/profile.component';
@@ -64,6 +65,7 @@ import { TimeUntilPipe } from './pipes/time-until.pipe';
     NotEmptyValidatorDirective,
     ConfirmModalComponent,
     HomeComponent,
+    LiveEpgTimelineComponent,
     ChannelTileComponent,
     ProfileComponent,
     SettingsComponent,

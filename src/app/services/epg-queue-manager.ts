@@ -19,7 +19,19 @@ export class EpgQueueManager {
   private static activeFetches = new Map<number, Promise<NowNextEpg>>();
   private static queue: { channel: Channel; resolve: (val: EPG | null) => void; shouldFetch?: () => boolean }[] = [];
   private static activeCount = 0;
+
+  private static timelineCache = new Map<number, { programs: EPG[]; expiresAt: number }>();
+  private static timelineInFlight = new Map<number, Promise<EPG[]>>();
+  private static timelineQueue: {
+    channel: Channel;
+    pastHours: number;
+    resolve: (val: EPG[]) => void;
+    shouldFetch?: () => boolean;
+  }[] = [];
+  private static timelineActiveCount = 0;
+
   private static readonly MAX_CONCURRENT = 4;
+  private static readonly TIMELINE_CACHE_TTL_MS = 30 * 60 * 1000;
   private static readonly EMPTY_CACHE_TTL_MS = 10 * 60 * 1000;
   private static readonly ERROR_CACHE_TTL_MS = 20 * 1000;
   private static readonly PROGRESS_TICK_MS = 30 * 1000;
@@ -67,8 +79,10 @@ export class EpgQueueManager {
     this.isPaused = paused;
     if (paused) {
       this.clearQueue();
+      this.clearTimelineQueue();
     } else {
       this.processNext();
+      this.processNextTimeline();
       this.runTick();
     }
   }
@@ -129,6 +143,48 @@ export class EpgQueueManager {
     return this.fetchAndCacheEpg(channel);
   }
 
+  private static computeNowNextEntry(
+    epgList: EPG[],
+    nowMs: number,
+  ): { current: EPG | null; next: EPG | null; expiresAt: number } {
+    const now = Math.floor(nowMs / 1000);
+    const sorted = [...epgList].sort(
+      (a, b) => (a.start_timestamp ?? 0) - (b.start_timestamp ?? 0),
+    );
+    const isCurrent = (p: EPG) =>
+      p.start_timestamp != null &&
+      p.stop_timestamp != null &&
+      p.start_timestamp <= now &&
+      now < p.stop_timestamp;
+    const current =
+      sorted.find((p) => p.now_playing && isCurrent(p)) ||
+      sorted.find(isCurrent) ||
+      null;
+    const next = current
+      ? sorted.find(
+          (p) =>
+            p !== current &&
+            p.start_timestamp != null &&
+            p.start_timestamp >= current.stop_timestamp,
+        ) || null
+      : sorted.find((p) => p.start_timestamp != null && p.start_timestamp > now) || null;
+
+    let expiresAt: number;
+    if (current) {
+      const stopMs = current.stop_timestamp * 1000;
+      const nextStartMs =
+        next?.start_timestamp != null && next.start_timestamp > now
+          ? next.start_timestamp * 1000
+          : Infinity;
+      expiresAt = Math.min(stopMs, nextStartMs);
+    } else if (next?.start_timestamp != null) {
+      expiresAt = Math.min(nowMs + this.EMPTY_CACHE_TTL_MS, next.start_timestamp * 1000);
+    } else {
+      expiresAt = nowMs + this.EMPTY_CACHE_TTL_MS;
+    }
+    return { current, next, expiresAt };
+  }
+
   private static fetchAndCacheEpg(channel: Channel): Promise<NowNextEpg> {
     const channelId = channel.id!;
     const existing = this.activeFetches.get(channelId);
@@ -138,45 +194,9 @@ export class EpgQueueManager {
 
     const fetchPromise = invoke('get_now_next_epg', { channel })
       .then((data: any): NowNextEpg => {
-        const epgList = (data as EPG[]) || [];
-        const nowMs = Date.now();
-        const now = Math.floor(nowMs / 1000);
-        const sorted = [...epgList].sort(
-          (a, b) => (a.start_timestamp ?? 0) - (b.start_timestamp ?? 0),
-        );
-        const isCurrent = (p: EPG) =>
-          p.start_timestamp != null &&
-          p.stop_timestamp != null &&
-          p.start_timestamp <= now &&
-          now < p.stop_timestamp;
-        const current =
-          sorted.find((p) => p.now_playing && isCurrent(p)) ||
-          sorted.find(isCurrent) ||
-          null;
-        const next = current
-          ? sorted.find(
-              (p) =>
-                p !== current &&
-                p.start_timestamp != null &&
-                p.start_timestamp >= current.stop_timestamp,
-            ) || null
-          : sorted.find((p) => p.start_timestamp != null && p.start_timestamp > now) || null;
-
-        let expiresAt: number;
-        if (current) {
-          const stopMs = current.stop_timestamp * 1000;
-          const nextStartMs =
-            next?.start_timestamp != null && next.start_timestamp > now
-              ? next.start_timestamp * 1000
-              : Infinity;
-          expiresAt = Math.min(stopMs, nextStartMs);
-        } else if (next?.start_timestamp != null) {
-          expiresAt = Math.min(nowMs + this.EMPTY_CACHE_TTL_MS, next.start_timestamp * 1000);
-        } else {
-          expiresAt = nowMs + this.EMPTY_CACHE_TTL_MS;
-        }
-        this.cache.set(channelId, { current, next, expiresAt });
-        return { current, next };
+        const entry = this.computeNowNextEntry((data as EPG[]) || [], Date.now());
+        this.cache.set(channelId, entry);
+        return { current: entry.current, next: entry.next };
       })
       .catch((): NowNextEpg => {
         this.cache.set(channelId, {
@@ -194,6 +214,120 @@ export class EpgQueueManager {
 
     this.activeFetches.set(channelId, fetchPromise);
     return fetchPromise;
+  }
+
+  static getCachedTimeline(channelId: number): EPG[] | undefined {
+    const entry = this.timelineCache.get(channelId);
+    if (!entry) return undefined;
+    if (Date.now() >= entry.expiresAt) {
+      this.timelineCache.delete(channelId);
+      return undefined;
+    }
+    return entry.programs;
+  }
+
+  static requestTimelineEpg(
+    channel: Channel,
+    shouldFetch?: () => boolean,
+    pastHours = 12,
+  ): Promise<EPG[]> {
+    if (!channel?.id || !channel.stream_id || channel.stream_id <= 0) {
+      return Promise.resolve([]);
+    }
+    const cached = this.getCachedTimeline(channel.id);
+    if (cached !== undefined) {
+      return Promise.resolve(cached);
+    }
+    if (this.isPaused) {
+      return Promise.resolve([]);
+    }
+    const existing = this.timelineInFlight.get(channel.id);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = new Promise<EPG[]>((resolve) => {
+      this.timelineQueue.push({ channel, pastHours, resolve, shouldFetch });
+      this.processNextTimeline();
+    });
+
+    this.timelineInFlight.set(channel.id, promise);
+    return promise;
+  }
+
+  static clearTimelineQueue(): void {
+    const pending = this.timelineQueue.splice(0, this.timelineQueue.length);
+    for (const item of pending) {
+      if (item.channel.id != null) {
+        this.timelineInFlight.delete(item.channel.id);
+      }
+      item.resolve([]);
+    }
+  }
+
+  private static fetchTimelineEpg(channel: Channel, pastHours: number): Promise<EPG[]> {
+    const channelId = channel.id!;
+    return invoke('get_epg_timeline', { channel, pastHours })
+      .then((data: any): EPG[] => {
+        const list = ((data as EPG[]) || []).filter(
+          (p) =>
+            p.start_timestamp != null &&
+            p.stop_timestamp != null &&
+            p.stop_timestamp > p.start_timestamp,
+        );
+        list.sort((a, b) => a.start_timestamp - b.start_timestamp);
+        const nowMs = Date.now();
+        const ttl = list.length > 0 ? this.TIMELINE_CACHE_TTL_MS : this.EMPTY_CACHE_TTL_MS;
+        this.timelineCache.set(channelId, {
+          programs: list,
+          expiresAt: nowMs + ttl,
+        });
+        // Opportunistically warm Now/Next cache if not already populated
+        if (list.length > 0 && !this.getCachedEntry(channelId)) {
+          this.cache.set(channelId, this.computeNowNextEntry(list, nowMs));
+        }
+        return list;
+      })
+      .catch((): EPG[] => {
+        this.timelineCache.set(channelId, {
+          programs: [],
+          expiresAt: Date.now() + this.ERROR_CACHE_TTL_MS,
+        });
+        return [];
+      });
+  }
+
+  private static processNextTimeline(): void {
+    if (
+      this.isPaused ||
+      this.timelineActiveCount >= this.MAX_CONCURRENT ||
+      this.timelineQueue.length === 0
+    ) {
+      return;
+    }
+
+    let item = this.timelineQueue.shift();
+    while (item && item.shouldFetch && !item.shouldFetch()) {
+      if (item.channel.id != null) {
+        this.timelineInFlight.delete(item.channel.id);
+      }
+      item.resolve([]);
+      item = this.timelineQueue.shift();
+    }
+    if (!item) return;
+
+    this.timelineActiveCount++;
+    const { channel, pastHours, resolve } = item;
+
+    this.fetchTimelineEpg(channel, pastHours)
+      .then((programs) => {
+        this.timelineInFlight.delete(channel.id!);
+        resolve(programs);
+      })
+      .finally(() => {
+        this.timelineActiveCount--;
+        this.processNextTimeline();
+      });
   }
 
   static clearQueue(): void {

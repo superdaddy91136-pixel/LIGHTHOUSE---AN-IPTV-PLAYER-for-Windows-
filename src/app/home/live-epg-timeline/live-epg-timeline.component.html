@@ -1,0 +1,332 @@
+<div class="epg-timeline-shell">
+  <!-- TOP TIMELINE CONTROLS TOOLBAR -->
+  <div class="epg-toolbar">
+    <div class="epg-toolbar-left">
+      <button
+        type="button"
+        class="epg-nav-btn"
+        (click)="shiftWindow(-3)"
+        title="Jump back 3 hours">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 18 9 12 15 6"></polyline>
+        </svg>
+        <span>3h</span>
+      </button>
+
+      <button
+        type="button"
+        class="epg-now-btn"
+        (click)="scrollToNow(true)"
+        title="Jump to current time">
+        <span class="epg-now-dot"></span>
+        <span>Now</span>
+      </button>
+
+      <button
+        type="button"
+        class="epg-nav-btn"
+        (click)="shiftWindow(3)"
+        title="Jump forward 3 hours">
+        <span>3h</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="9 18 15 12 9 6"></polyline>
+        </svg>
+      </button>
+    </div>
+
+    <div class="epg-toolbar-right">
+      <span class="epg-hint-text">Click live show to play · Click upcoming for details &amp; reminders</span>
+      <div class="epg-zoom-group" role="group" aria-label="Timeline zoom">
+        <button
+          type="button"
+          class="epg-zoom-pill"
+          [class.active]="zoomLevel === 'compact'"
+          (click)="setZoom('compact')"
+          title="Compact view (more hours visible)">
+          6h
+        </button>
+        <button
+          type="button"
+          class="epg-zoom-pill"
+          [class.active]="zoomLevel === 'normal'"
+          (click)="setZoom('normal')"
+          title="Balanced view">
+          4h
+        </button>
+        <button
+          type="button"
+          class="epg-zoom-pill"
+          [class.active]="zoomLevel === 'expanded'"
+          (click)="setZoom('expanded')"
+          title="Expanded view (more detail)">
+          2.5h
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- EMPTY STATE -->
+  <div *ngIf="!loading && allRows.length === 0" class="epg-empty-state">
+    <p class="fs-5 mb-1">{{ emptyMessage }}</p>
+  </div>
+
+  <!-- UNIFIED SCROLLABLE TIMELINE VIEWPORT -->
+  <div
+    #scrollViewport
+    class="epg-scroll-viewport"
+    *ngIf="allRows.length > 0"
+    (wheel)="onTimelineWheel($event)">
+    <div
+      class="epg-canvas"
+      [style.width.px]="SIDEBAR_WIDTH + timelineWidthPx">
+
+      <!-- STICKY HEADER ROW: CORNER + TIME RULER -->
+      <div class="epg-header-row">
+        <div class="epg-corner-cell" [style.width.px]="SIDEBAR_WIDTH">
+          <span class="epg-corner-date">{{ activeDateLabel }}</span>
+          <span class="epg-corner-sub">{{ allRows.length }} ch</span>
+        </div>
+
+        <div class="epg-time-ruler" [style.width.px]="timelineWidthPx">
+          <div
+            class="epg-time-tick"
+            *ngFor="let tick of timeTicks; trackBy: trackTickByTs"
+            [class.is-hour]="tick.isHour"
+            [style.left.px]="tick.leftPx">
+            <span class="epg-tick-day" *ngIf="tick.dayLabel">{{ tick.dayLabel }}</span>
+            <span class="epg-tick-label">{{ tick.label }}</span>
+            <span class="epg-tick-mark"></span>
+          </div>
+
+          <!-- Playhead pill in time ruler -->
+          <div
+            class="epg-playhead-cap"
+            *ngIf="playheadVisible"
+            [style.left.px]="playheadLeftPx">
+            <span>{{ playheadTimeLabel }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIRTUALIZED CHANNEL ROWS -->
+      <div
+        class="epg-rows-body"
+        [style.height.px]="totalBodyHeightPx">
+
+        <!-- Vertical Grid Hairlines behind programmes -->
+        <div
+          class="epg-grid-lines"
+          [style.left.px]="SIDEBAR_WIDTH"
+          [style.width.px]="timelineWidthPx">
+          <div
+            class="epg-grid-line"
+            *ngFor="let tick of timeTicks; trackBy: trackTickByTs"
+            [class.is-hour]="tick.isHour"
+            [style.left.px]="tick.leftPx">
+          </div>
+        </div>
+
+        <!-- Red Current-Time Playhead Line -->
+        <div
+          class="epg-playhead-line"
+          *ngIf="playheadVisible"
+          [style.left.px]="SIDEBAR_WIDTH + playheadLeftPx">
+        </div>
+
+        <!-- Rendered Window Slice -->
+        <div
+          class="epg-rows-slice"
+          [style.top.px]="startIndex * ROW_HEIGHT">
+          <div
+            class="epg-channel-row"
+            *ngFor="let row of visibleRows; trackBy: trackRowById"
+            [style.height.px]="ROW_HEIGHT"
+            [attr.data-channel-id]="row.channelId"
+            [class.is-active-channel]="row.channelId === activePlayingChannelId"
+            [class.is-highlighted]="row.channelId === highlightedChannelId"
+            [class.is-starting]="row.channelId === startingPlayChannelId">
+
+            <!-- Sticky Channel Sidebar Cell -->
+            <div
+              class="epg-channel-cell"
+              [style.width.px]="SIDEBAR_WIDTH"
+              (click)="onChannelRowClick(row, $event)"
+              (contextmenu)="onChannelRowContextMenu(row, $event)"
+              [title]="row.cleanName + ' — Click to watch, right-click for full schedule'">
+              <div class="epg-channel-logo-wrap">
+                <img
+                  *ngIf="row.channel.image"
+                  [src]="row.channel.image"
+                  [alt]="row.cleanName"
+                  loading="lazy"
+                  decoding="async"
+                  (error)="onLogoError($event)" />
+                <span class="epg-channel-initials">{{ row.initials }}</span>
+              </div>
+
+              <div class="epg-channel-meta">
+                <span class="epg-channel-name">{{ row.cleanName }}</span>
+                <div class="epg-channel-badges" *ngIf="row.isPinned || row.channel.favorite || row.channel.tv_archive">
+                  <span class="epg-mini-badge pin" *ngIf="row.isPinned" title="Pinned">PIN</span>
+                  <span class="epg-mini-badge fav" *ngIf="row.channel.favorite" title="Favorite">★</span>
+                  <span class="epg-mini-badge catchup" *ngIf="row.channel.tv_archive" title="Catchup supported">Catchup</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Horizontal Programme Track -->
+            <div class="epg-track-cell" [style.width.px]="timelineWidthPx">
+              <ng-container *ngIf="getRowBlocks(row.channelId) as blocks">
+                <ng-container *ngIf="blocks.length > 0; else noBlocksTpl">
+                  <div
+                    class="epg-prog-block"
+                    *ngFor="let block of blocks; trackBy: trackBlockByKey"
+                    [style.left.px]="block.leftPx"
+                    [style.width.px]="block.widthPx"
+                    [class.is-live]="block.isLive"
+                    [class.is-past]="block.isPast"
+                    [class.is-future]="block.isFuture"
+                    [class.has-catchup]="block.isPast && block.epg.has_archive"
+                    [class.is-reminded]="isReminded(block.epg.epg_id)"
+                    (click)="onProgramClick(row, block, $event)"
+                    (contextmenu)="onProgramContextMenu(row, block, $event)"
+                    [title]="block.epg.title + ' (' + block.timeLabel + ')'">
+                    <div
+                      class="epg-prog-sticky-inner"
+                      [style.left.px]="SIDEBAR_WIDTH + 6">
+                      <div class="epg-prog-title-row">
+                        <span class="epg-live-pill" *ngIf="block.isLive">LIVE</span>
+                        <span class="epg-reminded-dot" *ngIf="isReminded(block.epg.epg_id)" title="Reminder active">🔔</span>
+                        <span class="epg-catchup-dot" *ngIf="block.isPast && block.epg.has_archive" title="Catchup available">↺</span>
+                        <span class="epg-prog-title">{{ block.epg.title }}</span>
+                      </div>
+                      <div class="epg-prog-time-row" *ngIf="block.widthPx >= 90">
+                        <span>{{ block.timeLabel }}</span>
+                      </div>
+                    </div>
+
+                    <button
+                      *ngIf="block.isLive && block.widthPx >= 72"
+                      type="button"
+                      class="epg-prog-info-btn"
+                      (click)="onProgramInfoClick(row, block, $event)"
+                      title="Programme details">
+                      i
+                    </button>
+
+                    <div class="epg-prog-progress" *ngIf="block.isLive">
+                      <div class="epg-prog-progress-fill" [style.width.%]="block.progressPct"></div>
+                    </div>
+                  </div>
+                </ng-container>
+
+                <ng-template #noBlocksTpl>
+                  <div
+                    *ngIf="isRowLoading(row.channelId)"
+                    class="epg-track-placeholder is-loading">
+                    <div class="epg-shimmer-bar"></div>
+                  </div>
+                  <div
+                    *ngIf="!isRowLoading(row.channelId)"
+                    class="epg-track-placeholder"
+                    (click)="onChannelRowClick(row, $event)">
+                    <span class="epg-no-guide-text" [style.left.px]="SIDEBAR_WIDTH + 14">
+                      {{ row.canEpg ? (isRowLoaded(row.channelId) ? 'No programme guide available — click to watch' : 'Loading guide...') : 'Guide unavailable for this source — click to watch' }}
+                    </span>
+                  </div>
+                </ng-template>
+              </ng-container>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM LOADING INDICATOR WHEN FETCHING NEXT CHANNEL PAGE -->
+  <div class="epg-footer-loading" *ngIf="loading && allRows.length > 0">
+    <div class="spinner-border spinner-border-sm text-primary" role="status"></div>
+    <span>Loading more channels...</span>
+  </div>
+
+  <!-- PROGRAMME DETAIL POPOVER MODAL -->
+  <div
+    class="epg-detail-backdrop"
+    *ngIf="selectedProgram as sel"
+    (click)="closeProgramDetail()">
+    <div class="epg-detail-card" (click)="$event.stopPropagation()">
+      <div class="epg-detail-header">
+        <div class="epg-detail-channel">
+          <img
+            *ngIf="sel.row.channel.image"
+            [src]="sel.row.channel.image"
+            [alt]="sel.row.cleanName"
+            (error)="onLogoError($event)" />
+          <div>
+            <div class="epg-detail-channel-name">{{ sel.row.cleanName }}</div>
+            <div class="epg-detail-time">
+              {{ sel.block.timeLabel }} · {{ sel.block.durationLabel }}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="epg-detail-close"
+          (click)="closeProgramDetail()"
+          aria-label="Close">
+          ✕
+        </button>
+      </div>
+
+      <div class="epg-detail-badges">
+        <span class="epg-status-pill live" *ngIf="sel.block.isLive">AIRING NOW</span>
+        <span class="epg-status-pill upcoming" *ngIf="sel.block.isFuture">UPCOMING</span>
+        <span class="epg-status-pill catchup" *ngIf="sel.block.isPast && sel.block.epg.has_archive">CATCHUP AVAILABLE</span>
+        <span class="epg-status-pill ended" *ngIf="sel.block.isPast && !sel.block.epg.has_archive">ENDED</span>
+      </div>
+
+      <h4 class="epg-detail-title">{{ sel.block.epg.title }}</h4>
+      <p class="epg-detail-desc" *ngIf="sel.block.epg.description; else noDescTpl">
+        {{ sel.block.epg.description }}
+      </p>
+      <ng-template #noDescTpl>
+        <p class="epg-detail-desc muted">No programme description provided.</p>
+      </ng-template>
+
+      <div class="epg-detail-actions">
+        <button
+          type="button"
+          class="epg-action-btn primary"
+          (click)="watchChannelFromDetail()">
+          {{ sel.block.isLive ? 'Watch Live Now' : 'Watch Channel Live' }}
+        </button>
+
+        <button
+          *ngIf="sel.block.isPast && sel.block.epg.has_archive && sel.block.epg.timeshift_url"
+          type="button"
+          class="epg-action-btn catchup"
+          [disabled]="catchupBusy"
+          (click)="watchCatchupFromDetail()">
+          {{ catchupBusy ? 'Starting...' : 'Watch Catchup' }}
+        </button>
+
+        <button
+          *ngIf="sel.block.isFuture && sel.block.epg.epg_id"
+          type="button"
+          class="epg-action-btn secondary"
+          [class.active]="isReminded(sel.block.epg.epg_id)"
+          [disabled]="reminderBusy"
+          (click)="toggleReminderFromDetail()">
+          {{ isReminded(sel.block.epg.epg_id) ? 'Remove Reminder' : 'Set Reminder' }}
+        </button>
+
+        <button
+          type="button"
+          class="epg-action-btn ghost ms-auto"
+          (click)="openFullEpgModal(sel.row.channel); closeProgramDetail()">
+          Full Schedule
+        </button>
+      </div>
+    </div>
+  </div>
+</div>

@@ -235,6 +235,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   private preloadedLiveCategoriesSourceKey?: string;
   private preloadLiveCategoriesInFlightKey?: string;
   startingPlayChannelId?: number;
+  liveTvDisplayMode: 'grid' | 'guide' = 'grid';
   liveSidebarSelection: {
     type: 'favorites' | 'all' | 'recent' | 'category';
     id?: number;
@@ -546,6 +547,24 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     return this.memory.activeNavTab.value === NavTab.LiveTV;
   }
 
+  setLiveTvDisplayMode(mode: 'grid' | 'guide'): void {
+    if (this.liveTvDisplayMode === mode) return;
+    this.liveTvDisplayMode = mode;
+    localStorage.setItem('lighthouse_live_tv_view_mode', mode);
+    if (mode === 'grid') {
+      EpgQueueManager.clearTimelineQueue();
+    } else {
+      EpgQueueManager.clearQueue();
+    }
+    this.cdr.markForCheck();
+  }
+
+  onTimelineLoadMore(): void {
+    if (!this.reachedMax && !this.loading) {
+      this.loadMore();
+    }
+  }
+
   get liveSelectedTitle(): string {
     if (this.isSearching) {
       return `Search: "${this.searchKeyword}"`;
@@ -784,6 +803,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   private selectLiveBuiltInFolder(type: 'favorites' | 'all' | 'recent', viewType: ViewMode): void {
     EpgQueueManager.clearQueue();
+    EpgQueueManager.clearTimelineQueue();
     this.liveSidebarSelection = { type };
     this.selectedCategoryId = undefined;
     if (this.filters) {
@@ -839,6 +859,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   selectLiveSidebarCategory(cat: CategoryOption): void {
     EpgQueueManager.clearQueue();
+    EpgQueueManager.clearTimelineQueue();
     this.liveSidebarSelection = {
       type: 'category',
       id: cat.id,
@@ -1868,6 +1889,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const savedFolderSort = localStorage.getItem('lighthouse_live_folder_sort') as LiveFolderSort;
     if (savedFolderSort && ['default', 'name-asc', 'name-desc', 'count-desc', 'count-asc'].includes(savedFolderSort)) {
       this.liveFolderSort = savedFolderSort;
+    }
+    const savedLiveViewMode = localStorage.getItem('lighthouse_live_tv_view_mode');
+    if (savedLiveViewMode === 'grid' || savedLiveViewMode === 'guide') {
+      this.liveTvDisplayMode = savedLiveViewMode;
     }
     if (this.memory.activeNavTab.value === NavTab.LiveTV) {
       this.liveSidebarSelection = { type: 'favorites' };

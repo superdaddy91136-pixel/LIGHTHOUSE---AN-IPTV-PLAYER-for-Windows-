@@ -103,11 +103,6 @@ struct XtreamCategory {
     category_name: Option<String>,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
-struct XtreamEPG {
-    epg_listings: Vec<XtreamEPGItem>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
 struct XtreamEPGItem {
     id: serde_json::Value,
     title: String,
@@ -1427,19 +1422,25 @@ pub async fn get_now_next_epg(channel: Channel) -> Result<Vec<EPG>> {
     ))
 }
 
-pub async fn get_epg(channel: Channel) -> Result<Vec<EPG>> {
+async fn fetch_xtream_epg_listings(
+    channel: Channel,
+    include_past_hours: Option<i64>,
+) -> Result<Vec<EPG>> {
     let mut source = sql::get_source_from_id(channel.source_id.context("no source id")?)?;
     let mut url = build_xtream_url(&mut source)?;
     let user_agent = get_user_agent_from_source(&source)?;
     let stream_id = channel.stream_id.context("No stream id")?.to_string();
     url.query_pairs_mut().append_pair("stream_id", &stream_id);
     let client = get_cached_epg_http_client(&user_agent, 10, 30)?;
-    let epg: XtreamEPG = get_xtream_http_data_with_client(&client, url, GET_EPG).await?;
-    let url = get_timeshift_url_base(&source)?;
+    let epg: XtreamShortEpgResponse =
+        get_xtream_http_data_with_client(&client, url, GET_EPG).await?;
+    let timeshift_base = get_timeshift_url_base(&source)?;
     let current_time = Local::now();
+    let min_stop_ts = include_past_hours
+        .map(|h| current_time.timestamp() - h.max(0) * 3600);
     let mut otv_epgs = Vec::new();
     for item in epg.epg_listings {
-        let item = match xtream_epg_to_epg(item, &url, &stream_id) {
+        let item = match short_listing_to_epg(item, &timeshift_base, &stream_id) {
             Ok(item) => item,
             Err(e) => {
                 ::log::debug!(
@@ -1450,19 +1451,36 @@ pub async fn get_epg(channel: Channel) -> Result<Vec<EPG>> {
                 continue;
             }
         };
-        match is_valid_epg(&item, &current_time) {
-            Ok(true) => otv_epgs.push(item),
-            Ok(false) => {}
-            Err(e) => {
-                ::log::debug!(
-                    "Skipping EPG entry with invalid timestamp for stream {}: {:?}",
-                    stream_id,
-                    e
-                );
+        if let Some(min_stop) = min_stop_ts {
+            if item.stop_timestamp >= min_stop {
+                otv_epgs.push(item);
+            }
+        } else {
+            match is_valid_epg(&item, &current_time) {
+                Ok(true) => otv_epgs.push(item),
+                Ok(false) => {}
+                Err(e) => {
+                    ::log::debug!(
+                        "Skipping EPG entry with invalid timestamp for stream {}: {:?}",
+                        stream_id,
+                        e
+                    );
+                }
             }
         }
     }
+    if min_stop_ts.is_some() {
+        otv_epgs.sort_by_key(|e| e.start_timestamp);
+    }
     Ok(otv_epgs)
+}
+
+pub async fn get_epg(channel: Channel) -> Result<Vec<EPG>> {
+    fetch_xtream_epg_listings(channel, None).await
+}
+
+pub async fn get_epg_timeline(channel: Channel, past_hours: Option<i64>) -> Result<Vec<EPG>> {
+    fetch_xtream_epg_listings(channel, Some(past_hours.unwrap_or(12))).await
 }
 
 fn is_valid_epg(epg: &EPG, now: &DateTime<Local>) -> Result<bool> {
