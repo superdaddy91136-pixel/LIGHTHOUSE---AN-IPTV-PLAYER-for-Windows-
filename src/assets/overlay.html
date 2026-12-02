@@ -5574,6 +5574,8 @@
       };
 
       const PREFERRED_SUBTITLE_LANG_STORAGE_KEY = 'fred_tv_preferred_subtitle_lang';
+      const SERIES_SUBTITLE_PREFS_STORAGE_KEY = 'fred_tv_series_subtitle_prefs';
+      const MAX_SERIES_SUBTITLE_PREFS = 80;
       let hasAppliedSubPreferenceForCurrentMedia = false;
       let hasAppliedAudioPreferenceForCurrentMedia = false;
       let defaultAudioLangPref = '';
@@ -5662,6 +5664,20 @@
         if (contrast) root.setProperty('--lh-accent-contrast', contrast);
       }
 
+      function isForcedSubtitleTrack(track) {
+        if (!track) return false;
+        if (track.forced === true) return true;
+        const title = (track.title || '').trim();
+        return /\b(forced|signs(?:\s*(?:&|and)\s*songs)?|songs\s*only)\b/i.test(title);
+      }
+
+      function isSdhSubtitleTrack(track) {
+        if (!track) return false;
+        if (track['hearing-impaired'] === true) return true;
+        const title = (track.title || '').trim();
+        return /\b(sdh|hearing[- ]impaired|cc)\b/i.test(title);
+      }
+
       function extractLanguageInfo(track) {
         if (!track) return null;
         const lang = (track.lang || '').toLowerCase().trim();
@@ -5688,14 +5704,73 @@
         return {
           lang: lang && lang !== 'und' ? lang : '',
           name: name && name !== 'Undetermined' ? name : '',
-          title: title
+          title: title,
+          forced: isForcedSubtitleTrack(track),
+          sdh: isSdhSubtitleTrack(track)
         };
+      }
+
+      function getCurrentSeriesSubPrefKey() {
+        if (currentContentMode !== 'episode') return '';
+        let rawShow = (episodesData && episodesData.seriesTitle) ? episodesData.seriesTitle : '';
+        if (!rawShow && currentActiveMediaKey && currentActiveMediaKey.startsWith('episode_')) {
+          return currentActiveMediaKey.replace(/_s\d+_e\d+$/i, '');
+        }
+        if (!rawShow && currentRawTitle) {
+          rawShow = currentRawTitle.split(/\s+[-–—]\s+S\d+/i)[0] || currentRawTitle;
+        }
+        const clean = sanitizeShowTitle(rawShow)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '');
+        return clean ? `series_${clean}` : '';
+      }
+
+      function readSeriesSubtitlePrefsMap() {
+        try {
+          const raw = localStorage.getItem(SERIES_SUBTITLE_PREFS_STORAGE_KEY);
+          if (!raw) return {};
+          const parsed = JSON.parse(raw);
+          return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch (_) {
+          return {};
+        }
+      }
+
+      function saveSeriesSubtitlePreference(info) {
+        const seriesKey = getCurrentSeriesSubPrefKey();
+        if (!seriesKey || !info) return;
+        try {
+          const map = readSeriesSubtitlePrefsMap();
+          delete map[seriesKey];
+          map[seriesKey] = info;
+          const keys = Object.keys(map);
+          if (keys.length > MAX_SERIES_SUBTITLE_PREFS) {
+            const overflow = keys.length - MAX_SERIES_SUBTITLE_PREFS;
+            for (let i = 0; i < overflow; i++) {
+              delete map[keys[i]];
+            }
+          }
+          localStorage.setItem(SERIES_SUBTITLE_PREFS_STORAGE_KEY, JSON.stringify(map));
+        } catch (err) {
+          console.warn('Failed to save per-series subtitle preference:', err);
+        }
+      }
+
+      function getSavedSeriesSubtitlePreference() {
+        const seriesKey = getCurrentSeriesSubPrefKey();
+        if (!seriesKey) return null;
+        const map = readSeriesSubtitlePrefsMap();
+        const entry = map[seriesKey];
+        return entry && typeof entry === 'object' ? entry : null;
       }
 
       function saveSubtitlePreference(trackOrOff) {
         try {
           if (!trackOrOff || trackOrOff === 'off' || trackOrOff === 'no') {
-            localStorage.setItem(PREFERRED_SUBTITLE_LANG_STORAGE_KEY, JSON.stringify({ off: true }));
+            const offPref = { off: true };
+            localStorage.setItem(PREFERRED_SUBTITLE_LANG_STORAGE_KEY, JSON.stringify(offPref));
+            saveSeriesSubtitlePreference(offPref);
             return;
           }
           const info = extractLanguageInfo(trackOrOff);
@@ -5703,6 +5778,7 @@
             return;
           }
           localStorage.setItem(PREFERRED_SUBTITLE_LANG_STORAGE_KEY, JSON.stringify(info));
+          saveSeriesSubtitlePreference(info);
         } catch (err) {
           console.warn('Failed to save subtitle language preference:', err);
         }
@@ -5727,50 +5803,105 @@
         return null;
       }
 
+      function doesTrackMatchLanguage(track, prefLang, prefName) {
+        const tLang = (track.lang || '').toLowerCase().trim();
+        const tLangName = (ISO_LANG_MAP[tLang] || '').toLowerCase().trim();
+        const tTitle = (track.title || '').toLowerCase().trim();
+
+        if (prefLang && tLang) {
+          if (tLang === prefLang) return 'code';
+          if (ISO_LANG_MAP[tLang] && ISO_LANG_MAP[prefLang] && ISO_LANG_MAP[tLang] === ISO_LANG_MAP[prefLang]) {
+            return 'code';
+          }
+        }
+        if (prefName && prefName !== 'undetermined') {
+          if (tLangName && tLangName === prefName) return 'name';
+          if (tTitle && (tTitle === prefName || tTitle.includes(prefName))) return 'title-name';
+        }
+        return '';
+      }
+
+      function findMatchingAudioTrack(audioTracks, pref) {
+        if (!audioTracks || !audioTracks.length || !pref || pref.off) return null;
+        const prefLang = (pref.lang || '').toLowerCase().trim();
+        const prefName = (pref.name || '').toLowerCase().trim();
+        const prefTitle = (pref.title || '').toLowerCase().trim();
+
+        if (prefLang) {
+          const direct = audioTracks.find((t) => doesTrackMatchLanguage(t, prefLang, '') === 'code');
+          if (direct) return direct;
+        }
+        if (prefName && prefName !== 'undetermined') {
+          const nameMatch = audioTracks.find((t) => !!doesTrackMatchLanguage(t, '', prefName));
+          if (nameMatch) return nameMatch;
+        }
+        if (prefTitle) {
+          return audioTracks.find((t) => {
+            const tTitle = (t.title || '').toLowerCase().trim();
+            return tTitle && (tTitle === prefTitle || tTitle.includes(prefTitle));
+          }) || null;
+        }
+        return null;
+      }
+
       function findMatchingSubTrack(subTracks, pref) {
         if (!subTracks || !subTracks.length || !pref || pref.off) return null;
 
         const prefLang = (pref.lang || '').toLowerCase().trim();
         const prefName = (pref.name || '').toLowerCase().trim();
         const prefTitle = (pref.title || '').toLowerCase().trim();
+        const wantsForced = pref.forced === true;
 
-        // 1. Direct language code match (e.g. 'eng' === 'eng' or 'en' === 'en')
-        if (prefLang) {
-          const directMatch = subTracks.find((t) => {
-            const tLang = (t.lang || '').toLowerCase().trim();
-            if (tLang && tLang === prefLang) return true;
-            if (tLang && ISO_LANG_MAP[tLang] && ISO_LANG_MAP[prefLang] && ISO_LANG_MAP[tLang] === ISO_LANG_MAP[prefLang]) {
-              return true;
-            }
-            return false;
-          });
-          if (directMatch) return directMatch;
+        let bestTrack = null;
+        let bestScore = -Infinity;
+
+        for (let i = 0; i < subTracks.length; i++) {
+          const t = subTracks[i];
+          const tTitle = (t.title || '').toLowerCase().trim();
+          const langMatchKind = doesTrackMatchLanguage(t, prefLang, prefName);
+          const exactTitle = !!(prefTitle && tTitle && tTitle === prefTitle);
+          const partialTitle = !!(prefTitle && tTitle && !exactTitle && (tTitle.includes(prefTitle) || prefTitle.includes(tTitle)));
+
+          if (!langMatchKind && !exactTitle && !partialTitle) {
+            continue;
+          }
+
+          const trackForced = isForcedSubtitleTrack(t);
+          // Never auto-select a forced/signs track when full subtitles are preferred
+          if (trackForced && !wantsForced) {
+            continue;
+          }
+
+          let score = 0;
+          if (langMatchKind === 'code') score += 120;
+          else if (langMatchKind === 'name') score += 90;
+          else if (langMatchKind === 'title-name') score += 70;
+
+          if (exactTitle) score += 200;
+          else if (partialTitle) score += 80;
+
+          if (wantsForced) {
+            score += trackForced ? 160 : -60;
+          }
+
+          if (typeof pref.sdh === 'boolean') {
+            score += isSdhSubtitleTrack(t) === pref.sdh ? 45 : -25;
+          }
+
+          if (!t.external && !t['external-filename']) {
+            score += 5;
+          }
+
+          // Slightly prefer earlier track on exact ties
+          score -= i * 0.01;
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestTrack = t;
+          }
         }
 
-        // 2. Normalized language name match (e.g. 'English')
-        if (prefName && prefName !== 'undetermined') {
-          const nameMatch = subTracks.find((t) => {
-            const tLang = (t.lang || '').toLowerCase().trim();
-            const tLangName = (ISO_LANG_MAP[tLang] || '').toLowerCase().trim();
-            if (tLangName && tLangName === prefName) return true;
-
-            const tTitle = (t.title || '').toLowerCase().trim();
-            if (tTitle && (tTitle === prefName || tTitle.includes(prefName))) return true;
-            return false;
-          });
-          if (nameMatch) return nameMatch;
-        }
-
-        // 3. Exact or prefix title match
-        if (prefTitle) {
-          const titleMatch = subTracks.find((t) => {
-            const tTitle = (t.title || '').toLowerCase().trim();
-            return tTitle && (tTitle === prefTitle || tTitle.includes(prefTitle));
-          });
-          if (titleMatch) return titleMatch;
-        }
-
-        return null;
+        return bestTrack;
       }
 
       function showScreenshotToast(msg, isError = false, isReconnect = false) {
@@ -5837,17 +5968,17 @@
       function selectSubtitleTrack(trackId, trackObj, skipSavePref = false) {
         const prevSid = currentSid;
         const target = (trackId === 'no' || trackId === false || trackId == null) ? 'no' : trackId;
+        const resolvedTrack = trackObj || tracks.find((t) => t.type === 'sub' && String(t.id) === String(target));
         currentSid = target;
         hasAppliedSubPreferenceForCurrentMedia = true;
         if (!skipSavePref) {
           if (target === 'no') {
             saveSubtitlePreference('off');
-          } else if (trackObj && !trackObj.external && !trackObj['external-filename']) {
-            saveSubtitlePreference(trackObj);
+          } else if (resolvedTrack && !resolvedTrack.external && !resolvedTrack['external-filename']) {
+            saveSubtitlePreference(resolvedTrack);
           }
         }
         renderTracks();
-        const resolvedTrack = trackObj || tracks.find((t) => t.type === 'sub' && String(t.id) === String(target));
         const isExternal = !!(resolvedTrack && (resolvedTrack.external || resolvedTrack['external-filename']));
         if (target !== 'no' && !isExternal && String(target) !== String(prevSid)) {
           beginTrackSwitchRebuffer();
@@ -5868,7 +5999,7 @@
         if (audioTracks.length === 0) return;
 
         const prefObj = { lang: prefLang, name: ISO_LANG_MAP[prefLang] || '', title: '' };
-        const match = findMatchingSubTrack(audioTracks, prefObj);
+        const match = findMatchingAudioTrack(audioTracks, prefObj);
         hasAppliedAudioPreferenceForCurrentMedia = true;
         if (match && match.id != null && match.id !== currentAid) {
           selectAudioTrack(match.id);
@@ -5878,10 +6009,14 @@
       function restorePreferredSubtitleTrack() {
         restorePreferredAudioTrack();
         if (hasAppliedSubPreferenceForCurrentMedia) return;
+
+        const seriesPref = getSavedSeriesSubtitlePreference();
         const prefSub = (defaultSubtitleLangPref || '').toLowerCase().trim();
-        const pref = prefSub === 'off'
-          ? { off: true }
-          : (prefSub ? { lang: prefSub, name: ISO_LANG_MAP[prefSub] || '', title: '' } : getSavedSubtitlePreference());
+        const pref = seriesPref
+          ? seriesPref
+          : (prefSub === 'off'
+              ? { off: true }
+              : (prefSub ? { lang: prefSub, name: ISO_LANG_MAP[prefSub] || '', title: '', forced: false } : getSavedSubtitlePreference()));
         if (!pref) return;
 
         if (pref.off) {
@@ -5892,19 +6027,23 @@
 
         const subTracks = tracks.filter((t) => t.type === 'sub');
         if (subTracks.length === 0) {
-          if (tracks.length > 0) {
-            hasAppliedSubPreferenceForCurrentMedia = true;
-          }
+          // Wait for subtitle tracks to arrive via tracks-changed / track-list before locking out
           return;
         }
 
         const match = findMatchingSubTrack(subTracks, pref);
         if (match) {
           hasAppliedSubPreferenceForCurrentMedia = true;
-          selectSubtitleTrack(match.id, match, true);
+          if (String(match.id) !== String(currentSid)) {
+            selectSubtitleTrack(match.id, match, true);
+          }
         } else {
-          // If preferred language is unavailable, keep MPV default fallback without breaking playback
           hasAppliedSubPreferenceForCurrentMedia = true;
+          // If MPV auto-selected an unwanted forced track when user prefers full subs, turn it off
+          const activeTrack = subTracks.find((t) => String(t.id) === String(currentSid) || t.selected);
+          if (activeTrack && isForcedSubtitleTrack(activeTrack) && pref.forced !== true) {
+            selectSubtitleTrack('no', null, true);
+          }
         }
       }
 
@@ -5946,11 +6085,15 @@
         let isHearingImpaired = !!track['hearing-impaired'];
         let isVisualImpaired = !!track['visual-impaired'];
         let isOriginal = !!track.original;
+        let isForced = !!track.forced;
 
         let rawTitle = (track.title || '').trim();
         const langKey = (track.lang || '').toLowerCase().trim();
         const langName = ISO_LANG_MAP[langKey] || (track.lang ? track.lang.toUpperCase() : '');
 
+        if (/\bforced\b/i.test(rawTitle)) {
+          isForced = true;
+        }
         // Detect SDH / CC / Hearing Impaired in title
         if (/\b(sdh|hearing[- ]impaired|cc)\b/i.test(rawTitle)) {
           isHearingImpaired = true;
@@ -5978,10 +6121,16 @@
           } else {
             primary = rawTitle;
           }
+          if (isForced && !primary.toLowerCase().includes('forced')) {
+            primary = `${primary} (Forced)`;
+          }
         } else if (langName && langName !== 'Undetermined') {
           primary = langName;
           if (isOriginal && !primary.toLowerCase().includes('original')) {
             primary = `${primary} (Original)`;
+          }
+          if (isForced && !primary.toLowerCase().includes('forced')) {
+            primary = `${primary} (Forced)`;
           }
           if (isHearingImpaired && !primary.toLowerCase().includes('sdh')) {
             primary = `${primary} (SDH)`;
@@ -9239,6 +9388,9 @@
           }
           if (typeof p.defaultSubtitleLang === 'string') {
             defaultSubtitleLangPref = p.defaultSubtitleLang;
+          }
+          if (currentActiveChannelId && !hasAppliedSubPreferenceForCurrentMedia && tracks.length > 0) {
+            restorePreferredSubtitleTrack();
           }
         }
       });
