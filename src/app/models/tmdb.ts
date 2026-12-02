@@ -87,6 +87,11 @@ export interface TmdbMediaEnrichment {
   /** All valid landscape backdrop paths starting from index 1, quality-sorted (best first). Used for detail-screen rotation. */
   backdropPaths?: string[];
   backdropVersion?: number;
+  /** Best HD/4K landscape backdrop path selected for the Home Hero banner (allows TMDB primary/index-0 art). */
+  heroBackdropPath?: string;
+  /** Curated top 1-3 Full-HD/4K clean landscape backdrop paths for Home Hero rotation. */
+  heroBackdropPaths?: string[];
+  heroBackdropVersion?: number;
   logoPath?: string;
   logoLanguage?: string;
   logoVersion?: number;

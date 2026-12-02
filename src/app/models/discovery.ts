@@ -16,6 +16,7 @@ export interface HeroItem {
   genre?: string;
   mediaTypeLabel: string;
   description?: string;
+  backdropPath?: string;
   imageUrl?: string;
   logoUrl?: string;
   favorite?: boolean;

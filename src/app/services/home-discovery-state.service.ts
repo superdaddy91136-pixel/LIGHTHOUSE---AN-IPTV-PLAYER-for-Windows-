@@ -389,7 +389,11 @@ export class HomeDiscoveryStateService {
           item.logoUrl = updates.logoUrl;
           changed = true;
         }
-        if (updates.imageUrl !== undefined && item.imageUrl !== updates.imageUrl) {
+        if ('backdropPath' in updates && item.backdropPath !== updates.backdropPath) {
+          item.backdropPath = updates.backdropPath;
+          changed = true;
+        }
+        if ('imageUrl' in updates && item.imageUrl !== updates.imageUrl) {
           item.imageUrl = updates.imageUrl;
           changed = true;
         }

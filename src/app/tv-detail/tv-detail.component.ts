@@ -1157,7 +1157,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
       const title = tmdbEp?.name || epChannel.name || '';
       const stillUrl = tmdbEp?.stillPath
-        ? getTmdbStillUrl(tmdbEp.stillPath, 'w300')
+        ? getTmdbStillUrl(tmdbEp.stillPath, 'original')
         : epChannel.image;
 
       const cleanEpChannel: Channel = {
@@ -1251,7 +1251,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
           seasonNum: this.selectedSeasonNumber,
           title,
           overview: ep.overview,
-          stillUrl: ep.stillPath ? getTmdbStillUrl(ep.stillPath, 'w300') : undefined,
+          stillUrl: ep.stillPath ? getTmdbStillUrl(ep.stillPath, 'original') : undefined,
           airDate: ep.airDate,
           formattedAirDate,
           statusLabel,

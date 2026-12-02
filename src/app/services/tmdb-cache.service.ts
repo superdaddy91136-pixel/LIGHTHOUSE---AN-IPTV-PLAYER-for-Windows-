@@ -17,6 +17,7 @@ const DEFAULT_STALE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const DEFAULT_FAILED_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 const MAX_MEMORY_CACHE_ENTRIES = 2000;
 export const CURRENT_LOGO_ALGO_VERSION = 2;
+export const CURRENT_HERO_BACKDROP_ALGO_VERSION = 2;
 const LOGO_VERSION_STORAGE_KEY = 'lh_tmdb_logo_version';
 
 @Injectable({
@@ -143,12 +144,28 @@ export class TmdbCacheService {
       item.logoLanguage = undefined;
       item.logoVersion = undefined;
     }
+    if (
+      (item.heroBackdropPath || item.heroBackdropPaths) &&
+      item.heroBackdropVersion !== CURRENT_HERO_BACKDROP_ALGO_VERSION
+    ) {
+      item.heroBackdropPath = undefined;
+      item.heroBackdropPaths = undefined;
+      item.heroBackdropVersion = undefined;
+    }
     // Strict isolation: a backdrop must never match the title's poster
-    if (item.backdropPath && item.posterPath) {
+    if (item.posterPath) {
       const norm = (p: string) => p.trim().startsWith('/') ? p.trim() : `/${p.trim()}`;
-      if (norm(item.backdropPath) === norm(item.posterPath)) {
+      const posterNorm = norm(item.posterPath);
+      if (item.backdropPath && norm(item.backdropPath) === posterNorm) {
         item.backdropPath = undefined;
         item.backdropPaths = undefined;
+      }
+      if (item.heroBackdropPath && norm(item.heroBackdropPath) === posterNorm) {
+        item.heroBackdropPath = undefined;
+      }
+      if (Array.isArray(item.heroBackdropPaths)) {
+        const filteredHero = item.heroBackdropPaths.filter((p) => norm(p) !== posterNorm);
+        item.heroBackdropPaths = filteredHero.length > 0 ? filteredHero : undefined;
       }
     }
     return item;

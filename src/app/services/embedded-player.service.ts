@@ -1597,7 +1597,7 @@ export class EmbeddedPlayerService implements OnDestroy {
             const cachedEnrichment = refSeries ? this.tmdbEnrichment.getEnrichmentSync(refSeries) : undefined;
             const tmdbId = cachedEnrichment?.tmdbId;
             if (!stillUrl && tmdbId && sNum > 0 && epNum > 0) {
-              stillUrl = this.tmdbEnrichment.getEpisodeStillSync(tmdbId, sNum, epNum);
+              stillUrl = this.tmdbEnrichment.getEpisodeStillSync(tmdbId, sNum, epNum, 'original');
             }
             const posterUrl = this.seriesChannel?.image || this.currentChannel?.image;
 
@@ -1615,7 +1615,7 @@ export class EmbeddedPlayerService implements OnDestroy {
 
             // If stillUrl is missing, try async fetch from TMDB without blocking
             if (!nextEp.stillUrl && tmdbId && sNum > 0 && epNum > 0) {
-              this.tmdbEnrichment.getEpisodeStill(tmdbId, sNum, epNum).then((asyncStill) => {
+              this.tmdbEnrichment.getEpisodeStill(tmdbId, sNum, epNum, 'original').then((asyncStill) => {
                 if (asyncStill && nextEp && nextEp.id === found!.id) {
                   nextEp.stillUrl = asyncStill;
                   emit('embedded-player-episodes-data', {

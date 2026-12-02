@@ -45,7 +45,11 @@ import { TmdbMediaEnrichment } from "../../models/tmdb";
 import { MovieDetailService } from "../../services/movie-detail.service";
 import { TvDetailService } from "../../services/tv-detail.service";
 import { VersionMatchingService } from "../../services/version-matching.service";
-import { TmdbCacheService, CURRENT_LOGO_ALGO_VERSION } from "../../services/tmdb-cache.service";
+import {
+  TmdbCacheService,
+  CURRENT_LOGO_ALGO_VERSION,
+  CURRENT_HERO_BACKDROP_ALGO_VERSION,
+} from "../../services/tmdb-cache.service";
 import { ContinueWatchingEntry } from "../../services/home-discovery-state.service";
 import {
   HomeDiscoverySnapshot,
@@ -203,6 +207,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   private outgoingBackdropTimer?: any;
   private preloadedImages = new Set<HTMLImageElement>();
   private preloadedImageUrls = new Set<string>();
+  private heroOriginalUpgradeUrls = new Set<string>();
+  private cwOriginalUpgradeUrls = new Set<string>();
+  private decodedOriginalUrls = new Set<string>();
+  private heroBackdropRotationCache?: Map<number, { idx: number; path: string }>;
   private isWindowFocused: boolean =
     typeof document === 'undefined' || typeof document.hasFocus !== 'function' ? true : document.hasFocus();
   private pendingAmbientUpdate: boolean = false;
@@ -861,6 +869,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.rafScrollChecks.clear();
     this.preloadedImageUrls.clear();
     this.preloadedImages.clear();
+    this.heroOriginalUpgradeUrls.clear();
+    this.cwOriginalUpgradeUrls.clear();
+    this.decodedOriginalUrls.clear();
     this.detachActivityListeners();
     this.discoveryState.persistSnapshot();
     this.subs.forEach((s) => s.unsubscribe());
@@ -1184,21 +1195,30 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.hydrateHeroFromCached(hero, cached, true);
       }
 
-      // 2. Preload actual images if URLs are available
+      // 2. Preload fast w1280 hero image and logo immediately, then upgrade active/next to original
       this.preloadImage(hero.imageUrl);
       this.preloadImage(hero.logoUrl);
+      const activeBackdropPath =
+        hero.backdropPath ||
+        (cached?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION
+          ? cached.heroBackdropPath
+          : undefined);
+      if (k <= 1 && activeBackdropPath) {
+        this.upgradeHeroToOriginal(hero, activeBackdropPath);
+      }
 
-      // 3. If logoUrl is already resolved, candidate is prepared!
-      if (hero.logoUrl) {
+      // 3. Skip queueing only when both logo state and high-res hero backdrop selection are verified
+      const logoReady =
+        Boolean(hero.logoUrl) ||
+        Boolean(cached && cached.logoVersion === CURRENT_LOGO_ALGO_VERSION && !cached.logoPath);
+      const heroBackdropReady = Boolean(
+        cached && cached.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION,
+      );
+      if (logoReady && heroBackdropReady) {
         continue;
       }
 
-      // 4. If memory cache confirms title was fully enriched and has no TMDB logo, skip queuing
-      if (cached && cached.logoVersion === CURRENT_LOGO_ALGO_VERSION && !cached.logoPath) {
-        continue;
-      }
-
-      // 5. Otherwise queue for advance preparation via the bounded queue
+      // 4. Otherwise queue for advance preparation via the bounded queue
       if (this.tmdbConfig.isEnabled()) {
         this.tmdbEnrichment.enqueue(hero.channel, priority);
       }
@@ -1219,9 +1239,199 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
   }
 
-  private resolveHeroBackdropUrl(backdropPath?: string): string | undefined {
+  private getHeroBackdropCandidates(cached?: TmdbMediaEnrichment): string[] {
+    if (!cached || cached.heroBackdropVersion !== CURRENT_HERO_BACKDROP_ALGO_VERSION) {
+      return [];
+    }
+    if (Array.isArray(cached.heroBackdropPaths) && cached.heroBackdropPaths.length > 0) {
+      return cached.heroBackdropPaths.filter((p) => typeof p === 'string' && p.trim() !== '');
+    }
+    return cached.heroBackdropPath ? [cached.heroBackdropPath] : [];
+  }
+
+  private getHeroRotationMap(): Map<number, { idx: number; path: string }> {
+    if (this.heroBackdropRotationCache) {
+      return this.heroBackdropRotationCache;
+    }
+    const map = new Map<number, { idx: number; path: string }>();
+    try {
+      const raw = localStorage.getItem('lighthouse_hero_backdrop_rotation');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            const tmdbId = Number(k);
+            const entry = v as any;
+            if (!isNaN(tmdbId) && tmdbId > 0 && entry && typeof entry.path === 'string') {
+              map.set(tmdbId, {
+                idx: typeof entry.idx === 'number' && !isNaN(entry.idx) ? entry.idx : 0,
+                path: entry.path,
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    this.heroBackdropRotationCache = map;
+    return map;
+  }
+
+  private persistHeroRotationMap(map: Map<number, { idx: number; path: string }>): void {
+    try {
+      const obj: Record<string, { idx: number; path: string }> = {};
+      for (const [tmdbId, val] of map.entries()) {
+        obj[String(tmdbId)] = val;
+      }
+      localStorage.setItem('lighthouse_hero_backdrop_rotation', JSON.stringify(obj));
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+
+  /**
+   * Selects a backdrop from the curated top 1-3 `heroBackdropPaths`.
+   * Only advances when `advance` is true (new Hero pool build or full 24-title cycle completion).
+   */
+  private pickRotatedHeroBackdropPath(
+    cached?: TmdbMediaEnrichment,
+    advance: boolean = false,
+  ): string | undefined {
+    const paths = this.getHeroBackdropCandidates(cached);
+    if (paths.length === 0) return undefined;
+    if (paths.length === 1 || !cached?.tmdbId) return paths[0];
+
+    const map = this.getHeroRotationMap();
+    const existing = map.get(cached.tmdbId);
+
+    if (!advance) {
+      if (existing && paths.includes(existing.path)) {
+        return existing.path;
+      }
+      const chosen = paths[0];
+      map.delete(cached.tmdbId);
+      map.set(cached.tmdbId, { idx: 0, path: chosen });
+      if (map.size > 200) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+      }
+      this.persistHeroRotationMap(map);
+      return chosen;
+    }
+
+    const isExistingValid = Boolean(existing && paths.includes(existing.path));
+    const prevIdx =
+      isExistingValid && existing
+        ? existing.idx >= 0 && existing.idx < paths.length
+          ? existing.idx
+          : paths.indexOf(existing.path)
+        : -1;
+    const nextIdx =
+      !isExistingValid || prevIdx < 0 || prevIdx >= paths.length
+        ? 0
+        : (prevIdx + 1) % paths.length;
+    const chosen = paths[nextIdx] || paths[0];
+
+    map.delete(cached.tmdbId);
+    map.set(cached.tmdbId, { idx: nextIdx, path: chosen });
+    if (map.size > 200) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    this.persistHeroRotationMap(map);
+    return chosen;
+  }
+
+  private rotateHeroBackdropForCycle(hero: HeroItem): HeroItem {
+    if (!hero?.channel) return hero;
+    const cached = this.tmdbEnrichment.getEnrichmentSync(hero.channel);
+    const candidates = this.getHeroBackdropCandidates(cached);
+    if (candidates.length <= 1) return hero;
+
+    const nextPath = this.pickRotatedHeroBackdropPath(cached, true);
+    if (!nextPath || nextPath === hero.backdropPath) return hero;
+
+    const fastBd = this.resolveHeroBackdropUrl(nextPath, 'w1280');
+    if (!fastBd) return hero;
+
+    return {
+      ...hero,
+      backdropPath: nextPath,
+      imageUrl: fastBd,
+    };
+  }
+
+  private resolvePreferredHeroBackdropPath(
+    cached?: TmdbMediaEnrichment,
+    advance: boolean = false,
+  ): string | undefined {
+    if (!cached) return undefined;
+    if (cached.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION) {
+      return this.pickRotatedHeroBackdropPath(cached, advance);
+    }
+    return cached.backdropPath;
+  }
+
+  private resolveHeroBackdropUrl(
+    backdropPath?: string,
+    size: 'w1280' | 'original' = 'w1280',
+  ): string | undefined {
     if (!backdropPath) return undefined;
-    return getTmdbBackdropUrl(backdropPath, 'w1280') || getTmdbBackdropUrl(backdropPath, 'original');
+    return getTmdbBackdropUrl(backdropPath, size) || getTmdbBackdropUrl(backdropPath, 'original');
+  }
+
+  /**
+   * Speed-first progressive upgrade: paints w1280 immediately and seamlessly
+   * promotes the active/next hero to TMDB 'original' resolution once decoded.
+   */
+  private upgradeHeroToOriginal(hero?: HeroItem, backdropPath?: string): void {
+    if (!hero?.channel?.id || !backdropPath || typeof Image === 'undefined') return;
+    if (this.isDestroyed || this.isPageInactive() || this.isImageBroken(hero.channel.id)) return;
+
+    const originalUrl = this.resolveHeroBackdropUrl(backdropPath, 'original');
+    if (!originalUrl || hero.imageUrl === originalUrl) return;
+
+    const applyOriginalIfEligible = () => {
+      if (this.isDestroyed || this.isImageBroken(hero.channel?.id)) return;
+      const isActive = this.currentHero?.channel?.id === hero.channel?.id;
+      if (isActive && this.isTransitioning) return;
+      if (hero.imageUrl !== originalUrl) {
+        hero.imageUrl = originalUrl;
+        if (isActive) {
+          this.cdr.markForCheck();
+        }
+      }
+    };
+
+    if (this.decodedOriginalUrls.has(originalUrl)) {
+      applyOriginalIfEligible();
+      return;
+    }
+
+    if (this.heroOriginalUpgradeUrls.has(originalUrl)) return;
+    this.heroOriginalUpgradeUrls.add(originalUrl);
+
+    const img = new Image();
+    this.preloadedImages.add(img);
+    const onReady = () => {
+      this.preloadedImages.delete(img);
+      this.heroOriginalUpgradeUrls.delete(originalUrl);
+      this.decodedOriginalUrls.add(originalUrl);
+      applyOriginalIfEligible();
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(onReady, onReady);
+      } else {
+        onReady();
+      }
+    };
+    img.onerror = () => {
+      this.preloadedImages.delete(img);
+      this.heroOriginalUpgradeUrls.delete(originalUrl);
+    };
+    img.src = originalUrl;
   }
 
   private hydrateHeroFromCached(
@@ -1232,6 +1442,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     if (!cached) return;
     let updatedLogo: string | undefined;
     let updatedImage: string | undefined;
+    let clearedImage = false;
     let updatedRating: string | undefined;
 
     if (!hero.contentRating && cached.contentRating) {
@@ -1242,13 +1453,38 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       hero.logoUrl = getTmdbLogoUrl(cached.logoPath, 'w500');
       updatedLogo = hero.logoUrl;
     }
-    if (!hero.imageUrl && cached.backdropPath) {
-      const bd = this.resolveHeroBackdropUrl(cached.backdropPath);
+
+    if (cached.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION) {
+      const candidates = this.getHeroBackdropCandidates(cached);
+      if (candidates.length > 0) {
+        const chosenPath =
+          hero.backdropPath && candidates.includes(hero.backdropPath)
+            ? hero.backdropPath
+            : this.pickRotatedHeroBackdropPath(cached, false);
+        if (chosenPath) {
+          if (hero.backdropPath !== chosenPath) {
+            hero.backdropPath = chosenPath;
+          }
+          const fastBd = this.resolveHeroBackdropUrl(chosenPath, 'w1280');
+          const origBd = this.resolveHeroBackdropUrl(chosenPath, 'original');
+          if (fastBd && hero.imageUrl !== fastBd && hero.imageUrl !== origBd) {
+            hero.imageUrl = fastBd;
+            updatedImage = fastBd;
+          }
+        }
+      } else if (hero.imageUrl !== undefined || hero.backdropPath !== undefined) {
+        hero.backdropPath = undefined;
+        hero.imageUrl = undefined;
+        clearedImage = true;
+      }
+    } else if (!hero.imageUrl && cached.backdropPath) {
+      const bd = this.resolveHeroBackdropUrl(cached.backdropPath, 'w1280');
       if (bd) {
         hero.imageUrl = bd;
         updatedImage = bd;
       }
     }
+
     if (!hero.description && cached.overview) {
       hero.description = cached.overview;
     }
@@ -1262,10 +1498,16 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       hero.rating = cached.rating;
     }
 
-    if (persistMetadata && hero.channel?.id && (updatedLogo || updatedImage || updatedRating)) {
+    if (persistMetadata && hero.channel?.id && (updatedLogo || updatedImage || clearedImage || updatedRating)) {
       const patch: Partial<HeroItem> = {};
       if (updatedLogo) patch.logoUrl = updatedLogo;
-      if (updatedImage) patch.imageUrl = updatedImage;
+      if (updatedImage) {
+        patch.imageUrl = updatedImage;
+        patch.backdropPath = hero.backdropPath;
+      } else if (clearedImage) {
+        patch.imageUrl = undefined;
+        patch.backdropPath = undefined;
+      }
       if (updatedRating) patch.contentRating = updatedRating;
       this.discoveryState.updateHeroItemMetadata(hero.channel.id, patch);
     }
@@ -1273,7 +1515,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private hydrateHeroFromSyncCache(hero?: HeroItem, persistMetadata: boolean = false): void {
     if (!hero?.channel) return;
-    if (hero.logoUrl && hero.imageUrl && hero.contentRating) return;
     const cached = this.tmdbEnrichment.getEnrichmentSync(hero.channel);
     if (cached) {
       this.hydrateHeroFromCached(hero, cached, persistMetadata);
@@ -1438,17 +1679,25 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       const nextIndex = this.currentHeroIndex + 1;
       if (nextIndex >= this.heroItems.length) {
         if (!cachedNextCycle) {
-          // Full pool cycle complete: reshuffle while avoiding an identical back-to-back opener
+          // Full pool cycle complete: reshuffle and rotate curated Hero backdrops for the next cycle
           const lastShownId = this.heroItems[this.currentHeroIndex]?.channel?.id;
           const reshuffled = this.shufflePool(this.heroItems);
           if (reshuffled.length > 1 && reshuffled[0].channel?.id === lastShownId) {
             const swapIdx = Math.floor(Math.random() * (reshuffled.length - 1)) + 1;
             [reshuffled[0], reshuffled[swapIdx]] = [reshuffled[swapIdx], reshuffled[0]];
           }
-          cachedNextCycle = reshuffled;
+          cachedNextCycle = reshuffled.map((h) => this.rotateHeroBackdropForCycle(h));
         }
         if (commitPool) {
           this.heroItems = cachedNextCycle;
+          for (const h of cachedNextCycle) {
+            if (h.channel?.id) {
+              this.discoveryState.updateHeroItemMetadata(h.channel.id, {
+                backdropPath: h.backdropPath,
+                imageUrl: h.imageUrl,
+              });
+            }
+          }
         }
         return { index: 0, hero: cachedNextCycle[0] };
       }
@@ -1512,6 +1761,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.failedStillFetches.clear();
     this.preloadedImageUrls.clear();
     this.preloadedImages.clear();
+    this.heroOriginalUpgradeUrls.clear();
+    this.cwOriginalUpgradeUrls.clear();
+    this.decodedOriginalUrls.clear();
   }
 
   scrollRow(rowId: string, direction: "left" | "right") {
@@ -3112,6 +3364,14 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       if (activeHeroId) {
         const existingIdx = newHeroPool.findIndex((h) => h.channel?.id === activeHeroId);
         if (existingIdx !== -1) {
+          // Keep the currently visible hero's active backdrop steady until next rotation/cycle
+          if (this.currentHero?.channel?.id === activeHeroId && this.currentHero.imageUrl) {
+            newHeroPool[existingIdx] = {
+              ...newHeroPool[existingIdx],
+              backdropPath: this.currentHero.backdropPath,
+              imageUrl: this.currentHero.imageUrl,
+            };
+          }
           this.currentHeroIndex = existingIdx;
         } else if (this.currentHero && !this.isChannelHidden(this.currentHero.channel)) {
           newHeroPool.unshift(this.currentHero);
@@ -5027,8 +5287,13 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     const getHeroScore = (c: Channel): number => {
       let score = 0;
       const cached = this.tmdbEnrichment.getEnrichmentSync(c);
-      if (cached?.backdropPath) score += 60;
-      else if (cached?.posterPath) score += 25;
+      if (cached?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION && cached.heroBackdropPath) {
+        score += 70;
+      } else if (cached?.backdropPath) {
+        score += 40;
+      } else if (cached?.posterPath) {
+        score += 15;
+      }
       if (cached?.logoPath) score += 20;
       if (cached?.rating && cached.rating >= 7.0) {
         score += 10;
@@ -5247,7 +5512,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     );
 
     // 10. Map to HeroItem, enqueuing priority ONLY for the active hero item (idx === 0)
-    return shuffled.map((ch, idx) => this.toHeroItem(ch, idx === 0 ? "high" : "normal", idx === 0));
+    return shuffled.map((ch, idx) =>
+      this.toHeroItem(ch, idx === 0 ? "high" : "normal", idx === 0, true)
+    );
   }
 
   private shufflePool<T>(array: T[]): T[] {
@@ -5259,7 +5526,12 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     return copy;
   }
 
-  toHeroItem(channel: Channel, priority: 'high' | 'normal' = 'high', shouldEnqueue: boolean = false): HeroItem {
+  toHeroItem(
+    channel: Channel,
+    priority: 'high' | 'normal' = 'high',
+    shouldEnqueue: boolean = false,
+    advanceBackdrop: boolean = false,
+  ): HeroItem {
     const isSeries = this.isTvShow(channel);
     let year = extractYear(channel.name);
     const quality = extractQuality(channel.name);
@@ -5269,6 +5541,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     let description = selectSynopsis(channel);
     // A hero is backdrop-only. Provider artwork has no separate backdrop field,
     // so use the existing neutral hero treatment until TMDB supplies a backdrop.
+    let backdropPath: string | undefined;
     let imageUrl: string | undefined;
     let rating: number | undefined;
     let contentRating: string | undefined;
@@ -5277,8 +5550,12 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     // Check TMDB cached enrichment
     const cached = this.tmdbEnrichment.getEnrichmentSync(channel);
     if (cached) {
-      if (cached.backdropPath) {
-        const bd = this.resolveHeroBackdropUrl(cached.backdropPath);
+      const preferredBackdrop = this.resolvePreferredHeroBackdropPath(cached, advanceBackdrop);
+      if (preferredBackdrop) {
+        if (cached.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION) {
+          backdropPath = preferredBackdrop;
+        }
+        const bd = this.resolveHeroBackdropUrl(preferredBackdrop, 'w1280');
         if (bd) imageUrl = bd;
       }
       if (cached.logoPath && cached.logoVersion === CURRENT_LOGO_ALGO_VERSION) {
@@ -5312,6 +5589,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       genre,
       mediaTypeLabel: isSeries ? "SERIES" : "MOVIE",
       description,
+      backdropPath,
       imageUrl,
       logoUrl,
       favorite: channel.favorite,
@@ -5487,6 +5765,36 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.cardArtworkCache.delete(enrichment.providerItemId);
     this.cwArtworkCache.delete(enrichment.providerItemId);
 
+    const cwRow = this.masterDiscoveryRows.find((r) => r.id === "row-continue-watching");
+    if (cwRow && cwRow.items.length > 0 && enrichment.mediaType === "tv") {
+      let cwUpdated = false;
+      for (const cwItem of cwRow.items) {
+        if (!this.isTvShow(cwItem)) continue;
+        const cwKey = cwItem.id != null ? cwItem.id : (cwItem.url || cwItem.name);
+        if (cwKey == null) continue;
+        const parentSeries = this.findSeriesChannelSync(cwItem);
+        const matchesSeries =
+          cwItem.id === enrichment.providerItemId ||
+          parentSeries?.id === enrichment.providerItemId ||
+          (!!enrichment.normalizedTitle &&
+            cleanMediaTitle(this.getSeriesTitle(cwItem) || cwItem.name).toLowerCase() ===
+              enrichment.normalizedTitle.toLowerCase());
+        if (!matchesSeries) continue;
+
+        this.cwArtworkCache.delete(cwKey);
+        if (cwItem.id != null) this.cwArtworkCache.delete(cwItem.id);
+        if (this.episodeStillMap.get(cwKey) === '' || this.failedStillFetches.has(cwKey)) {
+          this.episodeStillMap.delete(cwKey);
+          this.failedStillFetches.delete(cwKey);
+          this.resolveEpisodeStill(cwItem);
+        }
+        cwUpdated = true;
+      }
+      if (cwUpdated) {
+        this.cdr.markForCheck();
+      }
+    }
+
     const matchSet = new Set<HeroItem>([
       ...this.masterHeroItems.filter((h) => h.channel.id === enrichment.providerItemId),
       ...this.heroItems.filter((h) => h.channel.id === enrichment.providerItemId),
@@ -5498,9 +5806,42 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.removeHeroItem(heroMatch.channel.id);
         continue;
       }
-      if (enrichment.backdropPath) {
-        const bd = this.resolveHeroBackdropUrl(enrichment.backdropPath);
-        if (bd) heroMatch.imageUrl = bd;
+      let snapshotImageUrl = heroMatch.imageUrl;
+      let snapshotBackdropPath = heroMatch.backdropPath;
+      if (enrichment.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION) {
+        const candidates = this.getHeroBackdropCandidates(enrichment);
+        if (candidates.length > 0) {
+          const chosenPath =
+            heroMatch.backdropPath && candidates.includes(heroMatch.backdropPath)
+              ? heroMatch.backdropPath
+              : this.pickRotatedHeroBackdropPath(enrichment, false);
+          if (chosenPath) {
+            heroMatch.backdropPath = chosenPath;
+            snapshotBackdropPath = chosenPath;
+            const fastBd = this.resolveHeroBackdropUrl(chosenPath, 'w1280');
+            const origBd = this.resolveHeroBackdropUrl(chosenPath, 'original');
+            if (fastBd) {
+              snapshotImageUrl = fastBd;
+              if (heroMatch.imageUrl !== origBd) {
+                heroMatch.imageUrl = fastBd;
+              }
+            }
+            if (heroMatch.channel?.id === this.currentHero?.channel?.id) {
+              this.upgradeHeroToOriginal(heroMatch, chosenPath);
+            }
+          }
+        } else {
+          heroMatch.backdropPath = undefined;
+          heroMatch.imageUrl = undefined;
+          snapshotBackdropPath = undefined;
+          snapshotImageUrl = undefined;
+        }
+      } else if (enrichment.backdropPath && !heroMatch.imageUrl) {
+        const bd = this.resolveHeroBackdropUrl(enrichment.backdropPath, 'w1280');
+        if (bd) {
+          heroMatch.imageUrl = bd;
+          snapshotImageUrl = bd;
+        }
       }
       if (enrichment.logoPath && enrichment.logoVersion === CURRENT_LOGO_ALGO_VERSION) {
         heroMatch.logoUrl = getTmdbLogoUrl(enrichment.logoPath, 'w500');
@@ -5525,7 +5866,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       if (heroMatch.channel?.id) {
         this.discoveryState.updateHeroItemMetadata(heroMatch.channel.id, {
           logoUrl: heroMatch.logoUrl,
-          imageUrl: heroMatch.imageUrl,
+          backdropPath: snapshotBackdropPath,
+          imageUrl: snapshotImageUrl,
           description: heroMatch.description,
           contentRating: heroMatch.contentRating,
         });
@@ -5592,6 +5934,110 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     return art;
   }
 
+  private findSeriesChannelSync(channel: Channel): Channel | undefined {
+    if (channel.series_id == null) return undefined;
+    const mapMatch =
+      this.seriesLookupMap.get(`${channel.source_id}_${channel.series_id}`) ||
+      this.seriesLookupMap.get(String(channel.series_id));
+    if (mapMatch) return mapMatch;
+
+    if (this.loadedSeries && this.loadedSeries.length > 0) {
+      return this.loadedSeries.find(
+        (s) =>
+          (channel.source_id == null || s.source_id === channel.source_id) &&
+          (s.url === String(channel.series_id) || s.id === channel.series_id)
+      );
+    }
+    return undefined;
+  }
+
+  private resolveContinueWatchingStillFromPath(
+    key: number | string,
+    channelId: number | undefined,
+    stillPath: string,
+  ): string | undefined {
+    const originalUrl = getTmdbStillUrl(stillPath, 'original');
+    const fastUrl = getTmdbStillUrl(stillPath, 'w300') || originalUrl;
+    if (!fastUrl) return undefined;
+
+    if (originalUrl && this.decodedOriginalUrls.has(originalUrl)) {
+      this.episodeStillMap.set(key, originalUrl);
+      this.cwArtworkCache.set(key, originalUrl);
+      if (channelId != null) {
+        this.episodeStillMap.set(channelId, originalUrl);
+        this.cwArtworkCache.set(channelId, originalUrl);
+      }
+      return originalUrl;
+    }
+
+    this.episodeStillMap.set(key, fastUrl);
+    this.cwArtworkCache.set(key, fastUrl);
+    if (channelId != null) {
+      this.episodeStillMap.set(channelId, fastUrl);
+      this.cwArtworkCache.set(channelId, fastUrl);
+    }
+    if (originalUrl && originalUrl !== fastUrl) {
+      this.upgradeContinueWatchingStillToOriginal(key, channelId, originalUrl);
+    }
+    return fastUrl;
+  }
+
+  /**
+   * Speed-first progressive upgrade for Continue Watching episode cards:
+   * paints w300 immediately and swaps to TMDB 'original' once decoded.
+   */
+  private upgradeContinueWatchingStillToOriginal(
+    key: number | string,
+    channelId: number | undefined,
+    originalUrl: string,
+  ): void {
+    if (!originalUrl || typeof Image === 'undefined') return;
+    if (this.isDestroyed || this.isPageInactive() || this.isImageBroken(channelId)) return;
+
+    if (this.decodedOriginalUrls.has(originalUrl)) {
+      this.episodeStillMap.set(key, originalUrl);
+      this.cwArtworkCache.set(key, originalUrl);
+      if (channelId != null) {
+        this.episodeStillMap.set(channelId, originalUrl);
+        this.cwArtworkCache.set(channelId, originalUrl);
+      }
+      this.cdr.markForCheck();
+      return;
+    }
+
+    if (this.cwOriginalUpgradeUrls.has(originalUrl)) return;
+    this.cwOriginalUpgradeUrls.add(originalUrl);
+
+    const img = new Image();
+    this.preloadedImages.add(img);
+    const onReady = () => {
+      this.preloadedImages.delete(img);
+      this.cwOriginalUpgradeUrls.delete(originalUrl);
+      this.decodedOriginalUrls.add(originalUrl);
+      if (this.isDestroyed || this.isImageBroken(channelId)) return;
+
+      this.episodeStillMap.set(key, originalUrl);
+      this.cwArtworkCache.set(key, originalUrl);
+      if (channelId != null) {
+        this.episodeStillMap.set(channelId, originalUrl);
+        this.cwArtworkCache.set(channelId, originalUrl);
+      }
+      this.cdr.markForCheck();
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(onReady, onReady);
+      } else {
+        onReady();
+      }
+    };
+    img.onerror = () => {
+      this.preloadedImages.delete(img);
+      this.cwOriginalUpgradeUrls.delete(originalUrl);
+    };
+    img.src = originalUrl;
+  }
+
   getContinueWatchingArtwork(channel: Channel): string | undefined {
     if (!channel) return undefined;
     const key = channel.id != null ? channel.id : (channel.url || channel.name);
@@ -5610,15 +6056,24 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         }
       }
 
-      // 2. Check synchronous hot memory cache
+      // 2. Check synchronous hot memory cache (paint w300 immediately, upgrade to original)
       const coords = this.getEpisodeCoordinates(channel);
       if (coords.seasonNum >= 0 && coords.episodeNum > 0) {
         const syncTmdbId = this.getTmdbIdSync(channel);
         if (syncTmdbId) {
-          const syncStill = this.tmdbEnrichment.getEpisodeStillSync(
+          const stillPath = this.tmdbEnrichment.getEpisodeStillPathSync?.(
             syncTmdbId,
             coords.seasonNum,
             coords.episodeNum
+          );
+          if (stillPath && key != null) {
+            return this.resolveContinueWatchingStillFromPath(key, channel.id, stillPath);
+          }
+          const syncStill = this.tmdbEnrichment.getEpisodeStillSync(
+            syncTmdbId,
+            coords.seasonNum,
+            coords.episodeNum,
+            'w300'
           );
           if (syncStill) {
             if (key != null) {
@@ -5650,8 +6105,12 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       // For movies in landscape, prefer high-res TMDB backdrop if available
       let art: string | undefined;
       const cachedTmdb = this.tmdbEnrichment.getEnrichmentSync(channel);
-      if (cachedTmdb?.backdropPath) {
-        art = getTmdbBackdropUrl(cachedTmdb.backdropPath, 'w780');
+      const movieBd =
+        cachedTmdb?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION && cachedTmdb.heroBackdropPath
+          ? cachedTmdb.heroBackdropPath
+          : cachedTmdb?.backdropPath;
+      if (movieBd) {
+        art = getTmdbBackdropUrl(movieBd, 'w780');
       }
       if (!art) {
         art = this.getCardArtwork(channel) || channel.image;
@@ -5664,38 +6123,39 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   private getContinueWatchingTvFallbackArtwork(channel: Channel): string | undefined {
-    let art: string | undefined;
-    if (channel.series_id != null) {
-      const sMatch =
-        this.seriesLookupMap.get(`${channel.source_id}_${channel.series_id}`) ||
-        this.seriesLookupMap.get(String(channel.series_id));
-      if (sMatch) {
-        const sArt = this.getCardArtwork(sMatch) || sMatch.image;
-        if (sArt) art = sArt;
-      } else if (this.loadedSeries && this.loadedSeries.length > 0) {
-        const sMatchLinear = this.loadedSeries.find(
-          (s) =>
-            (channel.source_id == null || s.source_id === channel.source_id) &&
-            (s.url === String(channel.series_id) || s.id === channel.series_id)
-        );
-        if (sMatchLinear) {
-          const sArt = this.getCardArtwork(sMatchLinear) || sMatchLinear.image;
-          if (sArt) art = sArt;
-        }
-      }
+    const sMatch = this.findSeriesChannelSync(channel);
+
+    // 1. Prefer 16:9 landscape TMDB backdrop (matching Continue Watching movies)
+    const seriesTmdb = sMatch ? this.tmdbEnrichment.getEnrichmentSync(sMatch) : undefined;
+    const channelTmdb = this.tmdbEnrichment.getEnrichmentSync(channel);
+    const preferredSeriesBd =
+      seriesTmdb?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION && seriesTmdb.heroBackdropPath
+        ? seriesTmdb.heroBackdropPath
+        : seriesTmdb?.backdropPath;
+    if (preferredSeriesBd) {
+      const bd = getTmdbBackdropUrl(preferredSeriesBd, 'w780');
+      if (bd) return bd;
     }
-    if (!art) {
-      const cachedTmdb = this.tmdbEnrichment.getEnrichmentSync(channel);
-      if (cachedTmdb?.backdropPath) {
-        art = getTmdbBackdropUrl(cachedTmdb.backdropPath, 'w780');
-      } else if (cachedTmdb?.posterPath) {
-        art = getTmdbPosterUrl(cachedTmdb.posterPath, 'w500');
-      }
+
+    const preferredChannelBd =
+      channelTmdb?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION && channelTmdb.heroBackdropPath
+        ? channelTmdb.heroBackdropPath
+        : channelTmdb?.backdropPath;
+    if (preferredChannelBd) {
+      const bd = getTmdbBackdropUrl(preferredChannelBd, 'w780');
+      if (bd) return bd;
     }
-    if (!art) {
-      art = this.getCardArtwork(channel) || channel.image;
+
+    // 2. Fall back to parent series poster / provider artwork only when no 16:9 backdrop exists
+    if (sMatch) {
+      const sArt = this.getCardArtwork(sMatch) || sMatch.image;
+      if (sArt) return sArt;
     }
-    return art;
+    if (channelTmdb?.posterPath) {
+      const p = getTmdbPosterUrl(channelTmdb.posterPath, 'w500');
+      if (p) return p;
+    }
+    return this.getCardArtwork(channel) || channel.image;
   }
 
   private getTmdbIdSync(channel: Channel): number | undefined {
@@ -5706,14 +6166,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       return this.cwTmdbIdByChannelId.get(channel.id);
     }
 
-    if (channel.series_id != null) {
-      const sMatch =
-        this.seriesLookupMap.get(`${channel.source_id}_${channel.series_id}`) ||
-        this.seriesLookupMap.get(String(channel.series_id));
-      if (sMatch) {
-        const sCached = this.tmdbEnrichment.getEnrichmentSync(sMatch);
-        if (sCached?.tmdbId) return sCached.tmdbId;
-      }
+    const sMatch = this.findSeriesChannelSync(channel);
+    if (sMatch) {
+      const sCached = this.tmdbEnrichment.getEnrichmentSync(sMatch);
+      if (sCached?.tmdbId) return sCached.tmdbId;
     }
     return undefined;
   }
@@ -5829,10 +6285,19 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
 
       if (tmdbId && seasonNum >= 0 && epNum > 0) {
+        const stillPath = this.tmdbEnrichment.getEpisodeStillPath
+          ? await this.tmdbEnrichment.getEpisodeStillPath(tmdbId, seasonNum, epNum)
+          : undefined;
+        if (stillPath) {
+          this.resolveContinueWatchingStillFromPath(key, channel.id, stillPath);
+          this.cdr.markForCheck();
+          return;
+        }
         const stillUrl = await this.tmdbEnrichment.getEpisodeStill(
           tmdbId,
           seasonNum,
-          epNum
+          epNum,
+          'original'
         );
         if (stillUrl) {
           this.episodeStillMap.set(key, stillUrl);

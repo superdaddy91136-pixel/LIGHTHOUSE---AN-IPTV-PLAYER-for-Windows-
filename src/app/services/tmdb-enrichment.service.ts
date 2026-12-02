@@ -10,8 +10,12 @@ import {
   scoreMatch,
   TMDB_MINIMUM_CONFIDENCE_THRESHOLD,
 } from '../utils/tmdb-matcher';
-import { getTmdbStillUrl } from '../utils/tmdb-image';
-import { TmdbCacheService, CURRENT_LOGO_ALGO_VERSION } from './tmdb-cache.service';
+import { getTmdbStillUrl, TmdbStillSize } from '../utils/tmdb-image';
+import {
+  TmdbCacheService,
+  CURRENT_LOGO_ALGO_VERSION,
+  CURRENT_HERO_BACKDROP_ALGO_VERSION,
+} from './tmdb-cache.service';
 import { TmdbConfigService } from './tmdb-config.service';
 import { TmdbService } from './tmdb.service';
 
@@ -367,11 +371,44 @@ export class TmdbEnrichmentService {
     const cached = await this.cacheService.getEnrichment(channel.id);
     if (cached && !this.cacheService.isStale(cached)) {
       if (!cached.mediaType || cached.mediaType === mediaType) {
-        if (cached.logoVersion === CURRENT_LOGO_ALGO_VERSION) {
+        if (
+          cached.logoVersion === CURRENT_LOGO_ALGO_VERSION &&
+          cached.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION
+        ) {
           this.enrichmentUpdated$.next(cached);
           this.refreshContentRating(cached);
           return;
         }
+      }
+    }
+
+    // Fast path: if TMDB ID is already cached (e.g. seeded or upgrading heroBackdropVersion),
+    // fetch full details directly without repeating title search.
+    if (cached?.tmdbId && (!cached.mediaType || cached.mediaType === mediaType)) {
+      const fullDetails = isSeries
+        ? await this.tmdbService.getTvDetails(cached.tmdbId)
+        : await this.tmdbService.getMovieDetails(cached.tmdbId);
+
+      if (fullDetails) {
+        const enrichment = isSeries
+          ? this.tmdbService.parseTvDetails(
+              fullDetails,
+              cached.matchConfidence ?? 0.95,
+              cached.normalizedTitle || cleanMediaTitle(channel.name),
+              channel.id,
+            )
+          : this.tmdbService.parseMovieDetails(
+              fullDetails,
+              cached.matchConfidence ?? 0.95,
+              cached.normalizedTitle || cleanMediaTitle(channel.name),
+              channel.id,
+            );
+        if (cached.contentRating) {
+          enrichment.contentRating = cached.contentRating;
+          enrichment.contentRatingCheckedAt = cached.contentRatingCheckedAt;
+        }
+        await this.saveAndPublishEnrichment(enrichment);
+        return;
       }
     }
 
@@ -533,31 +570,55 @@ export class TmdbEnrichmentService {
   }
 
   /**
-   * Fast synchronous lookup of an episode still from hot memory cache.
+   * Fast synchronous lookup of a raw TMDB episode still path from hot memory cache.
    */
-  getEpisodeStillSync(
+  getEpisodeStillPathSync(
     tmdbId: number,
     seasonNumber: number,
     episodeNumber: number,
   ): string | undefined {
     const season = this.cacheService.getSeasonDetailSync(tmdbId, seasonNumber);
     if (!season?.episodes) return undefined;
-    const ep = season.episodes.find((e) => e.episodeNumber === episodeNumber);
-    return ep?.stillPath ? getTmdbStillUrl(ep.stillPath, 'w300') : undefined;
+    return season.episodes.find((e) => e.episodeNumber === episodeNumber)?.stillPath;
   }
 
   /**
-   * Fetches an episode still with cache-first strategy (memory -> IndexedDB -> TMDB API).
+   * Fast synchronous lookup of an episode still URL from hot memory cache.
    */
-  async getEpisodeStill(
+  getEpisodeStillSync(
+    tmdbId: number,
+    seasonNumber: number,
+    episodeNumber: number,
+    size: TmdbStillSize = 'w300',
+  ): string | undefined {
+    const stillPath = this.getEpisodeStillPathSync(tmdbId, seasonNumber, episodeNumber);
+    return stillPath ? getTmdbStillUrl(stillPath, size) : undefined;
+  }
+
+  /**
+   * Fetches raw TMDB episode still path with cache-first strategy (memory -> IndexedDB -> TMDB API).
+   */
+  async getEpisodeStillPath(
     tmdbId: number,
     seasonNumber: number,
     episodeNumber: number,
   ): Promise<string | undefined> {
     const season = await this.getSeasonDetails(tmdbId, seasonNumber);
     if (!season?.episodes) return undefined;
-    const ep = season.episodes.find((e) => e.episodeNumber === episodeNumber);
-    return ep?.stillPath ? getTmdbStillUrl(ep.stillPath, 'w300') : undefined;
+    return season.episodes.find((e) => e.episodeNumber === episodeNumber)?.stillPath;
+  }
+
+  /**
+   * Fetches an episode still URL with cache-first strategy (memory -> IndexedDB -> TMDB API).
+   */
+  async getEpisodeStill(
+    tmdbId: number,
+    seasonNumber: number,
+    episodeNumber: number,
+    size: TmdbStillSize = 'w300',
+  ): Promise<string | undefined> {
+    const stillPath = await this.getEpisodeStillPath(tmdbId, seasonNumber, episodeNumber);
+    return stillPath ? getTmdbStillUrl(stillPath, size) : undefined;
   }
 
   private trendingMoviesCache?: { data: any[]; timestamp: number };

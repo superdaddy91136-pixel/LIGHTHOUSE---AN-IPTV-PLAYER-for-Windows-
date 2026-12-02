@@ -8,6 +8,7 @@ import {
   TmdbVideo,
 } from '../models/tmdb';
 import { extractCuratedCrew } from '../utils/tmdb-credits';
+import { CURRENT_HERO_BACKDROP_ALGO_VERSION } from './tmdb-cache.service';
 import { TmdbConfigService } from './tmdb-config.service';
 
 const TMDB_API_BASE = 'https://api.themoviedb.org/3';
@@ -596,6 +597,12 @@ export class TmdbService implements OnDestroy {
     const backdropResult = extractBestBackdropPath(raw.backdrop_path, raw.poster_path, raw.images);
     const backdropPath = backdropResult.best;
     const backdropPaths = backdropResult.all.length > 0 ? backdropResult.all : undefined;
+    const heroBackdropResult = extractBestHeroBackdrops(
+      raw.backdrop_path,
+      raw.poster_path,
+      raw.images,
+      raw.original_language,
+    );
 
     return {
       providerItemId,
@@ -610,6 +617,9 @@ export class TmdbService implements OnDestroy {
       backdropPath,
       backdropPaths,
       backdropVersion: 1,
+      heroBackdropPath: heroBackdropResult.best,
+      heroBackdropPaths: heroBackdropResult.all.length > 0 ? heroBackdropResult.all : undefined,
+      heroBackdropVersion: CURRENT_HERO_BACKDROP_ALGO_VERSION,
       logoPath,
       logoLanguage,
       logoVersion: 2,
@@ -681,6 +691,12 @@ export class TmdbService implements OnDestroy {
     const backdropResult = extractBestBackdropPath(raw.backdrop_path, raw.poster_path, raw.images);
     const backdropPath = backdropResult.best;
     const backdropPaths = backdropResult.all.length > 0 ? backdropResult.all : undefined;
+    const heroBackdropResult = extractBestHeroBackdrops(
+      raw.backdrop_path,
+      raw.poster_path,
+      raw.images,
+      raw.original_language,
+    );
 
     return {
       providerItemId,
@@ -695,6 +711,9 @@ export class TmdbService implements OnDestroy {
       backdropPath,
       backdropPaths,
       backdropVersion: 1,
+      heroBackdropPath: heroBackdropResult.best,
+      heroBackdropPaths: heroBackdropResult.all.length > 0 ? heroBackdropResult.all : undefined,
+      heroBackdropVersion: CURRENT_HERO_BACKDROP_ALGO_VERSION,
       logoPath,
       logoLanguage,
       logoVersion: 2,
@@ -837,6 +856,168 @@ function extractBestLogoPath(images: any, originalLanguage?: string): string | u
   return extractBestLogo(images, originalLanguage)?.path;
 }
 
+function normalizeTmdbImagePath(p: unknown): string {
+  if (typeof p !== 'string') return '';
+  const trimmed = p.trim();
+  if (!trimmed) return '';
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+function normalizeTmdbLang(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim().toLowerCase();
+  if (trimmed === 'null' || trimmed === 'undefined' || trimmed === 'xx') return '';
+  return trimmed.split(/[-_]/)[0];
+}
+
+function collectExcludedPosterPaths(posterPath: any, images: any): Set<string> {
+  const excluded = new Set<string>();
+  const primaryPoster = normalizeTmdbImagePath(posterPath);
+  if (primaryPoster) {
+    excluded.add(primaryPoster);
+  }
+  if (Array.isArray(images?.posters)) {
+    for (const p of images.posters) {
+      const pPath = normalizeTmdbImagePath(p?.file_path);
+      if (pPath) excluded.add(pPath);
+    }
+  }
+  return excluded;
+}
+
+/**
+ * Selects the highest-quality landscape backdrops for the Home Hero banner.
+ * Unlike detail-page rotation (`extractBestBackdropPath`), this allows TMDB's
+ * primary (index 0) backdrop, enforces HD resolution floors, prioritizes Full HD+/4K
+ * and clean textless artwork, and caps rotation candidates to at most 3 top-tier images.
+ */
+function extractBestHeroBackdrops(
+  primaryBackdrop: any,
+  posterPath: any,
+  images: any,
+  originalLanguage?: string,
+): { best: string | undefined; all: string[] } {
+  const excludedPosterPaths = collectExcludedPosterPaths(posterPath, images);
+  const rawBackdrops: any[] = Array.isArray(images?.backdrops) ? images.backdrops : [];
+
+  const deduped: any[] = [];
+  const seen = new Set<string>();
+  for (const b of rawBackdrops) {
+    const filePath = normalizeTmdbImagePath(b?.file_path);
+    if (!filePath || seen.has(filePath) || excludedPosterPaths.has(filePath)) continue;
+    seen.add(filePath);
+    deduped.push(b);
+  }
+
+  const normOrigLang = normalizeTmdbLang(originalLanguage);
+
+  const landscapeMeasured = deduped.filter((b) => {
+    const width = Number(b.width);
+    const height = Number(b.height);
+    if (!(width > 0 && height > 0)) return false;
+    const ratio = width / height;
+    if (ratio < 1.45) return false;
+    const aspectRatio = Number(b.aspect_ratio);
+    if (aspectRatio > 0 && aspectRatio < 1.45) return false;
+    return width >= 780 && height >= 439;
+  });
+
+  if (landscapeMeasured.length === 0) {
+    // Only use primaryBackdrop when TMDB returned no backdrop dimension metadata at all
+    if (rawBackdrops.length === 0) {
+      const primary = normalizeTmdbImagePath(primaryBackdrop);
+      if (primary && !excludedPosterPaths.has(primary)) {
+        return { best: primary, all: [primary] };
+      }
+    }
+    return { best: undefined, all: [] };
+  }
+
+  const hdCandidates = landscapeMeasured.filter(
+    (b) => Number(b.width) >= 1280 && Number(b.height) >= 720,
+  );
+  const pool = hdCandidates.length > 0 ? hdCandidates : landscapeMeasured;
+
+  const getResolutionTier = (b: any): number => {
+    const w = Number(b.width) || 0;
+    const h = Number(b.height) || 0;
+    if (w >= 1920 && h >= 1080) return 2;
+    if (w >= 1280 && h >= 720) return 1;
+    return 0;
+  };
+
+  const getTextlessLangTier = (b: any): number => {
+    const lang = normalizeTmdbLang(b?.iso_639_1);
+    if (!lang) return 3; // Clean textless key art (ideal behind Hero title/logo)
+    if (lang === 'en') return 2;
+    if (normOrigLang && lang === normOrigLang) return 1;
+    return 0;
+  };
+
+  const getAspect = (b: any): number =>
+    Number(b.width) && Number(b.height)
+      ? Number(b.width) / Number(b.height)
+      : Number(b.aspect_ratio) || 0;
+
+  const isNear16x9 = (b: any): boolean => Math.abs(getAspect(b) - 16 / 9) <= 0.08;
+
+  const getVoteQuality = (b: any): number => {
+    const count = Number(b.vote_count) || 0;
+    const avg = Number(b.vote_average) || 0;
+    if (count <= 0 || avg <= 0) return 0;
+    return avg * Math.log10(count + 1);
+  };
+
+  const sorted = [...pool].sort((a, b) => {
+    const resDiff = getResolutionTier(b) - getResolutionTier(a);
+    if (resDiff !== 0) return resDiff;
+
+    const langDiff = getTextlessLangTier(b) - getTextlessLangTier(a);
+    if (langDiff !== 0) return langDiff;
+
+    const aNear16x9 = isNear16x9(a) ? 1 : 0;
+    const bNear16x9 = isNear16x9(b) ? 1 : 0;
+    if (aNear16x9 !== bNear16x9) return bNear16x9 - aNear16x9;
+
+    const aVote = getVoteQuality(a);
+    const bVote = getVoteQuality(b);
+    if (Math.abs(bVote - aVote) > 0.5) return bVote - aVote;
+
+    const aPixels = (Number(a.width) || 0) * (Number(a.height) || 0);
+    const bPixels = (Number(b.width) || 0) * (Number(b.height) || 0);
+    if (aPixels !== bPixels) return bPixels - aPixels;
+
+    return bVote - aVote;
+  });
+
+  const bestCandidate = sorted[0];
+  const bestPath = normalizeTmdbImagePath(bestCandidate?.file_path) || undefined;
+  if (!bestPath) {
+    return { best: undefined, all: [] };
+  }
+
+  const curated: string[] = [bestPath];
+  // Only rotate alternates when #1 is Full-HD+ and alternates match the same top quality tier
+  if (getResolutionTier(bestCandidate) === 2) {
+    const bestLangTier = getTextlessLangTier(bestCandidate);
+    const best16x9 = isNear16x9(bestCandidate);
+    const bestVote = getVoteQuality(bestCandidate);
+
+    for (let i = 1; i < sorted.length && curated.length < 3; i++) {
+      const cand = sorted[i];
+      const candPath = normalizeTmdbImagePath(cand?.file_path);
+      if (!candPath || curated.includes(candPath)) continue;
+      if (getResolutionTier(cand) !== 2) break;
+      if (getTextlessLangTier(cand) !== bestLangTier) continue;
+      if (best16x9 && !isNear16x9(cand)) continue;
+      if (bestVote >= 2 && getVoteQuality(cand) <= 0) continue;
+      curated.push(candPath);
+    }
+  }
+
+  return { best: bestPath, all: curated };
+}
+
 /**
  * Selects cinematic landscape backdrops from TMDB's backdrop collection starting strictly from index 1.
  * Index 0 (TMDB's default/first backdrop, often identical to or derived from the poster/thumbnail)
@@ -848,25 +1029,8 @@ function extractBestBackdropPath(
   posterPath: any,
   images: any,
 ): { best: string | undefined; all: string[] } {
-  const normPath = (p: unknown): string => {
-    if (typeof p !== 'string') return '';
-    const trimmed = p.trim();
-    if (!trimmed) return '';
-    return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  };
-
-  // Build a comprehensive set of excluded poster paths from primary poster and all poster collections
-  const excludedPosterPaths = new Set<string>();
-  const primaryPoster = normPath(posterPath);
-  if (primaryPoster) {
-    excludedPosterPaths.add(primaryPoster);
-  }
-  if (Array.isArray(images?.posters)) {
-    for (const p of images.posters) {
-      const pPath = normPath(p?.file_path);
-      if (pPath) excludedPosterPaths.add(pPath);
-    }
-  }
+  const normPath = normalizeTmdbImagePath;
+  const excludedPosterPaths = collectExcludedPosterPaths(posterPath, images);
 
   const rawBackdrops: any[] = Array.isArray(images?.backdrops) ? images.backdrops : [];
 

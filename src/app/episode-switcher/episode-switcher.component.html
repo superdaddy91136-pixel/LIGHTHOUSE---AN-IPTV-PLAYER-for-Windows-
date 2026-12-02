@@ -47,6 +47,8 @@
             [src]="ep.stillUrl" 
             alt="" 
             class="es-thumb-img" 
+            loading="lazy"
+            decoding="async"
             (error)="$any($event.target).style.display='none'" />
           <div *ngIf="!ep.stillUrl" class="es-thumb-fallback">
             <span>E{{ ep.episodeNum }}</span>

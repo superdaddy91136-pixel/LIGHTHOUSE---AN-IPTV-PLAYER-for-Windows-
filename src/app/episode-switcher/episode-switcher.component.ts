@@ -212,7 +212,7 @@ export class EpisodeSwitcherComponent implements OnInit, OnDestroy {
           ? `${epNum}. ${tmdbEp.name}`
           : (cleanEpTitle ? `${epNum}. ${cleanEpTitle}` : `Episode ${epNum}`);
         const stillUrl = tmdbEp?.stillPath
-          ? getTmdbStillUrl(tmdbEp.stillPath, 'w300')
+          ? getTmdbStillUrl(tmdbEp.stillPath, 'original')
           : epChannel.image;
 
         const cleanEp: Channel = {
