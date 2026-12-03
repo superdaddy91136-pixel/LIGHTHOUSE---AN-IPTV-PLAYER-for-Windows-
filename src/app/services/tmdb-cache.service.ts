@@ -17,7 +17,7 @@ const DEFAULT_STALE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const DEFAULT_FAILED_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 const MAX_MEMORY_CACHE_ENTRIES = 2000;
 export const CURRENT_LOGO_ALGO_VERSION = 2;
-export const CURRENT_HERO_BACKDROP_ALGO_VERSION = 2;
+export const CURRENT_HERO_BACKDROP_ALGO_VERSION = 3;
 const LOGO_VERSION_STORAGE_KEY = 'lh_tmdb_logo_version';
 
 @Injectable({

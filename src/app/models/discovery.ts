@@ -22,4 +22,5 @@ export interface HeroItem {
   favorite?: boolean;
   rating?: number;
   contentRating?: string;
+  recommendationReason?: string;
 }

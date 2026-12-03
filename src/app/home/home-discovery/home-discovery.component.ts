@@ -62,9 +62,25 @@ import { SplashScreenService } from "../../services/splash-screen.service";
 import { AppPreferencesService } from "../../services/app-preferences.service";
 
 export const BANNER_ROTATE_MS = 10000;
+export const HERO_POOL_TARGET_SIZE = 24;
+export const HERO_MAX_REPEATS_PER_POOL = 4;
+export const HERO_REPEAT_COOLDOWN_POOLS = 2;
+export const HERO_POOL_HISTORY_SIZE = 3;
 
 export type ContentPreference = 'all' | 'english' | 'hindi' | 'korean';
 export type HeroCategory = "english" | "hindi" | "korean" | "uk" | "anime" | "international";
+export type HeroPoolBucket = "top_rated" | "indian" | "korean" | "because_watched" | "trending";
+
+export interface HeroTmdbBuckets {
+  topRatedMovies: any[];
+  topRatedTv: any[];
+  indianMovies: any[];
+  indianTv: any[];
+  koreanMovies: any[];
+  koreanTv: any[];
+  trendingMovies: any[];
+  trendingTv: any[];
+}
 
 export interface MixedGenreDef {
   id: string;
@@ -275,12 +291,19 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   private cwResolutionEpoch = 0;
   private inFlightCatalogMatches = new Map<string, Promise<Channel | null>>();
   private negativeCatalogMatchKeys = new Set<string>();
-  private heroDiscoveryPromise?: Promise<{ item: any; isTv: boolean; category?: HeroCategory }[]>;
+  private heroDiscoveryPromise?: Promise<HeroTmdbBuckets>;
   private personalizedDiscoveryPromise?: Promise<{
     items: { item: any; isTv: boolean; fromSeed: boolean }[];
     userGenreSet: Set<string>;
   }>;
   private userGenreSet = new Set<string>();
+  private userGenreWeights = new Map<string, number>();
+  private userLanguageWeights = new Map<string, number>();
+  private personalizedSeedTitleByChannelId = new Map<number, string>();
+  private personalizedSeedHitsByChannelId = new Map<number, number>();
+  private heroSelectedSeedIds = new Set<number>();
+  private heroTrendingChannelIds = new Set<number>();
+  private heroBucketByChannelId = new Map<number, HeroPoolBucket>();
   private lastHistoryRes: Channel[] = [];
   private lastFavoritesRes: Channel[] = [];
 
@@ -358,7 +381,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }, 100);
   }
 
-  private getOrStartHeroTmdbDiscovery(): Promise<{ item: any; isTv: boolean; category?: HeroCategory }[]> {
+  private getOrStartHeroTmdbDiscovery(): Promise<HeroTmdbBuckets> {
     if (!this.heroDiscoveryPromise) {
       this.heroDiscoveryPromise = this.loadHeroTmdbDiscovery();
     }
@@ -375,68 +398,146 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     return this.personalizedDiscoveryPromise;
   }
 
+  private mapLangToHeroCategory(language?: string): HeroCategory | undefined {
+    const lang = (language || "").toLowerCase().trim();
+    if (!lang) return undefined;
+    if (lang === "en") return "english";
+    if (["hi", "te", "ta", "ml", "kn", "pa", "bn", "mr", "gu"].includes(lang)) return "hindi";
+    if (lang === "ko") return "korean";
+    if (lang === "ja") return "anime";
+    if (["es", "fr", "de", "it", "da", "sv", "no", "nb", "nn", "fi"].includes(lang)) {
+      return "international";
+    }
+    return undefined;
+  }
+
+  private buildUserTasteProfileSync(history: Channel[], favorites: Channel[]): void {
+    const genreWeights = new Map<string, number>();
+    const langWeights = new Map<string, number>();
+    const genreSet = new Set<string>();
+
+    const recordMeta = (ch: Channel, weight: number) => {
+      const target = this.isTvShow(ch) ? (this.findSeriesChannelSync(ch) || ch) : ch;
+      const cached =
+        this.tmdbEnrichment.getEnrichmentSync(target) ||
+        (target !== ch ? this.tmdbEnrichment.getEnrichmentSync(ch) : undefined);
+
+      if (cached?.genres) {
+        for (const g of cached.genres) {
+          const norm = g?.toLowerCase().trim();
+          if (norm) {
+            genreSet.add(norm);
+            genreWeights.set(norm, (genreWeights.get(norm) || 0) + weight);
+          }
+        }
+      }
+
+      const lang = (cached?.originalLanguage || "").toLowerCase().trim();
+      if (lang) {
+        langWeights.set(lang, (langWeights.get(lang) || 0) + weight);
+      } else if (this.matchesContentPreference(target, "hindi")) {
+        langWeights.set("hi", (langWeights.get("hi") || 0) + weight * 0.7);
+      } else if (this.matchesContentPreference(target, "korean")) {
+        langWeights.set("ko", (langWeights.get("ko") || 0) + weight * 0.7);
+      }
+    };
+
+    (favorites || []).slice(0, 12).forEach((fav) => {
+      if (fav) recordMeta(fav, 3);
+    });
+    (history || []).slice(0, 14).forEach((hist, idx) => {
+      if (hist) recordMeta(hist, idx < 5 ? 2.5 : 1.5);
+    });
+
+    this.userGenreSet = genreSet;
+    this.userGenreWeights = genreWeights;
+    this.userLanguageWeights = langWeights;
+  }
+
   private async loadPersonalizedTmdbCandidates(
     history: Channel[],
     favorites: Channel[]
   ): Promise<{ items: { item: any; isTv: boolean; fromSeed: boolean }[]; userGenreSet: Set<string> }> {
-    const userGenreSet = new Set<string>();
+    this.buildUserTasteProfileSync(history, favorites);
+
     const seedTmdbIds = new Set<number>();
     const seedFranchises = new Set<string>();
-    const movieSeeds: { tmdbId: number; isTv: boolean }[] = [];
-    const tvSeeds: { tmdbId: number; isTv: boolean }[] = [];
+    const movieSeeds: { tmdbId: number; isTv: boolean; title?: string }[] = [];
+    const tvSeeds: { tmdbId: number; isTv: boolean; title?: string }[] = [];
 
-    const seedCandidates: Channel[] = [
-      ...(history || []).slice(0, 8),
-      ...(favorites || []).slice(0, 6),
+    const seedCandidates: { ch: Channel; weight: number }[] = [
+      ...(favorites || []).slice(0, 8).map((ch) => ({ ch, weight: 3 })),
+      ...(history || []).slice(0, 10).map((ch, idx) => ({ ch, weight: idx < 4 ? 2.5 : 1.5 })),
     ];
 
-    for (const ch of seedCandidates) {
+    for (const { ch, weight } of seedCandidates) {
       if (!ch) continue;
-      const cached = this.tmdbEnrichment.getEnrichmentSync(ch);
-      if (cached?.genres) {
-        for (const g of cached.genres) {
-          if (g) userGenreSet.add(g.toLowerCase().trim());
+      const isTv = this.isTvShow(ch);
+      const targetCh = isTv ? (this.findSeriesChannelSync(ch) || ch) : ch;
+      let cached =
+        this.tmdbEnrichment.getEnrichmentSync(targetCh) ||
+        (targetCh !== ch ? this.tmdbEnrichment.getEnrichmentSync(ch) : undefined);
+
+      if (!cached && targetCh.id) {
+        cached = await this.tmdbEnrichment.getEnrichment(targetCh, false);
+        if (cached) {
+          if (cached.genres) {
+            for (const g of cached.genres) {
+              const norm = g?.toLowerCase().trim();
+              if (norm) {
+                this.userGenreSet.add(norm);
+                this.userGenreWeights.set(norm, (this.userGenreWeights.get(norm) || 0) + weight);
+              }
+            }
+          }
+          const lang = (cached.originalLanguage || "").toLowerCase().trim();
+          if (lang) {
+            this.userLanguageWeights.set(lang, (this.userLanguageWeights.get(lang) || 0) + weight);
+          }
         }
       }
 
       if (!cached?.tmdbId || seedTmdbIds.has(cached.tmdbId)) continue;
 
-      const franchise = this.getFranchiseKey(ch.name);
+      const seedName = isTv
+        ? (this.getSeriesTitle(ch) || cleanMediaTitle(targetCh.name))
+        : cleanMediaTitle(targetCh.name);
+      const franchise = this.getFranchiseKey(seedName || targetCh.name);
       if (franchise && seedFranchises.has(franchise)) continue;
 
-      const isTv = this.isTvShow(ch);
       if (isTv) {
         if (tvSeeds.length < 4) {
-          tvSeeds.push({ tmdbId: cached.tmdbId, isTv: true });
+          tvSeeds.push({ tmdbId: cached.tmdbId, isTv: true, title: cached.matchedTitle || seedName });
           seedTmdbIds.add(cached.tmdbId);
           if (franchise) seedFranchises.add(franchise);
         }
       } else {
         if (movieSeeds.length < 4) {
-          movieSeeds.push({ tmdbId: cached.tmdbId, isTv: false });
+          movieSeeds.push({ tmdbId: cached.tmdbId, isTv: false, title: cached.matchedTitle || seedName });
           seedTmdbIds.add(cached.tmdbId);
           if (franchise) seedFranchises.add(franchise);
         }
       }
     }
 
-    this.userGenreSet = userGenreSet;
     const seeds = [...movieSeeds, ...tvSeeds];
 
     console.log(
-      `[HeroDiscovery] Personalized seeds: ${movieSeeds.length} movie seeds, ${tvSeeds.length} TV seeds, ${userGenreSet.size} user genres`
+      `[HeroDiscovery] Personalized seeds: ${movieSeeds.length} movie seeds, ${tvSeeds.length} TV seeds, ${this.userGenreSet.size} user genres, ${this.userLanguageWeights.size} languages`
     );
 
-    const candidateMap = new Map<number, { item: any; isTv: boolean; fromSeed: boolean }>();
+    const candidateMap = new Map<string, { item: any; isTv: boolean; fromSeed: boolean }>();
 
     if (seeds.length > 0) {
       try {
         const seedRecommendations = await this.tmdbEnrichment.getRecommendationsForSeeds(seeds);
         if (Array.isArray(seedRecommendations)) {
           for (const item of seedRecommendations) {
-            if (item?.id && !candidateMap.has(item.id)) {
-              const isTv = item.media_type === "tv" || !!item.first_air_date;
-              candidateMap.set(item.id, { item, isTv, fromSeed: true });
+            if (!item?.id) continue;
+            const isTv = item.media_type === "tv" || !!item.first_air_date;
+            const key = `${isTv ? "tv" : "movie"}:${item.id}`;
+            if (!candidateMap.has(key)) {
+              candidateMap.set(key, { item, isTv, fromSeed: true });
             }
           }
         }
@@ -454,22 +555,25 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       ]);
       if (topMovies.status === "fulfilled" && Array.isArray(topMovies.value)) {
         for (const item of topMovies.value) {
-          if (item?.id && !candidateMap.has(item.id)) {
-            candidateMap.set(item.id, { item, isTv: false, fromSeed: false });
+          const key = `movie:${item?.id}`;
+          if (item?.id && !candidateMap.has(key)) {
+            candidateMap.set(key, { item, isTv: false, fromSeed: false });
           }
         }
       }
       if (topTv.status === "fulfilled" && Array.isArray(topTv.value)) {
         for (const item of topTv.value) {
-          if (item?.id && !candidateMap.has(item.id)) {
-            candidateMap.set(item.id, { item, isTv: true, fromSeed: false });
+          const key = `tv:${item?.id}`;
+          if (item?.id && !candidateMap.has(key)) {
+            candidateMap.set(key, { item, isTv: true, fromSeed: false });
           }
         }
       }
       if (trending.status === "fulfilled" && Array.isArray(trending.value)) {
         for (const item of trending.value) {
-          if (item?.id && !candidateMap.has(item.id)) {
-            candidateMap.set(item.id, { item, isTv: false, fromSeed: false });
+          const key = `movie:${item?.id}`;
+          if (item?.id && !candidateMap.has(key)) {
+            candidateMap.set(key, { item, isTv: false, fromSeed: false });
           }
         }
       }
@@ -482,7 +586,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       `[HeroDiscovery] Personalized candidates: ${persMovies} movies, ${persTv} TV series`
     );
 
-    return { items, userGenreSet };
+    return { items, userGenreSet: this.userGenreSet };
   }
 
   private async matchCandidatesConcurrently<T>(
@@ -622,7 +726,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.cdr.markForCheck();
     }
 
-    if (this.tmdbConfig.isEnabled()) {
+    if (this.tmdbConfig.isEnabled() && this.discoveryState.isFresh()) {
       this.getOrStartHeroTmdbDiscovery();
     }
 
@@ -1569,6 +1673,15 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.hydrateHeroFromSyncCache(preview.hero, true);
       this.preloadImage(preview.hero.imageUrl);
       this.preloadImage(preview.hero.logoUrl);
+      const previewCached = this.tmdbEnrichment.getEnrichmentSync(preview.hero.channel);
+      const previewPath =
+        preview.hero.backdropPath ||
+        (previewCached?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION
+          ? previewCached.heroBackdropPath
+          : undefined);
+      if (previewPath) {
+        this.upgradeHeroToOriginal(preview.hero, previewPath);
+      }
     }
 
     this.transitionTimeout = setTimeout(() => {
@@ -1595,6 +1708,17 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.transitionResetTimeout = undefined;
         if (this.isDestroyed) return;
         this.isTransitioning = false;
+        const activeCached = this.currentHero?.channel
+          ? this.tmdbEnrichment.getEnrichmentSync(this.currentHero.channel)
+          : undefined;
+        const activePath =
+          this.currentHero?.backdropPath ||
+          (activeCached?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION
+            ? activeCached.heroBackdropPath
+            : undefined);
+        if (this.currentHero && activePath) {
+          this.upgradeHeroToOriginal(this.currentHero, activePath);
+        }
         this.cdr.markForCheck();
 
         this.outgoingBackdropTimer = setTimeout(() => {
@@ -1898,6 +2022,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.lastHistoryRes = historyRes;
       this.lastFavoritesRes = favoritesRes || [];
       this.personalizedDiscoveryPromise = undefined;
+      this.heroDiscoveryPromise = undefined;
+      this.buildUserTasteProfileSync(this.lastHistoryRes, this.lastFavoritesRes);
 
       const runPipeline = (categories: Channel[] = []) => {
         this.triggerTmdbDiscoveryPipeline(
@@ -2732,6 +2858,95 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
   }
 
+  private getHeroPoolHistory(): number[][] {
+    try {
+      const raw = localStorage.getItem("lighthouse_hero_pool_history");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .slice(0, HERO_POOL_HISTORY_SIZE)
+        .map((pool) =>
+          Array.isArray(pool)
+            ? pool.map((id) => Number(id)).filter((id) => !isNaN(id) && id > 0)
+            : [],
+        )
+        .filter((pool) => pool.length > 0);
+    } catch {
+      return [];
+    }
+  }
+
+  private recordHeroPoolHistory(channelIds: number[]): void {
+    const clean = Array.from(new Set(channelIds.filter((id) => !isNaN(id) && id > 0)));
+    if (clean.length === 0) return;
+    try {
+      const existing = this.getHeroPoolHistory();
+      if (existing.length > 0 && existing[0].length === clean.length) {
+        const prevSet = new Set(existing[0]);
+        if (clean.every((id) => prevSet.has(id))) {
+          return;
+        }
+      }
+      const next = [clean, ...existing].slice(0, HERO_POOL_HISTORY_SIZE);
+      localStorage.setItem("lighthouse_hero_pool_history", JSON.stringify(next));
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+
+  private getTopRatedCursors(): { movieIndex: number; tvIndex: number } {
+    try {
+      const raw = localStorage.getItem("lighthouse_hero_top_rated_cursor");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const movieIndex = Math.max(0, Number(parsed?.movieIndex) || 0);
+        const tvIndex = Math.max(0, Number(parsed?.tvIndex) || 0);
+        return { movieIndex, tvIndex };
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return { movieIndex: 0, tvIndex: 0 };
+  }
+
+  private saveTopRatedCursors(movieIndex: number, tvIndex: number): void {
+    try {
+      localStorage.setItem(
+        "lighthouse_hero_top_rated_cursor",
+        JSON.stringify({
+          movieIndex: Math.max(0, Math.floor(movieIndex)),
+          tvIndex: Math.max(0, Math.floor(tvIndex)),
+        }),
+      );
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+
+  private getOpenedHeroIds(): Set<number> {
+    try {
+      const raw = localStorage.getItem("lighthouse_hero_opened_ids");
+      if (!raw) return new Set<number>();
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return new Set<number>();
+      return new Set(parsed.map((id) => Number(id)).filter((id) => !isNaN(id) && id > 0));
+    } catch {
+      return new Set<number>();
+    }
+  }
+
+  private recordHeroOpened(channelId?: number): void {
+    if (!channelId) return;
+    try {
+      const existing = Array.from(this.getOpenedHeroIds()).filter((id) => id !== channelId);
+      const next = [channelId, ...existing].slice(0, 200);
+      localStorage.setItem("lighthouse_hero_opened_ids", JSON.stringify(next));
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+
   private getRecentHeroIds(): number[] {
     try {
       const stored = localStorage.getItem("lighthouse_recent_hero_ids");
@@ -3237,37 +3452,47 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     const mPool = moviesPool || this.allLoadedMovies;
     const sPool = seriesPool || this.allLoadedSeries;
 
-    // 1. Fetch general discovery AND personalized discovery concurrently
-    const [heroDiscovery, personalizedResult] = await Promise.all([
+    // 1. Build taste profile synchronously first, then fetch the 5 category sources + personalized seeds concurrently
+    this.buildUserTasteProfileSync(history, favorites);
+    this.personalizedSeedTitleByChannelId.clear();
+    this.personalizedSeedHitsByChannelId.clear();
+    this.heroTrendingChannelIds.clear();
+    this.heroBucketByChannelId.clear();
+
+    const [heroBuckets, personalizedResult] = await Promise.all([
       this.getOrStartHeroTmdbDiscovery(),
       this.getOrStartPersonalizedDiscovery(history, favorites),
     ]);
 
-    const heroCandidateMovies: Channel[] = [];
-    const heroCandidateSeries: Channel[] = [];
     const personalizedMatchedMovies: Channel[] = [];
     const personalizedMatchedSeries: Channel[] = [];
 
-    // 2. Match personalized candidates to catalog
+    // 2. Match personalized ("Because you watched") candidates to catalog
     const personalizedItems = personalizedResult.items;
     if (personalizedItems.length > 0) {
       const watchedTitles = new Set(
-        (history || []).map((h) => cleanMediaTitle(h.name).toLowerCase())
+        (history || []).map((h) => cleanMediaTitle(this.isTvShow(h) ? this.getSeriesTitle(h) : h.name).toLowerCase())
       );
-      // Prioritize seed recommendations with genre overlap and good rating
       const scoredPersonalized = personalizedItems
         .filter((entry) => {
-          const title = (entry.item.title || entry.item.name || "").toLowerCase();
+          const title = cleanMediaTitle(entry.item.title || entry.item.name || "").toLowerCase();
           return !watchedTitles.has(title);
         })
         .map((entry) => {
           const item = entry.item;
-          let score = entry.fromSeed ? 35 : 15;
-          if (item.vote_average) score += item.vote_average * 5;
+          const seedHits = Number(item._seedHits) || 1;
+          let score = entry.fromSeed ? (item._fromRecommendation !== false ? 45 : 22) : 10;
+          score += Math.min(30, (seedHits - 1) * 15);
+          if (item.vote_average) score += Number(item.vote_average) * 6;
+          if (item.vote_count) score += Math.min(12, Math.log10(Math.max(1, item.vote_count)) * 4);
           if (item.genre_ids && Array.isArray(item.genre_ids) && this.userGenreSet.size > 0) {
-            score += 15;
+            score += 12;
           }
-          return { ...entry, score };
+          const lang = (item.original_language || "").toLowerCase();
+          if (lang && this.userLanguageWeights.has(lang)) {
+            score += Math.min(16, (this.userLanguageWeights.get(lang) || 0) * 3);
+          }
+          return { ...entry, score, seedHits, seedTitle: item._seedTitle as string | undefined };
         })
         .sort((a, b) => b.score - a.score);
 
@@ -3284,15 +3509,19 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           const cand = chunk[j];
           const matched = matchedResults[j];
           if (matched?.id) {
+            if (cand.fromSeed && cand.seedTitle) {
+              this.personalizedSeedTitleByChannelId.set(matched.id, cand.seedTitle);
+            }
+            if (cand.fromSeed && cand.seedHits > 1) {
+              this.personalizedSeedHitsByChannelId.set(matched.id, cand.seedHits);
+            }
             if (cand.isTv) {
               if (personalizedMatchedSeries.length < 16) {
                 personalizedMatchedSeries.push(matched);
-                heroCandidateSeries.push(matched);
               }
             } else {
               if (personalizedMatchedMovies.length < 16) {
                 personalizedMatchedMovies.push(matched);
-                heroCandidateMovies.push(matched);
               }
             }
           }
@@ -3300,7 +3529,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
     }
 
-    // Populate allRecommended with freshly matched personalized recommendations
+    // Populate Recommended for You row
     const allMatchedPersonalized = [...personalizedMatchedMovies, ...personalizedMatchedSeries];
     if (allMatchedPersonalized.length >= 4) {
       this.allRecommended = allMatchedPersonalized;
@@ -3312,54 +3541,98 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       });
     }
 
-    // 3. Match general discovery candidates to catalog
-    for (let i = 0; i < heroDiscovery.length; i += 6) {
-      const chunk = heroDiscovery.slice(i, i + 6);
-      const matchedResults = await Promise.all(
-        chunk.map((candidate) => {
-          const pool = candidate.isTv ? sPool : mPool;
-          return this.matchTmdbItemToCatalog(
-            candidate.item,
-            candidate.isTv,
-            pool,
-            sIds
-          );
-        })
-      );
+    // Helper to match a ranked/ordered TMDB list into catalog channels while preserving order
+    const matchBucketList = async (
+      tmdbList: any[],
+      isTv: boolean,
+      requireIndianLogo: boolean = false,
+      markTrending: boolean = false,
+    ): Promise<Channel[]> => {
+      const pool = isTv ? sPool : mPool;
+      const matchedList: Channel[] = [];
+      const seenIds = new Set<number>();
 
-      for (let j = 0; j < chunk.length; j++) {
-        const candidate = chunk[j];
-        const matched = matchedResults[j];
-        if (matched?.id) {
-          const isBolly = candidate.category === "hindi" || this.isBollywood(matched);
-          if (isBolly) {
+      for (let i = 0; i < tmdbList.length; i += 6) {
+        const chunk = tmdbList.slice(i, i + 6);
+        const results = await Promise.all(
+          chunk.map((item) => this.matchTmdbItemToCatalog(item, isTv, pool, sIds)),
+        );
+        for (let j = 0; j < chunk.length; j++) {
+          const item = chunk[j];
+          const matched = results[j];
+          if (!matched?.id || seenIds.has(matched.id)) continue;
+          if (requireIndianLogo || this.isBollywood(matched)) {
             const logoPath = await this.tmdbEnrichment.resolveChannelLogo(
               matched,
-              candidate.item?.id,
-              candidate.isTv
+              item?.id,
+              isTv,
             );
-            if (!logoPath) {
-              continue;
-            }
+            if (!logoPath) continue;
           }
-          (candidate.isTv ? heroCandidateSeries : heroCandidateMovies).push(matched);
+          if (markTrending || item?._isTrending) {
+            this.heroTrendingChannelIds.add(matched.id);
+          }
+          seenIds.add(matched.id);
+          matchedList.push(matched);
         }
       }
-    }
+      return matchedList;
+    };
+
+    // 3. Match all 4 discovery categories concurrently in their ranked order
+    const [
+      matchedTopRatedMovies,
+      matchedTopRatedTv,
+      matchedIndianMovies,
+      matchedIndianTv,
+      matchedKoreanMovies,
+      matchedKoreanTv,
+      matchedTrendingMovies,
+      matchedTrendingTv,
+    ] = await Promise.all([
+      matchBucketList(heroBuckets.topRatedMovies, false),
+      matchBucketList(heroBuckets.topRatedTv, true),
+      matchBucketList(heroBuckets.indianMovies, false, true),
+      matchBucketList(heroBuckets.indianTv, true, true),
+      matchBucketList(heroBuckets.koreanMovies, false),
+      matchBucketList(heroBuckets.koreanTv, true),
+      matchBucketList(heroBuckets.trendingMovies, false, false, true),
+      matchBucketList(heroBuckets.trendingTv, true, false, true),
+    ]);
+
+    const hasWatchHistory = (history && history.length > 0) || (favorites && favorites.length > 0);
+    const seedMoviesForHero = hasWatchHistory
+      ? personalizedMatchedMovies.filter((c) => c.id != null && this.personalizedSeedTitleByChannelId.has(c.id))
+      : [];
+    const seedSeriesForHero = hasWatchHistory
+      ? personalizedMatchedSeries.filter((c) => c.id != null && this.personalizedSeedTitleByChannelId.has(c.id))
+      : [];
 
     console.log(
-      `[HeroDiscovery] Matched to catalog: ${heroCandidateMovies.length} movies (${personalizedMatchedMovies.length} personalized), ` +
-      `${heroCandidateSeries.length} TV series (${personalizedMatchedSeries.length} personalized)`
+      `[HeroDiscovery] Category catalog matches — TopRated: ${matchedTopRatedMovies.length}M/${matchedTopRatedTv.length}TV, ` +
+      `Indian: ${matchedIndianMovies.length}M/${matchedIndianTv.length}TV, ` +
+      `Korean: ${matchedKoreanMovies.length}M/${matchedKoreanTv.length}TV, ` +
+      `BecauseWatched: ${seedMoviesForHero.length}M/${seedSeriesForHero.length}TV, ` +
+      `Trending: ${matchedTrendingMovies.length}M/${matchedTrendingTv.length}TV`
     );
 
-    const newHeroPool = this.buildHeroPool(
-      heroCandidateMovies,
-      heroCandidateSeries,
-      this.allRecommended
-    );
+    const newHeroPool = this.assembleCategorizedHeroPool({
+      topRatedMovies: matchedTopRatedMovies,
+      topRatedTv: matchedTopRatedTv,
+      indianMovies: matchedIndianMovies,
+      indianTv: matchedIndianTv,
+      koreanMovies: matchedKoreanMovies,
+      koreanTv: matchedKoreanTv,
+      becauseWatchedMovies: seedMoviesForHero,
+      becauseWatchedTv: seedSeriesForHero,
+      trendingMovies: matchedTrendingMovies,
+      trendingTv: matchedTrendingTv,
+      fallbackMovies: mPool,
+      fallbackSeries: sPool,
+    });
 
     if (newHeroPool.length > 0) {
-      // Preserve currently active hero title unless it has been hidden
+      // Keep active hero index if it's already part of the 24-title categorized pool; never exceed 24 titles
       const activeHeroId = this.currentHero?.channel?.id || this.discoveryState.getActiveHero();
       if (activeHeroId) {
         const existingIdx = newHeroPool.findIndex((h) => h.channel?.id === activeHeroId);
@@ -3373,9 +3646,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
             };
           }
           this.currentHeroIndex = existingIdx;
-        } else if (this.currentHero && !this.isChannelHidden(this.currentHero.channel)) {
-          newHeroPool.unshift(this.currentHero);
-          this.currentHeroIndex = 0;
         } else {
           this.currentHeroIndex = 0;
         }
@@ -3414,101 +3684,165 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
   }
 
-  private async loadHeroTmdbDiscovery(): Promise<{ item: any; isTv: boolean; category?: HeroCategory }[]> {
-    const baseParams = { "vote_count.gte": 10, sort_by: "popularity.desc" };
-    const discoveryRequests: { request: Promise<any[]>; isTv: boolean; category: HeroCategory }[] = [];
-    const addLanguageDiscovery = (language: string, category: HeroCategory, extraParams = {}) => {
-      for (const page of [1, 2]) {
-        discoveryRequests.push({
-          category,
-          isTv: false,
-          request: this.tmdbEnrichment.discoverMovies({
-            ...baseParams,
-            ...extraParams,
-            with_original_language: language,
-            page,
-          }),
-        });
-        discoveryRequests.push({
-          category,
-          isTv: true,
-          request: this.tmdbEnrichment.discoverTv({
-            ...baseParams,
-            ...extraParams,
-            with_original_language: language,
-            page,
-          }),
-        });
-      }
+  private async loadHeroTmdbDiscovery(): Promise<HeroTmdbBuckets> {
+    const emptyBuckets: HeroTmdbBuckets = {
+      topRatedMovies: [],
+      topRatedTv: [],
+      indianMovies: [],
+      indianTv: [],
+      koreanMovies: [],
+      koreanTv: [],
+      trendingMovies: [],
+      trendingTv: [],
     };
 
-    addLanguageDiscovery("en", "english");
-    addLanguageDiscovery("hi", "hindi");
-    addLanguageDiscovery("ko", "korean");
-    addLanguageDiscovery("en", "uk", { with_origin_country: "GB" });
-    addLanguageDiscovery("ja", "anime", { with_genres: "16" });
-    addLanguageDiscovery("es|fr|de|it|da|sv|no|fi", "international");
-
-    // Execute in bounded batches of 6 concurrent requests to prevent TMDB 429 rate-limiting
-    const results: PromiseSettledResult<any[]>[] = [];
-    for (let i = 0; i < discoveryRequests.length; i += 6) {
-      const batch = discoveryRequests.slice(i, i + 6);
-      const batchResults = await Promise.allSettled(batch.map((entry) => entry.request));
-      results.push(...batchResults);
-      if (i + 6 < discoveryRequests.length) {
-        await this.yieldToMain();
-      }
-    }
-
-    const candidates: { item: any; isTv: boolean; category: HeroCategory }[] = [];
-    const seen = new Set<string>();
-
-    results.forEach((result, index) => {
-      if (result.status !== "fulfilled" || !Array.isArray(result.value)) return;
-      const { isTv, category } = discoveryRequests[index];
-      for (const item of result.value) {
-        if (!this.isEligibleHeroTmdbItem(item, isTv, category)) continue;
-        const key = `${isTv ? "tv" : "movie"}:${item.id}`;
-        if (!item?.id || seen.has(key)) continue;
-        seen.add(key);
-        candidates.push({ item, isTv, category });
-      }
-    });
-
-    const [trendingMovies, trendingTv] = await Promise.allSettled([
+    const [
+      topM1, topM2, topM3,
+      topT1, topT2, topT3,
+      inM1, inM2, inT1, inT2,
+      krM1, krM2, krT1, krT2,
+      trendM, trendT, popM1, popT1,
+    ] = await Promise.allSettled([
+      // 1. All-time top rated (pages 1-3 for deep sequential cursor progression)
+      this.tmdbEnrichment.getTopRatedMovies(1),
+      this.tmdbEnrichment.getTopRatedMovies(2),
+      this.tmdbEnrichment.getTopRatedMovies(3),
+      this.tmdbEnrichment.getTopRatedTv(1),
+      this.tmdbEnrichment.getTopRatedTv(2),
+      this.tmdbEnrichment.getTopRatedTv(3),
+      // 2. Bollywood / Indian (with_origin_country=IN + minimum vote count & high rating)
+      this.tmdbEnrichment.discoverMovies({
+        with_origin_country: "IN",
+        "vote_count.gte": 100,
+        "vote_average.gte": 6.6,
+        sort_by: "vote_average.desc",
+        page: 1,
+      }),
+      this.tmdbEnrichment.discoverMovies({
+        with_origin_country: "IN",
+        "vote_count.gte": 60,
+        "vote_average.gte": 6.5,
+        sort_by: "popularity.desc",
+        page: 1,
+      }),
+      this.tmdbEnrichment.discoverTv({
+        with_origin_country: "IN",
+        "vote_count.gte": 35,
+        "vote_average.gte": 6.6,
+        sort_by: "vote_average.desc",
+        page: 1,
+      }),
+      this.tmdbEnrichment.discoverTv({
+        with_origin_country: "IN",
+        "vote_count.gte": 25,
+        "vote_average.gte": 6.5,
+        sort_by: "popularity.desc",
+        page: 1,
+      }),
+      // 3. Korean (with_origin_country=KR + minimum vote count & high rating)
+      this.tmdbEnrichment.discoverMovies({
+        with_origin_country: "KR",
+        "vote_count.gte": 120,
+        "vote_average.gte": 6.8,
+        sort_by: "vote_average.desc",
+        page: 1,
+      }),
+      this.tmdbEnrichment.discoverMovies({
+        with_origin_country: "KR",
+        "vote_count.gte": 80,
+        "vote_average.gte": 6.7,
+        sort_by: "popularity.desc",
+        page: 1,
+      }),
+      this.tmdbEnrichment.discoverTv({
+        with_origin_country: "KR",
+        "vote_count.gte": 50,
+        "vote_average.gte": 7.0,
+        sort_by: "vote_average.desc",
+        page: 1,
+      }),
+      this.tmdbEnrichment.discoverTv({
+        with_origin_country: "KR",
+        "vote_count.gte": 35,
+        "vote_average.gte": 6.8,
+        sort_by: "popularity.desc",
+        page: 1,
+      }),
+      // 5. Trending / Popular
       this.tmdbEnrichment.getTrendingMovies("week"),
       this.tmdbEnrichment.getTrendingTv("week"),
+      this.tmdbEnrichment.getPopularMovies(1),
+      this.tmdbEnrichment.getPopularTv(1),
     ]);
-    for (const [result, isTv] of [[trendingMovies, false], [trendingTv, true]] as const) {
-      if (result.status !== "fulfilled" || !Array.isArray(result.value)) continue;
-      for (const item of result.value) {
-        const category = this.getHeroTmdbCategory(item);
-        if (!category || !this.isEligibleHeroTmdbItem(item, isTv, category)) continue;
-        const key = `${isTv ? "tv" : "movie"}:${item.id}`;
-        if (!item?.id || seen.has(key)) continue;
-        seen.add(key);
-        candidates.push({ item, isTv, category });
-      }
-    }
 
-    const tmdbMovies = candidates.filter((c) => !c.isTv).length;
-    const tmdbTv = candidates.filter((c) => c.isTv).length;
-    console.log(
-      `[HeroDiscovery] TMDB candidate pool: ${tmdbMovies} movies, ${tmdbTv} TV series across 6 categories`
+    const collectUnique = (
+      batches: PromiseSettledResult<any[]>[],
+      filterFn: (item: any) => boolean,
+      tagTrending: boolean = false,
+    ): any[] => {
+      const out: any[] = [];
+      const seen = new Set<number>();
+      batches.forEach((res, idx) => {
+        if (res.status !== "fulfilled" || !Array.isArray(res.value)) return;
+        for (const item of res.value) {
+          if (!item?.id || seen.has(item.id)) continue;
+          if (!filterFn(item)) continue;
+          seen.add(item.id);
+          out.push(tagTrending && idx === 0 ? { ...item, _isTrending: true } : item);
+        }
+      });
+      return out;
+    };
+
+    const isValidReleaseDate = (item: any, isTv: boolean): boolean => {
+      const date = isTv ? (item.first_air_date || item.release_date) : (item.release_date || item.first_air_date);
+      if (!date || typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+      const t = Date.parse(date);
+      return !isNaN(t) && t <= Date.now() + 24 * 60 * 60 * 1000;
+    };
+
+    emptyBuckets.topRatedMovies = collectUnique(
+      [topM1, topM2, topM3],
+      (item) =>
+        isValidReleaseDate(item, false) &&
+        (Number(item.vote_count) || 0) >= 1000 &&
+        this.isEligibleHeroTmdbItem(item, false),
+    );
+    emptyBuckets.topRatedTv = collectUnique(
+      [topT1, topT2, topT3],
+      (item) =>
+        isValidReleaseDate(item, true) &&
+        (Number(item.vote_count) || 0) >= 300 &&
+        this.isEligibleHeroTmdbItem(item, true),
+    );
+    emptyBuckets.indianMovies = collectUnique(
+      [inM1, inM2],
+      (item) => isValidReleaseDate(item, false) && (Number(item.vote_count) || 0) >= 60,
+    );
+    emptyBuckets.indianTv = collectUnique(
+      [inT1, inT2],
+      (item) => isValidReleaseDate(item, true) && (Number(item.vote_count) || 0) >= 25,
+    );
+    emptyBuckets.koreanMovies = collectUnique(
+      [krM1, krM2],
+      (item) => isValidReleaseDate(item, false) && (Number(item.vote_count) || 0) >= 80,
+    );
+    emptyBuckets.koreanTv = collectUnique(
+      [krT1, krT2],
+      (item) => isValidReleaseDate(item, true) && (Number(item.vote_count) || 0) >= 35,
+    );
+    emptyBuckets.trendingMovies = collectUnique(
+      [trendM, popM1],
+      (item) => this.isEligibleHeroTmdbItem(item, false),
+      true,
+    );
+    emptyBuckets.trendingTv = collectUnique(
+      [trendT, popT1],
+      (item) => this.isEligibleHeroTmdbItem(item, true),
+      true,
     );
 
-    const categoryOrder: HeroCategory[] = ["english", "hindi", "korean", "uk", "anime", "international"];
-    const categoryPools = categoryOrder.map((category) => candidates
-      .filter((candidate) => candidate.category === category)
-      .sort((a, b) => (b.item.popularity || 0) - (a.item.popularity || 0)));
-    const balanced: { item: any; isTv: boolean; category?: HeroCategory }[] = [];
-    const maxLength = Math.max(...categoryPools.map((pool) => pool.length));
-    for (let index = 0; index < maxLength; index++) {
-      for (const pool of categoryPools) {
-        if (index < pool.length) balanced.push(pool[index]);
-      }
-    }
-    return balanced.slice(0, 84);
+    return emptyBuckets;
   }
 
   private getHeroTmdbCategory(item: any): HeroCategory | undefined {
@@ -3548,25 +3882,36 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
     const categoryLanguages: Record<HeroCategory, string[]> = {
       english: ["en"],
-      hindi: ["hi"],
+      hindi: ["hi", "te", "ta", "ml", "kn", "pa", "bn", "mr", "gu"],
       korean: ["ko"],
       uk: ["en"],
       anime: ["ja"],
       international: ["es", "fr", "de", "it", "da", "sv", "no", "nb", "nn", "fi"],
     };
     const allowedLanguages = [
-      "en", "hi", "ko", "ja",
+      "en", "hi", "te", "ta", "ml", "kn", "pa", "bn", "mr", "gu",
+      "ko", "ja",
       "es", "fr", "de", "it",
       "da", "sv", "no", "nb", "nn", "fi",
     ];
+
+    const countries = Array.isArray(item.origin_country)
+      ? item.origin_country.map((c: any) => String(c).toUpperCase())
+      : [];
+    const isIndianOrKorean =
+      countries.includes("IN") ||
+      countries.includes("KR") ||
+      ["hi", "te", "ta", "ml", "kn", "pa", "bn", "mr", "gu", "ko"].includes(language);
 
     if (!language || !allowedLanguages.includes(language)) {
       return false;
     }
     if (category && !categoryLanguages[category]?.includes(language)) {
-      return false;
+      if (!(category === "hindi" && countries.includes("IN"))) {
+        return false;
+      }
     }
-    if (category === "uk" && Array.isArray(item.origin_country) && !item.origin_country.includes("GB")) {
+    if (category === "uk" && countries.length > 0 && !countries.includes("GB")) {
       return false;
     }
 
@@ -3578,13 +3923,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     const newestAllowed = Date.now() + 24 * 60 * 60 * 1000;
     if (releaseTime > newestAllowed) return false;
 
-    const fourYearsAgo = new Date();
-    fourYearsAgo.setFullYear(fourYearsAgo.getFullYear() - 4);
-    if (releaseTime >= fourYearsAgo.getTime()) {
-      return true;
-    }
-
-    // Relaxed four-year restriction for high quality or user-favorited/watched titles
     const isFavorite = !!(item.is_favorite || item.favorite);
     const isHistory = !!(item.is_history || item.history || item.watched);
     if (isFavorite || isHistory) {
@@ -3593,6 +3931,26 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
     const voteAverage = Number(item.vote_average ?? item.rating ?? 0);
     const voteCount = Number(item.vote_count ?? item.voteCount ?? 0);
+    const popularity = Number(item.popularity ?? 0);
+
+    const fourYearsAgo = new Date();
+    fourYearsAgo.setFullYear(fourYearsAgo.getFullYear() - 4);
+    if (releaseTime >= fourYearsAgo.getTime()) {
+      const ninetyDaysAgo = Date.now() - 90 * 24 * 60 * 60 * 1000;
+      if (releaseTime >= ninetyDaysAgo) {
+        return (voteAverage >= 6.2 && voteCount >= 20) || (voteCount < 20 && popularity >= 25);
+      }
+      const minRecentVotes = isTv ? 25 : 45;
+      return voteAverage >= 6.4 && voteCount >= minRecentVotes;
+    }
+
+    // Older Indian/Korean catalog titles use regional vote thresholds
+    if (isIndianOrKorean) {
+      const minRegionalVotes = isTv ? 25 : 60;
+      return voteAverage >= 6.6 && voteCount >= minRegionalVotes;
+    }
+
+    // Older catalog classics require strong acclaim
     const minRating = 7.5;
     const minVotes = isTv ? 300 : 500;
     return voteAverage >= minRating && voteCount >= minVotes;
@@ -5271,6 +5629,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     const recentSet = new Set(recentHeroIds);
 
     const recommendedIds = new Set<number>(recommended.map((r) => r.id!).filter(Boolean));
+    this.heroSelectedSeedIds.clear();
 
     // 1. Separate recommendations into movies & series
     const recMovies: Channel[] = [];
@@ -5283,52 +5642,79 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
     }
 
-    // 2. Score candidate function: prioritize items with valid backdrop / TMDB enrichment + rating + personalization
+    // 2. Score candidate function: prioritize personalization + TMDB quality + taste alignment
+    const hasLangProfile = this.userLanguageWeights.size > 0;
     const getHeroScore = (c: Channel): number => {
       let score = 0;
       const cached = this.tmdbEnrichment.getEnrichmentSync(c);
-      if (cached?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION && cached.heroBackdropPath) {
-        score += 70;
-      } else if (cached?.backdropPath) {
-        score += 40;
-      } else if (cached?.posterPath) {
-        score += 15;
-      }
-      if (cached?.logoPath) score += 20;
-      if (cached?.rating && cached.rating >= 7.0) {
-        score += 10;
-        if (cached.rating >= 8.0) score += 5;
-      }
       const isFav = c.favorite || (c.id != null && this.favoritesService.isFavorite(c.id));
-      if (isFav) score += 15;
-      const q = extractQuality(c.name);
-      if (q === "4K UHD") score += 10;
-      else if (q === "1080p") score += 5;
 
-      // Personalization: Direct seed recommendation bonus
-      if (c.id != null && recommendedIds.has(c.id)) {
-        score += 25;
+      // Personalization: Cap direct seed recommendation boost to 2-3 selected Hero picks
+      if (c.id != null && this.heroSelectedSeedIds.has(c.id)) {
+        score += 36;
+        const hits = this.personalizedSeedHitsByChannelId.get(c.id) || 1;
+        if (hits > 1) {
+          score += Math.min(18, (hits - 1) * 9);
+        }
       }
 
-      // Personalization: Genre affinity bonus
-      if (cached?.genres && this.userGenreSet.size > 0) {
-        let matchCount = 0;
+      // Personalization: Weighted genre affinity
+      if (cached?.genres && this.userGenreWeights.size > 0) {
+        let genreScore = 0;
         for (const g of cached.genres) {
-          if (this.userGenreSet.has(g.toLowerCase().trim())) {
-            matchCount++;
-          }
+          const w = this.userGenreWeights.get(g.toLowerCase().trim()) || 0;
+          if (w > 0) genreScore += Math.min(10, w * 2.5);
         }
-        if (matchCount > 0) {
-          score += Math.min(20, 10 + matchCount * 5);
+        score += Math.min(28, genreScore);
+      }
+
+      // Personalization: Language affinity based on watch history & favorites
+      const lang = (cached?.originalLanguage || "").toLowerCase().trim();
+      if (hasLangProfile && lang) {
+        const langW = this.userLanguageWeights.get(lang) || 0;
+        if (langW > 0) {
+          score += Math.min(20, 8 + langW * 2.5);
+        } else if ((cached?.rating || 0) < 7.8) {
+          score -= 14;
         }
       }
 
-      // Personalization: Watch progress adjustment
+      // TMDB quality & community confidence
+      const rating = cached?.rating || 0;
+      if (rating >= 8.0) score += 22;
+      else if (rating >= 7.5) score += 16;
+      else if (rating >= 7.0) score += 10;
+      else if (rating >= 6.5) score += 4;
+      else if (rating > 0 && rating < 6.0) score -= 20;
+
+      if (cached?.voteCount && cached.voteCount > 0) {
+        score += Math.min(10, Math.log10(cached.voteCount) * 2.5);
+      }
+      if (c.id != null && this.heroTrendingChannelIds.has(c.id)) {
+        score += 10;
+      }
+
+      if (isFav) score += 12;
+
+      // Artwork & stream readiness as a lightweight tie-breaker (not dominant over relevance)
+      if (cached?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION && cached.heroBackdropPath) {
+        score += 10;
+      } else if (cached?.backdropPath) {
+        score += 5;
+      } else if (cached?.posterPath) {
+        score += 2;
+      }
+      if (cached?.logoPath) score += 5;
+      const q = extractQuality(c.name);
+      if (q === "4K UHD") score += 5;
+      else if (q === "1080p") score += 2;
+
+      // Personalization: Deprioritize already watched titles unless actively favorited
       const pct = this.getWatchProgress(c);
       if (pct > 5 && pct < 90) {
-        score += 12; // In-progress title
-      } else if (pct >= 90 && !isFav) {
-        score -= 10; // Already finished and not favorited
+        score += 4;
+      } else if ((pct >= 90 || this.isWatched(c)) && !isFav) {
+        score -= 28;
       }
 
       return score;
@@ -5396,19 +5782,76 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       return unique.map((u) => u.channel);
     };
 
-    // Sort helper that adds randomized variety jitter so similarly scored top items rotate
+    // Sort helper with gentle tie-breaking jitter so top personalized & high-quality picks win
     const sortWithVariety = (items: Channel[]): Channel[] => {
       return [...items].sort((a, b) => {
         const scoreDiff = getHeroScore(b) - getHeroScore(a);
-        const jitter = (Math.random() - 0.5) * 30;
+        const jitter = (Math.random() - 0.5) * 10;
         return scoreDiff + jitter;
       });
     };
 
-    // 4. Collect and deduplicate movie candidates
-    let rawMovies = [...recMovies, ...movies].filter(
-      (m) => m.image && m.image.startsWith("http") && this.isEligibleHeroChannel(m),
+    const isFreshHeroCandidate = (c: Channel): boolean => {
+      if (!c.image || !c.image.startsWith("http")) return false;
+      const isFav = !!(c.favorite || (c.id != null && this.favoritesService.isFavorite(c.id)));
+      if (!isFav && this.getWatchProgress(c) >= 90) return false;
+      return true;
+    };
+
+    // Select at most 3 seed-based "Because you watched" picks (distinct seed titles, balanced movie/TV)
+    const selectHeroSeedPicks = (): { seedMovies: Channel[]; seedSeries: Channel[] } => {
+      const usedSeedTitles = new Set<string>();
+      const usedFranchises = new Set<string>();
+      const pickPool = (list: Channel[], maxCount: number): Channel[] => {
+        const eligible = list.filter((c) => isFreshHeroCandidate(c) && this.isEligibleHeroChannel(c));
+        const ordered = [
+          ...sortWithVariety(eligible.filter((c) => c.id != null && !recentSet.has(c.id))),
+          ...sortWithVariety(eligible.filter((c) => c.id != null && recentSet.has(c.id))),
+        ];
+        const chosen: Channel[] = [];
+        for (const c of ordered) {
+          if (chosen.length >= maxCount || this.heroSelectedSeedIds.size >= 3) break;
+          if (!c.id) continue;
+          const seedTitle = (this.personalizedSeedTitleByChannelId.get(c.id) || "").toLowerCase();
+          if (seedTitle && usedSeedTitles.has(seedTitle)) continue;
+          const franchise = this.getFranchiseKey(c.name);
+          if (franchise && usedFranchises.has(franchise)) continue;
+
+          this.heroSelectedSeedIds.add(c.id);
+          if (seedTitle) usedSeedTitles.add(seedTitle);
+          if (franchise) usedFranchises.add(franchise);
+          chosen.push(c);
+        }
+        return chosen;
+      };
+
+      const seedMovies = pickPool(recMovies, 2);
+      const remainingTotal = Math.max(0, 3 - seedMovies.length);
+      const seedSeries = pickPool(recSeries, Math.min(2, remainingTotal));
+      if (seedMovies.length + seedSeries.length < 3) {
+        const extra = pickPool(
+          recMovies.filter((m) => !seedMovies.some((sm) => sm.id === m.id)),
+          3 - (seedMovies.length + seedSeries.length),
+        );
+        seedMovies.push(...extra);
+      }
+      return { seedMovies, seedSeries };
+    };
+
+    const { seedMovies, seedSeries } = selectHeroSeedPicks();
+    const generalMovies = movies.filter((m) => !m.id || !recommendedIds.has(m.id));
+    const generalSeries = series.filter((s) => !s.id || !recommendedIds.has(s.id));
+
+    // 4. Collect and deduplicate movie candidates (2-3 seed picks + general quality discovery)
+    let rawMovies = [...seedMovies, ...generalMovies].filter(
+      (m) => isFreshHeroCandidate(m) && this.isEligibleHeroChannel(m),
     );
+    if (rawMovies.length < halfTarget) {
+      const backfill = [...recMovies, ...movies].filter(
+        (m) => isFreshHeroCandidate(m) && this.isEligibleHeroChannel(m),
+      );
+      rawMovies = [...rawMovies, ...backfill];
+    }
     if (rawMovies.length === 0) {
       rawMovies = [...recMovies, ...movies].filter(
         (m) => m.image && m.image.startsWith("http") && this.isEligibleHeroChannel(m, true),
@@ -5438,9 +5881,15 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
 
     // 5. Collect and deduplicate series candidates
-    let rawSeries = [...recSeries, ...series].filter(
-      (s) => s.image && s.image.startsWith("http") && this.isEligibleHeroChannel(s),
+    let rawSeries = [...seedSeries, ...generalSeries].filter(
+      (s) => isFreshHeroCandidate(s) && this.isEligibleHeroChannel(s),
     );
+    if (rawSeries.length < halfTarget) {
+      const backfill = [...recSeries, ...series].filter(
+        (s) => isFreshHeroCandidate(s) && this.isEligibleHeroChannel(s),
+      );
+      rawSeries = [...rawSeries, ...backfill];
+    }
     if (rawSeries.length === 0) {
       rawSeries = [...recSeries, ...series].filter(
         (s) => s.image && s.image.startsWith("http") && this.isEligibleHeroChannel(s, true),
@@ -5493,16 +5942,21 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       if (i < poolSeries.length) combinedPool.push(poolSeries[i]);
     }
 
-    // 8. Controlled shuffle
-    const shuffled = this.shufflePool(combinedPool);
+    // 8. Tiered shuffle: keep the highest-scoring personalized & top-rated picks in the opening slots
+    const topTierCount = Math.min(8, combinedPool.length);
+    const topTier = this.shufflePool(combinedPool.slice(0, topTierCount));
+    const restTier = this.shufflePool(combinedPool.slice(topTierCount));
+    const shuffled = [...topTier, ...restTier];
 
-    // 9. Avoid opening with recently shown hero titles if alternative exists
+    // 9. Avoid opening with recently shown hero titles if an alternative in the top tier exists
     if (shuffled.length > 1 && recentHeroIds.length > 0) {
-      const freshIdx = shuffled.findIndex((ch) => ch.id != null && !recentSet.has(ch.id));
+      const freshTopIdx = shuffled.slice(0, topTierCount).findIndex((ch) => ch.id != null && !recentSet.has(ch.id));
+      const freshIdx = freshTopIdx >= 0 ? freshTopIdx : shuffled.findIndex((ch) => ch.id != null && !recentSet.has(ch.id));
       if (freshIdx > 0) {
         [shuffled[0], shuffled[freshIdx]] = [shuffled[freshIdx], shuffled[0]];
       } else if (shuffled[0].id === recentHeroIds[0]) {
-        const swapIdx = Math.floor(Math.random() * (shuffled.length - 1)) + 1;
+        const swapPoolMax = Math.max(1, topTierCount - 1);
+        const swapIdx = Math.floor(Math.random() * swapPoolMax) + 1;
         [shuffled[0], shuffled[swapIdx]] = [shuffled[swapIdx], shuffled[0]];
       }
     }
@@ -5514,6 +5968,327 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     // 10. Map to HeroItem, enqueuing priority ONLY for the active hero item (idx === 0)
     return shuffled.map((ch, idx) =>
       this.toHeroItem(ch, idx === 0 ? "high" : "normal", idx === 0, true)
+    );
+  }
+
+  /**
+   * Builds the fixed 24-title categorized Hero pool (12 movies + 12 TV series):
+   * - 8 All-Time Top Rated (4M + 4TV, sequential from persisted cursor, no repeats until loop)
+   * - 4 Indian / Bollywood (2M + 2TV)
+   * - 4 Korean (2M + 2TV)
+   * - 2 "Because you watched" (1M + 1TV, fallback to Trending if no watch history)
+   * - 6 Trending / Popular (3M + 3TV, plus any backfill needed to reach 12M + 12TV)
+   * Enforces max HERO_MAX_REPEATS_PER_POOL (4) repeats, HERO_REPEAT_COOLDOWN_POOLS (2) pool cooldown,
+   * unopened-first repeat ordering, oldest-shown-first reuse, and zero duplicates across buckets.
+   */
+  private assembleCategorizedHeroPool(input: {
+    topRatedMovies: Channel[];
+    topRatedTv: Channel[];
+    indianMovies: Channel[];
+    indianTv: Channel[];
+    koreanMovies: Channel[];
+    koreanTv: Channel[];
+    becauseWatchedMovies: Channel[];
+    becauseWatchedTv: Channel[];
+    trendingMovies: Channel[];
+    trendingTv: Channel[];
+    fallbackMovies: Channel[];
+    fallbackSeries: Channel[];
+  }): HeroItem[] {
+    const targetPerType = Math.floor(HERO_POOL_TARGET_SIZE / 2); // 12 movies + 12 TV
+    const poolHistory = this.getHeroPoolHistory();
+    const ageByChannelId = new Map<number, number>();
+    for (let poolIdx = 0; poolIdx < poolHistory.length; poolIdx++) {
+      for (const id of poolHistory[poolIdx]) {
+        if (!ageByChannelId.has(id)) {
+          ageByChannelId.set(id, poolIdx);
+        }
+      }
+    }
+
+    const openedIds = this.getOpenedHeroIds();
+    const isOpenedOrWatched = (c: Channel): boolean =>
+      c.id != null && (openedIds.has(c.id) || this.isWatched(c) || this.getWatchProgress(c) > 0);
+    const getAge = (c: Channel): number =>
+      c.id != null && ageByChannelId.has(c.id) ? ageByChannelId.get(c.id)! : Infinity;
+    const isRepeat = (c: Channel): boolean => getAge(c) < HERO_POOL_HISTORY_SIZE;
+    const isInCooldown = (c: Channel): boolean => getAge(c) < HERO_REPEAT_COOLDOWN_POOLS;
+
+    const usedChannelIds = new Set<number>();
+    const usedCleanTitles = new Set<string>();
+    const usedNormYears = new Set<string>();
+    const usedNormEntries: { clean: string; norm: string; year?: string }[] = [];
+    let repeatsUsed = 0;
+
+    const computeNorm = (c: Channel) => {
+      const clean = cleanMediaTitle(c.name).toLowerCase();
+      const norm = this.versionMatching.normalizeNumberTokens(normalizeForComparison(clean));
+      const year = extractYear(c.name);
+      return { clean, norm, year };
+    };
+
+    const isDuplicateInPool = (c: Channel): boolean => {
+      if (!c?.id || usedChannelIds.has(c.id)) return true;
+      const { clean, norm, year } = computeNorm(c);
+      if (usedCleanTitles.has(clean)) return true;
+      const normYearKey = `${norm}_${year || ""}`;
+      if (usedNormYears.has(normYearKey)) return true;
+      for (const entry of usedNormEntries) {
+        if (entry.norm === norm && (!year || !entry.year || year === entry.year)) {
+          return true;
+        }
+        if (calculateTokenSimilarity(clean, entry.clean) > 0.88) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const markUsedInPool = (c: Channel, bucket: HeroPoolBucket): void => {
+      if (!c.id) return;
+      const { clean, norm, year } = computeNorm(c);
+      usedChannelIds.add(c.id);
+      usedCleanTitles.add(clean);
+      usedNormYears.add(`${norm}_${year || ""}`);
+      usedNormEntries.push({ clean, norm, year });
+      this.heroBucketByChannelId.set(c.id, bucket);
+      if (bucket === "because_watched") {
+        this.heroSelectedSeedIds.add(c.id);
+      }
+      if (isRepeat(c)) {
+        repeatsUsed++;
+      }
+    };
+
+    const sortRepeatCandidates = (list: Channel[]): Channel[] =>
+      [...list].sort((a, b) => {
+        const aOpened = isOpenedOrWatched(a) ? 1 : 0;
+        const bOpened = isOpenedOrWatched(b) ? 1 : 0;
+        if (aOpened !== bOpened) return aOpened - bOpened; // Unopened / unwatched first
+        const ageDiff = getAge(b) - getAge(a);
+        if (ageDiff !== 0) return ageDiff; // Oldest-shown first
+        const aRating = this.tmdbEnrichment.getEnrichmentSync(a)?.rating || 0;
+        const bRating = this.tmdbEnrichment.getEnrichmentSync(b)?.rating || 0;
+        return bRating - aRating;
+      });
+
+    const isBaseEligible = (c: Channel, allowFallbackMeta: boolean): boolean =>
+      !this.isChannelHidden(c) &&
+      !!(c.image && c.image.startsWith("http")) &&
+      !isDuplicateInPool(c) &&
+      this.isEligibleHeroChannel(c, allowFallbackMeta);
+
+    const pickSequentialTopRated = (
+      list: Channel[],
+      needed: number,
+      startCursor: number,
+    ): { picked: Channel[]; nextCursor: number } => {
+      if (list.length === 0 || needed <= 0) {
+        return { picked: [], nextCursor: startCursor };
+      }
+      const total = list.length;
+      const safeStart = ((startCursor % total) + total) % total;
+      const picked: Channel[] = [];
+      let lastPickedIdx = -1;
+
+      // Pass 1: Move forward sequentially without repeating until list loops
+      for (let step = 0; step < total && picked.length < needed; step++) {
+        const idx = (safeStart + step) % total;
+        const cand = list[idx];
+        if (!isBaseEligible(cand, true)) continue;
+        if (isRepeat(cand)) continue;
+        markUsedInPool(cand, "top_rated");
+        picked.push(cand);
+        lastPickedIdx = idx;
+      }
+
+      // Pass 2: Only if list has looped and non-repeated titles are exhausted
+      if (picked.length < needed && repeatsUsed < HERO_MAX_REPEATS_PER_POOL) {
+        const repeatPool: { ch: Channel; idx: number }[] = [];
+        for (let step = 0; step < total; step++) {
+          const idx = (safeStart + step) % total;
+          const cand = list[idx];
+          if (!isBaseEligible(cand, true)) continue;
+          if (!isRepeat(cand)) continue;
+          repeatPool.push({ ch: cand, idx });
+        }
+        repeatPool.sort((a, b) => {
+          const cdDiff = (isInCooldown(a.ch) ? 1 : 0) - (isInCooldown(b.ch) ? 1 : 0);
+          if (cdDiff !== 0) return cdDiff;
+          const opDiff = (isOpenedOrWatched(a.ch) ? 1 : 0) - (isOpenedOrWatched(b.ch) ? 1 : 0);
+          if (opDiff !== 0) return opDiff;
+          return getAge(b.ch) - getAge(a.ch);
+        });
+        for (const entry of repeatPool) {
+          if (picked.length >= needed || repeatsUsed >= HERO_MAX_REPEATS_PER_POOL) break;
+          if (isDuplicateInPool(entry.ch)) continue;
+          markUsedInPool(entry.ch, "top_rated");
+          picked.push(entry.ch);
+          lastPickedIdx = entry.idx;
+        }
+      }
+
+      const nextCursor =
+        lastPickedIdx >= 0 ? (lastPickedIdx + 1) % total : (safeStart + picked.length) % total;
+      return { picked, nextCursor };
+    };
+
+    const pickCategoryItems = (
+      list: Channel[],
+      needed: number,
+      bucket: HeroPoolBucket,
+      allowExceedRepeatCap: boolean = false,
+      preferUnopenedFresh: boolean = false,
+    ): Channel[] => {
+      if (list.length === 0 || needed <= 0) return [];
+      const picked: Channel[] = [];
+
+      const strictEligible = list.filter((c) => isBaseEligible(c, false));
+      const pool = strictEligible.length >= needed ? strictEligible : list.filter((c) => isBaseEligible(c, true));
+
+      // Pass 1: Fresh titles never seen in the last 3 pools
+      let fresh = pool.filter((c) => !isRepeat(c));
+      if (preferUnopenedFresh) {
+        fresh = [
+          ...fresh.filter((c) => !isOpenedOrWatched(c)),
+          ...fresh.filter((c) => isOpenedOrWatched(c)),
+        ];
+      }
+      for (const c of fresh) {
+        if (picked.length >= needed) break;
+        if (isDuplicateInPool(c)) continue;
+        markUsedInPool(c, bucket);
+        picked.push(c);
+      }
+
+      // Pass 2: Repeats outside the 2-pool cooldown (unopened/unwatched first, oldest-shown first)
+      if (picked.length < needed && (allowExceedRepeatCap || repeatsUsed < HERO_MAX_REPEATS_PER_POOL)) {
+        const nonCooldownRepeats = sortRepeatCandidates(
+          pool.filter((c) => isRepeat(c) && !isInCooldown(c)),
+        );
+        for (const c of nonCooldownRepeats) {
+          if (picked.length >= needed) break;
+          if (!allowExceedRepeatCap && repeatsUsed >= HERO_MAX_REPEATS_PER_POOL) break;
+          if (isDuplicateInPool(c)) continue;
+          markUsedInPool(c, bucket);
+          picked.push(c);
+        }
+      }
+
+      // Pass 3: Cooldown repeats ONLY if category ran out of non-cooldown titles
+      if (picked.length < needed && (allowExceedRepeatCap || repeatsUsed < HERO_MAX_REPEATS_PER_POOL)) {
+        const cooldownRepeats = sortRepeatCandidates(pool.filter((c) => isInCooldown(c)));
+        for (const c of cooldownRepeats) {
+          if (picked.length >= needed) break;
+          if (!allowExceedRepeatCap && repeatsUsed >= HERO_MAX_REPEATS_PER_POOL) break;
+          if (isDuplicateInPool(c)) continue;
+          markUsedInPool(c, bucket);
+          picked.push(c);
+        }
+      }
+
+      return picked;
+    };
+
+    const cursors = this.getTopRatedCursors();
+    this.heroSelectedSeedIds.clear();
+
+    // --- Assemble 12 Movies ---
+    const movieSlots: Channel[] = [];
+    const topRatedM = pickSequentialTopRated(input.topRatedMovies, 4, cursors.movieIndex);
+    movieSlots.push(...topRatedM.picked);
+
+    const bwMovie = pickCategoryItems(input.becauseWatchedMovies, 1, "because_watched", false, true);
+    if (bwMovie.length > 0) {
+      movieSlots.push(...bwMovie);
+    } else {
+      movieSlots.push(...pickCategoryItems(input.trendingMovies, 1, "trending"));
+    }
+
+    movieSlots.push(...pickCategoryItems(input.indianMovies, 2, "indian"));
+    movieSlots.push(...pickCategoryItems(input.koreanMovies, 2, "korean"));
+
+    if (movieSlots.length < targetPerType) {
+      movieSlots.push(...pickCategoryItems(input.trendingMovies, targetPerType - movieSlots.length, "trending"));
+    }
+    if (movieSlots.length < targetPerType) {
+      movieSlots.push(...pickCategoryItems(input.fallbackMovies, targetPerType - movieSlots.length, "trending"));
+    }
+    if (movieSlots.length < targetPerType) {
+      movieSlots.push(
+        ...pickCategoryItems(
+          [...input.trendingMovies, ...input.indianMovies, ...input.koreanMovies, ...input.fallbackMovies],
+          targetPerType - movieSlots.length,
+          "trending",
+          true,
+        ),
+      );
+    }
+
+    // --- Assemble 12 TV Series ---
+    const tvSlots: Channel[] = [];
+    const topRatedT = pickSequentialTopRated(input.topRatedTv, 4, cursors.tvIndex);
+    tvSlots.push(...topRatedT.picked);
+
+    const bwTv = pickCategoryItems(input.becauseWatchedTv, 1, "because_watched", false, true);
+    if (bwTv.length > 0) {
+      tvSlots.push(...bwTv);
+    } else {
+      tvSlots.push(...pickCategoryItems(input.trendingTv, 1, "trending"));
+    }
+
+    tvSlots.push(...pickCategoryItems(input.indianTv, 2, "indian"));
+    tvSlots.push(...pickCategoryItems(input.koreanTv, 2, "korean"));
+
+    if (tvSlots.length < targetPerType) {
+      tvSlots.push(...pickCategoryItems(input.trendingTv, targetPerType - tvSlots.length, "trending"));
+    }
+    if (tvSlots.length < targetPerType) {
+      tvSlots.push(...pickCategoryItems(input.fallbackSeries, targetPerType - tvSlots.length, "trending"));
+    }
+    if (tvSlots.length < targetPerType) {
+      tvSlots.push(
+        ...pickCategoryItems(
+          [...input.trendingTv, ...input.indianTv, ...input.koreanTv, ...input.fallbackSeries],
+          targetPerType - tvSlots.length,
+          "trending",
+          true,
+        ),
+      );
+    }
+
+    this.saveTopRatedCursors(topRatedM.nextCursor, topRatedT.nextCursor);
+
+    // Shuffle within Movies and TV separately for varied category presentation, then interleave M/TV
+    const mixedMovies = this.shufflePool(movieSlots.slice(0, targetPerType));
+    const mixedTv = this.shufflePool(tvSlots.slice(0, targetPerType));
+
+    const combinedPool: Channel[] = [];
+    const maxLen = Math.max(mixedMovies.length, mixedTv.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < mixedMovies.length) combinedPool.push(mixedMovies[i]);
+      if (i < mixedTv.length) combinedPool.push(mixedTv[i]);
+    }
+
+    const recentHeroIds = this.getRecentHeroIds();
+    if (combinedPool.length > 1 && recentHeroIds.length > 0 && combinedPool[0].id === recentHeroIds[0]) {
+      const swapIdx = combinedPool.findIndex((c, idx) => idx > 0 && c.id !== recentHeroIds[0]);
+      if (swapIdx > 0) {
+        [combinedPool[0], combinedPool[swapIdx]] = [combinedPool[swapIdx], combinedPool[0]];
+      }
+    }
+
+    const finalIds = combinedPool.map((c) => c.id!).filter((id) => id > 0);
+    this.recordHeroPoolHistory(finalIds);
+
+    console.log(
+      `[HeroDiscovery] Assembled categorized Hero pool: ${mixedMovies.length} movies + ${mixedTv.length} TV series ` +
+      `(total: ${combinedPool.length}, repeats used: ${repeatsUsed}/${HERO_MAX_REPEATS_PER_POOL}, ` +
+      `next TopRated cursors: M=${topRatedM.nextCursor}, TV=${topRatedT.nextCursor})`
+    );
+
+    return combinedPool.map((ch, idx) =>
+      this.toHeroItem(ch, idx === 0 ? "high" : "normal", idx === 0, true),
     );
   }
 
@@ -5581,6 +6356,35 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.tmdbEnrichment.enqueue(channel, priority);
     }
 
+    let recommendationReason: string | undefined;
+    if (channel.id != null) {
+      const bucket = this.heroBucketByChannelId.get(channel.id);
+      if (bucket === "because_watched") {
+        const seedTitle = this.personalizedSeedTitleByChannelId.get(channel.id);
+        recommendationReason =
+          seedTitle && seedTitle.length <= 20 ? `Because you watched ${seedTitle}` : "Recommended for You";
+      } else if (bucket === "top_rated") {
+        recommendationReason = "All-Time Top Rated";
+      } else if (bucket === "indian") {
+        recommendationReason = "Indian Top Rated";
+      } else if (bucket === "korean") {
+        recommendationReason = "Korean Top Rated";
+      } else if (bucket === "trending") {
+        recommendationReason = this.heroTrendingChannelIds.has(channel.id)
+          ? "Trending Now"
+          : "Popular on TMDB";
+      } else {
+        const seedTitle = this.heroSelectedSeedIds.has(channel.id)
+          ? this.personalizedSeedTitleByChannelId.get(channel.id)
+          : undefined;
+        if (seedTitle) {
+          recommendationReason = seedTitle.length <= 20 ? `Because you watched ${seedTitle}` : "For You";
+        } else if (this.heroTrendingChannelIds.has(channel.id)) {
+          recommendationReason = "Trending Now";
+        }
+      }
+    }
+
     return {
       channel,
       cleanTitle,
@@ -5595,6 +6399,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       favorite: channel.favorite,
       rating,
       contentRating,
+      recommendationReason,
     };
   }
 
@@ -7017,10 +7822,12 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   async handleHeroPlay(hero: HeroItem): Promise<void> {
+    this.recordHeroOpened(hero?.channel?.id);
     await this.embeddedPlayer.playMediaDirectly(hero.channel);
   }
 
   handleHeroDetails(hero: HeroItem) {
+    this.recordHeroOpened(hero?.channel?.id);
     if (hero.channel.media_type === MediaType.serie) {
       this.tvDetailService.openTvDetail(hero.channel);
     } else if (hero.channel.media_type === MediaType.movie) {
@@ -7046,12 +7853,22 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   getRecommendationLabel(hero?: HeroItem): string | undefined {
-    if (!hero || hero.rating == null || hero.rating <= 0) return undefined;
-    const r = hero.rating;
-    if (r <= 10) {
-      return `Recommended ${Math.round(r * 10)}%`;
+    if (!hero) return undefined;
+    const ratingVal =
+      hero.rating != null && hero.rating > 0
+        ? (hero.rating <= 10 ? hero.rating.toFixed(1) : (hero.rating / 10).toFixed(1))
+        : undefined;
+
+    if (hero.recommendationReason) {
+      return ratingVal && !hero.recommendationReason.startsWith("Because you watched")
+        ? `${hero.recommendationReason} · ★ ${ratingVal}`
+        : hero.recommendationReason;
     }
-    return `Recommended ${Math.round(r)}%`;
+    if (ratingVal) {
+      const num = parseFloat(ratingVal);
+      return num >= 7.8 ? `Top Rated · ★ ${ratingVal}` : `★ ${ratingVal} on TMDB`;
+    }
+    return undefined;
   }
 
   isWatched(channel?: Channel): boolean {

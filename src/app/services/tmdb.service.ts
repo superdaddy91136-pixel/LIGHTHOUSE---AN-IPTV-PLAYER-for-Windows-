@@ -941,8 +941,9 @@ function extractBestHeroBackdrops(
   const getResolutionTier = (b: any): number => {
     const w = Number(b.width) || 0;
     const h = Number(b.height) || 0;
-    if (w >= 1920 && h >= 1080) return 2;
-    if (w >= 1280 && h >= 720) return 1;
+    if (w >= 2560 && h >= 1440) return 3; // 2K / QHD / 4K UHD
+    if (w >= 1920 && h >= 1080) return 2; // Full HD 1080p
+    if (w >= 1280 && h >= 720) return 1; // HD 720p
     return 0;
   };
 
@@ -969,25 +970,30 @@ function extractBestHeroBackdrops(
   };
 
   const sorted = [...pool].sort((a, b) => {
-    const resDiff = getResolutionTier(b) - getResolutionTier(a);
-    if (resDiff !== 0) return resDiff;
+    // 1. Require Full-HD+ (>= 1080p) before 720p/fallback
+    const aFhdPlus = getResolutionTier(a) >= 2 ? 1 : 0;
+    const bFhdPlus = getResolutionTier(b) >= 2 ? 1 : 0;
+    if (aFhdPlus !== bFhdPlus) return bFhdPlus - aFhdPlus;
 
+    // 2. Keep clean/textless artwork ahead of foreign-text banners
     const langDiff = getTextlessLangTier(b) - getTextlessLangTier(a);
     if (langDiff !== 0) return langDiff;
 
+    // 3. Within the same clean/textless tier, always prefer 2K/4K (>= 2560x1440) over 1080p
+    const resDiff = getResolutionTier(b) - getResolutionTier(a);
+    if (resDiff !== 0) return resDiff;
+
+    // 4. Prefer standard 16:9 widescreen framing
     const aNear16x9 = isNear16x9(a) ? 1 : 0;
     const bNear16x9 = isNear16x9(b) ? 1 : 0;
     if (aNear16x9 !== bNear16x9) return bNear16x9 - aNear16x9;
 
-    const aVote = getVoteQuality(a);
-    const bVote = getVoteQuality(b);
-    if (Math.abs(bVote - aVote) > 0.5) return bVote - aVote;
-
+    // 5. Within same resolution/language tier, prefer higher pixel count, then community vote quality
     const aPixels = (Number(a.width) || 0) * (Number(a.height) || 0);
     const bPixels = (Number(b.width) || 0) * (Number(b.height) || 0);
     if (aPixels !== bPixels) return bPixels - aPixels;
 
-    return bVote - aVote;
+    return getVoteQuality(b) - getVoteQuality(a);
   });
 
   const bestCandidate = sorted[0];
@@ -997,20 +1003,19 @@ function extractBestHeroBackdrops(
   }
 
   const curated: string[] = [bestPath];
-  // Only rotate alternates when #1 is Full-HD+ and alternates match the same top quality tier
-  if (getResolutionTier(bestCandidate) === 2) {
+  const bestResTier = getResolutionTier(bestCandidate);
+  // Only rotate alternates when #1 is Full-HD+ and alternates match the same top quality tier (so 2K/4K never downgrades to 1080p)
+  if (bestResTier >= 2) {
     const bestLangTier = getTextlessLangTier(bestCandidate);
     const best16x9 = isNear16x9(bestCandidate);
-    const bestVote = getVoteQuality(bestCandidate);
 
     for (let i = 1; i < sorted.length && curated.length < 3; i++) {
       const cand = sorted[i];
       const candPath = normalizeTmdbImagePath(cand?.file_path);
       if (!candPath || curated.includes(candPath)) continue;
-      if (getResolutionTier(cand) !== 2) break;
+      if (getResolutionTier(cand) !== bestResTier) continue;
       if (getTextlessLangTier(cand) !== bestLangTier) continue;
       if (best16x9 && !isNear16x9(cand)) continue;
-      if (bestVote >= 2 && getVoteQuality(cand) <= 0) continue;
       curated.push(candPath);
     }
   }

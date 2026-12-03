@@ -804,70 +804,106 @@ export class TmdbEnrichmentService {
   }
 
   /**
-   * Fetches recommendations and similar titles for multiple seeds (movies or TV).
-   * Runs bounded concurrent requests with deduplication.
+   * Fetches recommendations (prioritizing collaborative TMDB recommendations over noisy /similar)
+   * for multiple seeds, annotating multi-seed overlap (`_seedHits`) and seed title (`_seedTitle`).
    */
-  async getRecommendationsForSeeds(seeds: { tmdbId: number; isTv: boolean }[]): Promise<any[]> {
+  async getRecommendationsForSeeds(
+    seeds: { tmdbId: number; isTv: boolean; title?: string }[],
+  ): Promise<any[]> {
     if (!this.configService.isEnabled() || seeds.length === 0) return [];
 
     const now = Date.now();
-    const candidateMap = new Map<number, any>();
+    const candidateMap = new Map<string, any>();
 
-    // Balance movie seeds and TV seeds: up to 3 movie seeds and up to 3 TV seeds (max 6 total)
-    const movieSeeds = seeds.filter((s) => !s.isTv).slice(0, 3);
-    const tvSeeds = seeds.filter((s) => s.isTv).slice(0, 3);
+    // Balance movie seeds and TV seeds: up to 4 movie seeds and up to 4 TV seeds (max 8 total)
+    const movieSeeds = seeds.filter((s) => !s.isTv).slice(0, 4);
+    const tvSeeds = seeds.filter((s) => s.isTv).slice(0, 4);
     const targetSeeds = [...movieSeeds, ...tvSeeds];
 
     const promises = targetSeeds.map(async (seed) => {
       const cacheKey = `${seed.isTv ? 'tv' : 'mv'}_${seed.tmdbId}`;
       const cached = this.recommendationsCache.get(cacheKey);
+      let items: any[];
       if (cached && now - cached.timestamp < this.DISCOVERY_CACHE_TTL) {
-        return cached.data;
-      }
+        items = cached.data;
+      } else {
+        const recList = seed.isTv
+          ? await this.tmdbService.getTvRecommendations(seed.tmdbId, 1)
+          : await this.tmdbService.getMovieRecommendations(seed.tmdbId, 1);
 
-      const [rec, sim] = await Promise.allSettled([
-        seed.isTv
-          ? this.tmdbService.getTvRecommendations(seed.tmdbId, 1)
-          : this.tmdbService.getMovieRecommendations(seed.tmdbId, 1),
-        seed.isTv
-          ? this.tmdbService.getSimilarTv(seed.tmdbId, 1)
-          : this.tmdbService.getSimilarMovies(seed.tmdbId, 1),
-      ]);
-
-      const items: any[] = [];
-      if (rec.status === 'fulfilled' && Array.isArray(rec.value)) {
-        for (const it of rec.value) {
-          if (it) {
-            it.media_type = seed.isTv ? 'tv' : 'movie';
-            items.push(it);
+        items = [];
+        const seenIds = new Set<number>();
+        if (Array.isArray(recList)) {
+          for (const it of recList) {
+            if (it?.id && !seenIds.has(it.id)) {
+              seenIds.add(it.id);
+              items.push({
+                ...it,
+                media_type: seed.isTv ? 'tv' : 'movie',
+                _fromRecommendation: true,
+              });
+            }
           }
         }
-      }
-      if (sim.status === 'fulfilled' && Array.isArray(sim.value)) {
-        for (const it of sim.value) {
-          if (it) {
-            it.media_type = seed.isTv ? 'tv' : 'movie';
-            items.push(it);
+
+        // Only pull /similar as a quality-filtered backfill if /recommendations was sparse
+        if (items.length < 6) {
+          const simList = seed.isTv
+            ? await this.tmdbService.getSimilarTv(seed.tmdbId, 1)
+            : await this.tmdbService.getSimilarMovies(seed.tmdbId, 1);
+          if (Array.isArray(simList)) {
+            for (const it of simList) {
+              if (!it?.id || seenIds.has(it.id)) continue;
+              if ((Number(it.vote_average) || 0) < 6.5 || (Number(it.vote_count) || 0) < 50) {
+                continue;
+              }
+              seenIds.add(it.id);
+              items.push({
+                ...it,
+                media_type: seed.isTv ? 'tv' : 'movie',
+                _fromRecommendation: false,
+              });
+            }
           }
         }
+
+        this.recommendationsCache.set(cacheKey, { data: items, timestamp: now });
       }
 
-      this.recommendationsCache.set(cacheKey, { data: items, timestamp: now });
-      return items;
+      return { items, seedTitle: seed.title };
     });
 
     const settled = await Promise.allSettled(promises);
     for (const res of settled) {
-      if (res.status === 'fulfilled' && Array.isArray(res.value)) {
-        for (const item of res.value) {
-          if (item?.id && !candidateMap.has(item.id)) {
-            candidateMap.set(item.id, item);
+      if (res.status !== 'fulfilled' || !Array.isArray(res.value?.items)) continue;
+      const seedTitle = res.value.seedTitle;
+      for (const item of res.value.items) {
+        if (!item?.id) continue;
+        const typeKey = `${item.media_type === 'tv' ? 'tv' : 'mv'}:${item.id}`;
+        const existing = candidateMap.get(typeKey);
+        if (existing) {
+          existing._seedHits = (existing._seedHits || 1) + 1;
+          if (!existing._fromRecommendation && item._fromRecommendation) {
+            existing._fromRecommendation = true;
+            if (seedTitle) existing._seedTitle = seedTitle;
           }
+        } else {
+          candidateMap.set(typeKey, {
+            ...item,
+            _seedHits: 1,
+            _seedTitle: seedTitle,
+          });
         }
       }
     }
 
-    return Array.from(candidateMap.values());
+    return Array.from(candidateMap.values()).sort((a, b) => {
+      const hitDiff = (b._seedHits || 1) - (a._seedHits || 1);
+      if (hitDiff !== 0) return hitDiff;
+      const recDiff = (b._fromRecommendation ? 1 : 0) - (a._fromRecommendation ? 1 : 0);
+      if (recDiff !== 0) return recDiff;
+      return (Number(b.vote_average) || 0) - (Number(a.vote_average) || 0);
+    });
   }
 
   /**
