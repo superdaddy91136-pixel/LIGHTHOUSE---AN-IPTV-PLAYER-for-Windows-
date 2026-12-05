@@ -671,8 +671,12 @@ body::-webkit-scrollbar-thumb:active {
   color: #ffffff;
 }
 
-/* Pagination Indicators */
+/* Pagination Indicators (Zero-Reflow GPU-Composited Pills) */
 .hero-pagination-dots {
+  --hero-dot-w: 24px;
+  --hero-dot-h: 4px;
+  --hero-dot-gap: 8px;
+  --hero-dot-step: calc(var(--hero-dot-w) + var(--hero-dot-gap));
   position: absolute;
   bottom: 1.25rem;
   left: 108px;
@@ -680,65 +684,104 @@ body::-webkit-scrollbar-thumb:active {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
   z-index: 20;
   pointer-events: auto;
 }
 
 @media screen and (max-width: 767px) {
   .hero-pagination-dots {
+    --hero-dot-w: 20px;
+    --hero-dot-gap: 8px;
     left: 86px;
     bottom: 0.75rem;
   }
 }
 
+.hero-pagination-track-group {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--hero-dot-gap);
+}
+
 .hero-dot {
   position: relative;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.32);
+  flex: 0 0 var(--hero-dot-w);
+  width: var(--hero-dot-w);
+  height: var(--hero-dot-h);
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.24);
   border: none;
   padding: 0;
   cursor: pointer;
-  transition: width 0.25s ease, background-color 0.25s ease;
+  transform: translateZ(0) scaleY(1);
+  transition:
+    background-color 0.22s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   outline: none;
 }
 
-/* Subtle hit target padding for comfortable clicking without altering dot visual size */
+/* Generous invisible hit target without altering pill visual geometry */
 .hero-dot::before {
   content: '';
   position: absolute;
-  top: -8px;
-  bottom: -8px;
-  left: -5px;
-  right: -5px;
+  top: -10px;
+  bottom: -10px;
+  left: -4px;
+  right: -4px;
 }
 
-.hero-dot:hover {
-  background: rgba(255, 255, 255, 0.55);
+.hero-dot:not(.active):hover {
+  background: rgba(255, 255, 255, 0.50);
+  transform: translateZ(0) scaleY(1.25);
+}
+
+.hero-dot:focus-visible {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.7);
 }
 
 .hero-dot.active {
-  width: 34px;
+  cursor: default;
+}
+
+.hero-dot-glider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--hero-dot-w);
+  height: var(--hero-dot-h);
   border-radius: 9999px;
   background: rgba(255, 255, 255, 0.30);
-  cursor: default;
   overflow: hidden;
+  pointer-events: none;
+  transform: translate3d(calc(var(--active-dot-index, 0) * var(--hero-dot-step)), 0, 0);
+  transition:
+    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.24s ease;
+  will-change: transform;
+}
+
+.hero-dot-glider.gliding {
+  background: rgba(255, 255, 255, 0.48);
 }
 
 .hero-dot-fill {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+  inset: 0;
   border-radius: 9999px;
   background: #ffffff;
   transform-origin: left center;
   transform: scaleX(0);
+  opacity: 1;
   animation: heroPillFill var(--banner-rotate-ms, 10000ms) linear forwards;
+  transition: opacity 0.14s ease-out;
+  will-change: transform, opacity;
   pointer-events: none;
+}
+
+.hero-dot-fill.resetting {
+  animation-play-state: paused !important;
+  opacity: 0;
 }
 
 .hero-dot-fill.paused {
@@ -755,8 +798,13 @@ body::-webkit-scrollbar-thumb:active {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hero-dot,
+  .hero-dot-glider {
+    transition: none !important;
+  }
   .hero-dot-fill {
     animation: none !important;
+    transition: none !important;
     transform: scaleX(1) !important;
   }
 }

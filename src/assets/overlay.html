@@ -342,6 +342,110 @@
       color: #fecaca;
     }
 
+    /* LIVE TV CHANNEL TUNING PILL (GPU-ONLY, ZERO BLUR OVERHEAD) */
+    .live-tuning-pill {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      max-width: min(380px, calc(100vw - 48px));
+      padding: 10px 16px;
+      border-radius: 14px;
+      background: rgba(14, 16, 22, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), inset 0 1px 0 0 rgba(255, 255, 255, 0.10);
+      color: #ffffff;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+      z-index: 95;
+      opacity: 0;
+      visibility: hidden;
+      transform: translate3d(-50%, -50%, 0) scale(0.95);
+      transition:
+        opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+        visibility 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.20s cubic-bezier(0.22, 1, 0.36, 1),
+        left 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @media screen and (min-width: 1060px) {
+      body.channels-drawer-open .live-tuning-pill {
+        left: calc(50% - 328px);
+      }
+    }
+
+    .live-tuning-pill.visible {
+      opacity: 1;
+      visibility: visible;
+      transform: translate3d(-50%, -50%, 0) scale(1);
+    }
+
+    .live-tuning-logo-box {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .live-tuning-logo-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      padding: 2px;
+    }
+
+    .live-tuning-logo-fallback {
+      color: rgba(255, 255, 255, 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .live-tuning-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      gap: 1px;
+    }
+
+    .live-tuning-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .live-tuning-sub {
+      font-size: 11px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.68);
+      white-space: nowrap;
+    }
+
+    .live-tuning-spinner {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      border: 2px solid rgba(255, 255, 255, 0.24);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      will-change: transform;
+    }
+
+    .live-tuning-pill.visible .live-tuning-spinner {
+      animation: rebufferSpin 0.75s linear infinite;
+    }
+
     /* MINI CHANNEL INFO BANNER (SHOWN ON SWITCH WHEN DRAWER IS CLOSED) */
     .channel-info-banner {
       position: absolute;
@@ -3341,6 +3445,23 @@
       <span id="screenshotToastText"></span>
     </div>
 
+    <!-- LIVE CHANNEL TUNING / LOADING PILL -->
+    <div class="live-tuning-pill" id="liveTuningPill" aria-live="polite">
+      <div class="live-tuning-logo-box">
+        <img class="live-tuning-logo-img" id="liveTuningLogo" src="" alt="" referrerpolicy="no-referrer" style="display: none;" />
+        <div class="live-tuning-logo-fallback" id="liveTuningLogoFallback">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/>
+          </svg>
+        </div>
+      </div>
+      <div class="live-tuning-text">
+        <span class="live-tuning-name" id="liveTuningName"></span>
+        <span class="live-tuning-sub">Loading channel…</span>
+      </div>
+      <span class="live-tuning-spinner" aria-hidden="true"></span>
+    </div>
+
     <!-- MINI CHANNEL INFO BANNER -->
     <div class="channel-info-banner" id="channelInfoBanner" aria-live="polite">
       <div class="ch-logo-box">
@@ -3990,6 +4111,11 @@
       const screenshotToast = document.getElementById('screenshotToast');
       const screenshotToastText = document.getElementById('screenshotToastText');
       let screenshotToastTimer = null;
+      const liveTuningPill = document.getElementById('liveTuningPill');
+      const liveTuningLogo = document.getElementById('liveTuningLogo');
+      const liveTuningLogoFallback = document.getElementById('liveTuningLogoFallback');
+      const liveTuningName = document.getElementById('liveTuningName');
+      let liveTuningSafetyTimer = null;
       let screenshotInFlight = false;
       let isLiveReconnecting = false;
       let isLiveFailedIdle = false;
@@ -5100,6 +5226,7 @@
         modalAudioSubs.classList.remove('open');
         drawerEpisodes.classList.remove('open');
         drawerChannels.classList.remove('open');
+        document.body.classList.remove('channels-drawer-open');
         boxNerdStats.classList.remove('open');
         if (speedMenu) speedMenu.classList.remove('open');
         if (volumeControlWrap) volumeControlWrap.classList.remove('open');
@@ -8577,6 +8704,54 @@
         scheduleBannerAutoHide(hasEpg ? 4000 : 2800);
       }
 
+      function hideLiveTuningState() {
+        if (liveTuningSafetyTimer) {
+          clearTimeout(liveTuningSafetyTimer);
+          liveTuningSafetyTimer = null;
+        }
+        if (liveTuningPill) {
+          liveTuningPill.classList.remove('visible');
+        }
+      }
+
+      function showLiveTuningState(chOrName) {
+        if (currentContentMode !== 'live' || !liveTuningPill || !liveTuningName) return;
+        const name = typeof chOrName === 'string'
+          ? chOrName
+          : (chOrName?.name || 'Live TV');
+        const logoUrl = typeof chOrName === 'object' && chOrName
+          ? (chOrName.image || chOrName.logo || '')
+          : '';
+
+        liveTuningName.textContent = name || 'Live TV';
+        if (liveTuningLogo && liveTuningLogoFallback) {
+          if (logoUrl) {
+            liveTuningLogo.onerror = () => {
+              liveTuningLogo.style.display = 'none';
+              liveTuningLogoFallback.style.display = 'flex';
+            };
+            liveTuningLogo.onload = () => {
+              liveTuningLogo.style.display = '';
+              liveTuningLogoFallback.style.display = 'none';
+            };
+            liveTuningLogo.alt = name || 'Channel logo';
+            liveTuningLogo.src = logoUrl;
+            liveTuningLogo.style.display = '';
+            liveTuningLogoFallback.style.display = 'none';
+          } else {
+            liveTuningLogo.removeAttribute('src');
+            liveTuningLogo.style.display = 'none';
+            liveTuningLogoFallback.style.display = 'flex';
+          }
+        }
+        liveTuningPill.classList.add('visible');
+        if (liveTuningSafetyTimer) clearTimeout(liveTuningSafetyTimer);
+        liveTuningSafetyTimer = setTimeout(() => {
+          liveTuningSafetyTimer = null;
+          hideLiveTuningState();
+        }, 15000);
+      }
+
       function selectChannel(ch) {
         if (!ch || ch.id == null) return;
         clearChannelBannerEpg();
@@ -8599,12 +8774,13 @@
 
         // Move highlight immediately in DOM
         syncCurrentChannelHighlight(ch.id);
+        showLiveTuningState(ch);
 
         if (!drawerChannels || !drawerChannels.classList.contains('open')) {
           showChannelInfoBanner(ch);
         }
 
-        // Seamless stream switch routed via Angular EmbeddedPlayerService (handles add_last_watched & switch_embedded_channel once)
+        // Seamless stream switch routed via Angular EmbeddedPlayerService
         tauriEmit('select-player-channel', { channelId: ch.id, channel: ch });
         showControls();
       }
@@ -8694,6 +8870,7 @@
       async function openChannelsDrawer(focusSearch = false) {
         hideChannelInfoBanner();
         drawerChannels.classList.add('open');
+        document.body.classList.add('channels-drawer-open');
         btnChannels.classList.add('active');
         const epoch = ++channelSwitcherState.openEpoch;
         channelSwitcherState.isOpen = true;
@@ -8756,6 +8933,7 @@
       function closeChannelsMenu() {
         if (!drawerChannels.classList.contains('open')) return;
         drawerChannels.classList.remove('open');
+        document.body.classList.remove('channels-drawer-open');
         btnChannels.classList.remove('active');
         btnChannels.blur();
         cleanupChannelsDrawerState();
@@ -9367,6 +9545,9 @@
         if (!isLiveReconnecting) {
           clearReconnectToast();
         }
+        if (isLiveFailedIdle) {
+          hideLiveTuningState();
+        }
         updateGoLiveUI();
         syncLiveCachePolling();
       });
@@ -9893,6 +10074,7 @@
 
           if (parsed.event === 'file-loaded') {
             isMediaLoaded = true;
+            hideLiveTuningState();
             isLiveReconnecting = false;
             isLiveFailedIdle = false;
             if (skipToLiveInFlight) {
@@ -9921,6 +10103,7 @@
 
           if (parsed.event === 'playback-restart') {
             isMediaLoaded = true;
+            hideLiveTuningState();
             isLiveReconnecting = false;
             isLiveFailedIdle = false;
             if (skipToLiveInFlight) {
@@ -9948,22 +10131,34 @@
 
           if (parsed.event === 'end-file') {
             clearRebufferState();
-            if (currentActiveChannelId && currentContentMode !== 'live' && parsed.reason === 'eof') {
-              const effDuration = duration > 0 ? duration : (cachedDuration > 0 ? cachedDuration : 0);
-              tauriEmit('save-playback-progress', {
-                channelId: currentActiveChannelId,
-                time: Math.round(effDuration),
-                duration: Math.round(effDuration),
-                completed: true
-              });
+            if (parsed.reason === 'error') {
+              hideLiveTuningState();
+            }
+            if (currentContentMode !== 'live' && parsed.reason === 'eof') {
+              if (currentActiveChannelId) {
+                const effDuration = duration > 0 ? duration : (cachedDuration > 0 ? cachedDuration : 0);
+                tauriEmit('save-playback-progress', {
+                  channelId: currentActiveChannelId,
+                  time: Math.round(effDuration),
+                  duration: Math.round(effDuration),
+                  completed: true
+                });
+              }
               if (currentContentMode === 'episode' && upNextState.isShowing && upNextState.cancelledForMediaId !== currentActiveChannelId) {
                 clearUpNextTimer();
                 hideUpNextCard(false);
                 executePlayNextEpisode();
-              } else if (currentContentMode === 'movie' && movieRecsState.isShowing && movieRecsState.cancelledForMediaId !== currentActiveChannelId) {
+              } else if (
+                currentContentMode === 'movie' &&
+                movieRecsState.isShowing &&
+                movieRecsState.cancelledForMediaId !== currentActiveChannelId &&
+                movieRecsState.items?.[movieRecsState.selectedIndex]
+              ) {
                 clearMovieRecsTimer();
                 hideMovieRecsCard(false);
                 executePlayMovieRec(movieRecsState.items[movieRecsState.selectedIndex]);
+              } else {
+                tauriInvoke('stop_embedded_poc');
               }
             }
             return;
@@ -10479,64 +10674,75 @@
         }
       });
 
+      function applyActiveLiveChannelUpdate(payload) {
+        if (!payload) return;
+        const prevChId = channelSwitcherState.currentChannelId;
+        if (payload.currentChannelId != null) {
+          currentActiveChannelId = payload.currentChannelId;
+          channelsData.currentChannelId = payload.currentChannelId;
+          if (prevChId != null && payload.currentChannelId !== prevChId) {
+            const outgoing = findKnownChannelById(prevChId);
+            if (outgoing && outgoing.id !== payload.currentChannelId) {
+              channelSwitcherState.previousChannelObj = outgoing;
+            }
+          }
+          channelSwitcherState.currentChannelId = payload.currentChannelId;
+        }
+        if (payload.currentChannel && payload.currentChannel.id != null) {
+          channelSwitcherState.currentChannelObj = payload.currentChannel;
+        } else if (channelSwitcherState.currentChannelId != null) {
+          const matched = findKnownChannelById(channelSwitcherState.currentChannelId);
+          if (matched) channelSwitcherState.currentChannelObj = matched;
+        }
+        if (payload.currentGroupId != null) {
+          channelsData.currentGroupId = payload.currentGroupId;
+          channelSwitcherState.currentGroupId = payload.currentGroupId;
+          if (!channelSwitcherState.hasUserSelectedFolder && channelSwitcherState.selectedFolderId == null) {
+            channelSwitcherState.selectedFolderId = payload.currentGroupId;
+          }
+        }
+        if (drawerChannels && drawerChannels.classList.contains('open')) {
+          syncCurrentChannelHighlight(channelSwitcherState.currentChannelId);
+          if (
+            !channelSwitcherState.isSearching &&
+            !channelSwitcherState.channelsLoading &&
+            channelSwitcherState.channels.length === 0
+          ) {
+            loadFolderChannels(channelSwitcherState.selectedFolderId, 1, 'replace', channelSwitcherState.openEpoch);
+          }
+        } else if (
+          currentContentMode === 'live' &&
+          prevChId != null &&
+          payload.currentChannelId != null &&
+          payload.currentChannelId !== prevChId &&
+          channelSwitcherState.currentChannelObj
+        ) {
+          showChannelInfoBanner(channelSwitcherState.currentChannelObj);
+        }
+        if (currentContentMode === 'live' && payload.currentChannelId !== prevChId) {
+          updateLiveEpgProgressUI();
+          renderFormattedTitles();
+        }
+      }
+
       tauriListen('embedded-player-channels-data', (event) => {
         if (event?.payload) {
-          const prevChId = channelSwitcherState.currentChannelId;
-          if (event.payload.currentChannelId != null) {
-            currentActiveChannelId = event.payload.currentChannelId;
-          }
           channelsData = {
             currentChannelId: event.payload.currentChannelId,
             currentGroupId: event.payload.currentGroupId,
             sourceIds: event.payload.sourceIds || [],
             channels: event.payload.channels || []
           };
-          if (event.payload.currentChannelId != null) {
-            if (prevChId != null && event.payload.currentChannelId !== prevChId) {
-              const outgoing = findKnownChannelById(prevChId);
-              if (outgoing && outgoing.id !== event.payload.currentChannelId) {
-                channelSwitcherState.previousChannelObj = outgoing;
-              }
-            }
-            channelSwitcherState.currentChannelId = event.payload.currentChannelId;
-          }
-          if (event.payload.currentChannel && event.payload.currentChannel.id != null) {
-            channelSwitcherState.currentChannelObj = event.payload.currentChannel;
-          } else if (channelSwitcherState.currentChannelId != null) {
-            const matched = findKnownChannelById(channelSwitcherState.currentChannelId);
-            if (matched) channelSwitcherState.currentChannelObj = matched;
-          }
-          if (event.payload.currentGroupId != null) {
-            channelSwitcherState.currentGroupId = event.payload.currentGroupId;
-            if (!channelSwitcherState.hasUserSelectedFolder && channelSwitcherState.selectedFolderId == null) {
-              channelSwitcherState.selectedFolderId = event.payload.currentGroupId;
-            }
-          }
           if (Array.isArray(event.payload.sourceIds) && event.payload.sourceIds.length > 0) {
             channelSwitcherState.sourceIds = event.payload.sourceIds;
           }
-          if (drawerChannels && drawerChannels.classList.contains('open')) {
-            syncCurrentChannelHighlight(channelSwitcherState.currentChannelId);
-            if (
-              !channelSwitcherState.isSearching &&
-              !channelSwitcherState.channelsLoading &&
-              channelSwitcherState.channels.length === 0
-            ) {
-              loadFolderChannels(channelSwitcherState.selectedFolderId, 1, 'replace', channelSwitcherState.openEpoch);
-            }
-          } else if (
-            currentContentMode === 'live' &&
-            prevChId != null &&
-            event.payload.currentChannelId != null &&
-            event.payload.currentChannelId !== prevChId &&
-            channelSwitcherState.currentChannelObj
-          ) {
-            showChannelInfoBanner(channelSwitcherState.currentChannelObj);
-          }
-          if (currentContentMode === 'live' && event.payload.currentChannelId !== prevChId) {
-            updateLiveEpgProgressUI();
-            renderFormattedTitles();
-          }
+          applyActiveLiveChannelUpdate(event.payload);
+        }
+      });
+
+      tauriListen('embedded-player-active-channel', (event) => {
+        if (event?.payload) {
+          applyActiveLiveChannelUpdate(event.payload);
         }
       });
 
@@ -10568,6 +10774,7 @@
         isLiveReconnecting = false;
         isLiveFailedIdle = false;
         clearReconnectToast();
+        hideLiveTuningState();
         hideUpNextCard(false);
         hideMovieRecsCard(false);
         if (contextualSelection) {
@@ -10600,6 +10807,14 @@
 
         if (event?.payload?.mode) {
           setContentMode(event.payload.mode);
+        }
+        if (currentContentMode === 'live' && (isDifferentChannel || !isMediaLoaded)) {
+          showLiveTuningState({
+            name: event?.payload?.name || channelSwitcherState.currentChannelObj?.name || 'Live TV',
+            image: channelSwitcherState.currentChannelObj?.image || channelSwitcherState.currentChannelObj?.logo || ''
+          });
+        } else if (currentContentMode !== 'live') {
+          hideLiveTuningState();
         }
         resetLiveLagState(isDifferentChannel);
         syncLiveCachePolling();
@@ -10703,6 +10918,7 @@
           return;
         }
         clearReconnectToast();
+        hideLiveTuningState();
         hideUpNextCard(false);
         hideMovieRecsCard(false);
         hideChannelInfoBanner();

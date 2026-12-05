@@ -1522,6 +1522,8 @@ pub fn build_embedded_mpv_args(
         .unwrap_or(false);
 
     if is_live {
+        args.push("--idle=yes".to_string());
+        args.push("--keep-open=no".to_string());
         args.push("--prefetch-playlist=yes".to_string());
         if use_stream_caching {
             let readahead = match buffer_preset {
@@ -2084,6 +2086,16 @@ pub async fn switch_embedded_channel(
     let stream = build_stream_info_from_channel(&channel)?;
     let mut inner = state.inner.lock().await;
     if let Some(ref tx) = inner.ipc_tx {
+        // Immediately stop the active stream so old video/audio ceases before connecting to the new channel
+        tx.send(
+            serde_json::json!({
+                "command": ["stop"]
+            })
+            .to_string(),
+        )
+        .await
+        .map_err(|e| format!("Failed to stop current stream on MPV IPC: {}", e))?;
+
         let prev_had_ua = inner
             .stream_info
             .as_ref()

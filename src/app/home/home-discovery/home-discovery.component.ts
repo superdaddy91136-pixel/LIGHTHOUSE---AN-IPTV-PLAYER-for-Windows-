@@ -236,6 +236,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   private windowFocusHandler?: () => void;
   private cachedPaginationKey = '';
   private cachedPaginationIndicators: { targetIndex: number; isActive: boolean }[] = [];
+  private cachedActiveSlotIndex = 0;
+  pendingHeroIndex?: number;
+  isHeroIndicatorResetting: boolean = false;
+  heroFillCycle: number = 0;
 
   // Continue Watching deduplication & state tracking
   groupedHistoryIds: Map<number, number[]> = new Map();
@@ -1663,12 +1667,15 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         ? outgoing.imageUrl
         : undefined;
     this.isTransitioning = true;
-    this.cdr.markForCheck();
 
     this.clearTransitionTimers();
 
     // Pre-hydrate & preload the target hero immediately during the 280ms content fade-out
     const preview = resolveNext(false);
+    this.pendingHeroIndex = preview?.index;
+    this.isHeroIndicatorResetting = !!preview;
+    this.cdr.markForCheck();
+
     if (preview?.hero) {
       this.hydrateHeroFromSyncCache(preview.hero, true);
       this.preloadImage(preview.hero.imageUrl);
@@ -1690,6 +1697,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
       const resolved = resolveNext(true);
       if (!resolved) {
+        this.pendingHeroIndex = undefined;
+        this.isHeroIndicatorResetting = false;
         this.isTransitioning = false;
         this.outgoingBackdropUrl = undefined;
         this.cdr.markForCheck();
@@ -1697,6 +1706,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
 
       this.currentHeroIndex = resolved.index;
+      this.pendingHeroIndex = undefined;
+      this.isHeroIndicatorResetting = false;
+      this.heroFillCycle++;
       this.hydrateHeroFromSyncCache(this.currentHero, true);
       this.recordHeroShown(this.currentHero?.channel?.id);
       this.updateAmbientBackground();
@@ -1732,7 +1744,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   setHeroIndex(index: number) {
-    if (index >= 0 && index < this.heroItems.length && index !== this.currentHeroIndex) {
+    const activeIndex = this.pendingHeroIndex ?? this.currentHeroIndex;
+    if (index >= 0 && index < this.heroItems.length && index !== activeIndex) {
       if (this.heroItems.length <= 1) {
         this.currentHeroIndex = index;
         this.hydrateHeroFromSyncCache(this.currentHero, true);
@@ -1746,40 +1759,53 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
   }
 
+  get activePaginationSlotIndex(): number {
+    if (this.heroPaginationIndicators.length === 0) return 0;
+    return this.cachedActiveSlotIndex;
+  }
+
   get heroPaginationIndicators(): { targetIndex: number; isActive: boolean }[] {
     const total = this.heroItems.length;
     if (total <= 1) return [];
 
-    const key = `${this.currentHeroIndex}_${total}`;
+    const rawActive = this.pendingHeroIndex ?? this.currentHeroIndex;
+    const activeIndex = rawActive >= 0 && rawActive < total ? rawActive : 0;
+    const key = `${activeIndex}_${total}`;
     if (key === this.cachedPaginationKey) {
       return this.cachedPaginationIndicators;
     }
 
     const dotCount = 5;
     const indicators: { targetIndex: number; isActive: boolean }[] = [];
+    let activeSlot = 0;
 
     if (total >= dotCount) {
-      const page = Math.floor(this.currentHeroIndex / dotCount);
+      const page = Math.floor(activeIndex / dotCount);
       const startIndex = Math.max(0, Math.min(page * dotCount, total - dotCount));
       for (let i = 0; i < dotCount; i++) {
         const targetIndex = startIndex + i;
+        const isActive = targetIndex === activeIndex;
+        if (isActive) activeSlot = i;
         indicators.push({
           targetIndex,
-          isActive: targetIndex === this.currentHeroIndex,
+          isActive,
         });
       }
     } else {
       for (let i = 0; i < dotCount; i++) {
         const targetIndex = i % total;
+        const isActive = i === (activeIndex % dotCount);
+        if (isActive) activeSlot = i;
         indicators.push({
           targetIndex,
-          isActive: i === (this.currentHeroIndex % dotCount),
+          isActive,
         });
       }
     }
 
     this.cachedPaginationKey = key;
     this.cachedPaginationIndicators = indicators;
+    this.cachedActiveSlotIndex = activeSlot;
     return indicators;
   }
 

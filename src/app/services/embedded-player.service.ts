@@ -541,59 +541,79 @@ export class EmbeddedPlayerService implements OnDestroy {
       const targetChannel: Channel | undefined = targetEp?.channel || event?.payload?.channel;
       const chId = targetChannel?.id || episodeId;
 
-      if (chId) {
-        this.markLastWatched(chId).catch(console.warn);
+      const wasPlayingBeforeSwitch = this.isPlayingEmbedded;
+      let startedPlayback = false;
+      if (wasPlayingBeforeSwitch && (targetEp || targetChannel)) {
+        // Guard immediately before async lookups so MPV EOF doesn't tear down theater mode mid-advance
+        this.isRestartingPlayer = true;
       }
 
-      if (!targetEp && targetChannel) {
-        const epNum = targetChannel.episode_num || this.extractEpisodeNumber(targetChannel.name);
-        const sNum = (targetChannel as any).seasonNum || this.extractSeasonNumber(targetChannel);
-        targetEp = {
-          id: targetChannel.id!,
-          channel: targetChannel,
-          episodeNum: epNum,
-          seasonNum: sNum,
-          title: cleanMediaTitle(targetChannel.name || `Episode ${epNum}`),
-          stillUrl: targetChannel.image,
-          isWatched: true,
-          isCurrent: true,
-        };
-      }
-
-      if (targetEp) {
-        targetEp.isWatched = true;
-        (targetEp.channel as any).last_watched = Date.now();
-        const prevSeasonNum = this.currentSeasonNum;
-        this.currentSeasonNum = targetEp.seasonNum;
-
-        // If target episode is from a different season and we don't have onSwitchEpisodeCallback, load that season's episodes
-        if (!this.onSwitchEpisodeCallback && targetChannel?.season_id && targetEp.seasonNum !== prevSeasonNum) {
-          await this.loadEpisodesForSeason(targetChannel.season_id, targetEp.seasonNum);
-        } else {
-          this.emitEpisodesData();
+      try {
+        if (chId) {
+          this.markLastWatched(chId).catch(console.warn);
         }
 
-        this.ngZone.run(() => {
-          if (this.onSwitchEpisodeCallback) {
-            this.onSwitchEpisodeCallback(targetEp!.channel);
+        if (!targetEp && targetChannel) {
+          const epNum = targetChannel.episode_num || this.extractEpisodeNumber(targetChannel.name);
+          const sNum = (targetChannel as any).seasonNum || this.extractSeasonNumber(targetChannel);
+          targetEp = {
+            id: targetChannel.id!,
+            channel: targetChannel,
+            episodeNum: epNum,
+            seasonNum: sNum,
+            title: cleanMediaTitle(targetChannel.name || `Episode ${epNum}`),
+            stillUrl: targetChannel.image,
+            isWatched: true,
+            isCurrent: true,
+          };
+        }
+
+        if (targetEp) {
+          targetEp.isWatched = true;
+          (targetEp.channel as any).last_watched = Date.now();
+          const prevSeasonNum = this.currentSeasonNum;
+          this.currentSeasonNum = targetEp.seasonNum;
+
+          // If target episode is from a different season and we don't have onSwitchEpisodeCallback, load that season's episodes
+          if (!this.onSwitchEpisodeCallback && targetChannel?.season_id && targetEp.seasonNum !== prevSeasonNum) {
+            await this.loadEpisodesForSeason(targetChannel.season_id, targetEp.seasonNum);
           } else {
-            const seriesName = this.seriesTitle || this.extractSeriesTitle(targetEp!.channel) || '';
-            const sNum = String(targetEp!.seasonNum).padStart(2, '0');
-            const eNum = String(targetEp!.episodeNum).padStart(2, '0');
-            const overlayTitle = seriesName
-              ? `${seriesName} - S${sNum}E${eNum}: ${targetEp!.title}`.trim()
-              : `S${sNum}E${eNum}: ${targetEp!.title}`.trim();
-            this.startPlayer(targetEp!.channel, this.hostTarget || this.resolveVideoCanvasId(), {
-              mode: 'episode',
-              title: overlayTitle,
-              seriesChannel: this.seriesChannel,
-              seriesTitle: this.seriesTitle || seriesName,
-              seasons: this.seasons,
-              currentSeasonNum: targetEp!.seasonNum,
-              episodes: this.episodes,
-            });
+            this.emitEpisodesData();
           }
-        });
+
+          startedPlayback = true;
+          this.ngZone.run(() => {
+            if (this.onSwitchEpisodeCallback) {
+              Promise.resolve(this.onSwitchEpisodeCallback(targetEp!.channel)).catch((err) => {
+                console.warn('onSwitchEpisodeCallback error:', err);
+                this.isRestartingPlayer = false;
+              });
+            } else {
+              const seriesName = this.seriesTitle || this.extractSeriesTitle(targetEp!.channel) || '';
+              const sNum = String(targetEp!.seasonNum).padStart(2, '0');
+              const eNum = String(targetEp!.episodeNum).padStart(2, '0');
+              const overlayTitle = seriesName
+                ? `${seriesName} - S${sNum}E${eNum}: ${targetEp!.title}`.trim()
+                : `S${sNum}E${eNum}: ${targetEp!.title}`.trim();
+              this.startPlayer(targetEp!.channel, this.hostTarget || this.resolveVideoCanvasId(), {
+                mode: 'episode',
+                title: overlayTitle,
+                seriesChannel: this.seriesChannel,
+                seriesTitle: this.seriesTitle || seriesName,
+                seasons: this.seasons,
+                currentSeasonNum: targetEp!.seasonNum,
+                episodes: this.episodes,
+              }).catch((err) => {
+                console.warn('startPlayer episode switch error:', err);
+                this.isRestartingPlayer = false;
+              });
+            }
+          });
+        }
+      } finally {
+        if (!startedPlayback && wasPlayingBeforeSwitch) {
+          this.isRestartingPlayer = false;
+        }
       }
     });
 
@@ -670,10 +690,18 @@ export class EmbeddedPlayerService implements OnDestroy {
       const payload = event?.payload;
       const targetChannel: Channel | undefined = payload?.channel;
       if (targetChannel) {
+        if (this.isPlayingEmbedded) {
+          this.isRestartingPlayer = true;
+        }
         this.ngZone.run(async () => {
-          this.movieDetailService.setSelectedMovie(targetChannel);
-          const canvas = typeof this.hostTarget === 'string' ? this.hostTarget : this.resolveVideoCanvasId();
-          await this.playMediaDirectly(targetChannel, canvas);
+          try {
+            this.movieDetailService.setSelectedMovie(targetChannel);
+            const canvas = typeof this.hostTarget === 'string' ? this.hostTarget : this.resolveVideoCanvasId();
+            await this.playMediaDirectly(targetChannel, canvas);
+          } catch (err) {
+            console.warn('play-recommended-movie error:', err);
+            this.isRestartingPlayer = false;
+          }
         });
       }
     });
@@ -1161,6 +1189,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     if (this.isRestartingPlayer || this.isReconnectingLive || this.isLiveStreamFailedIdle) {
       return;
     }
+    const shouldStopBackend = !this.isStoppingPlayer;
     this.cancelPendingReconnect(false);
     this.hasHandledLiveFailureStop = false;
     this.cleanupVideoResizeObserver();
@@ -1187,6 +1216,7 @@ export class EmbeddedPlayerService implements OnDestroy {
 
     if (this.isFullscreen) {
       this.isFullscreenSubject.next(false);
+      invoke('set_main_window_fullscreen', { fullscreen: false }).catch(console.warn);
     }
     document.body.classList.remove('theater-mode-active');
     document.body.classList.remove('fullscreen-player-active');
@@ -1194,6 +1224,10 @@ export class EmbeddedPlayerService implements OnDestroy {
     this.isPlayingEmbeddedSubject.next(false);
     this.tmdbEnrichment.setPlaybackActive(false);
     this.restoreScrollPosition();
+
+    if (shouldStopBackend) {
+      invoke('stop_embedded_poc').catch((e) => console.warn('stop_embedded_poc error', e));
+    }
   }
 
   public async stopPlayer(): Promise<void> {
@@ -1825,6 +1859,14 @@ export class EmbeddedPlayerService implements OnDestroy {
     }).catch(console.warn);
   }
 
+  public emitActiveChannelChanged(): void {
+    emit('embedded-player-active-channel', {
+      currentChannelId: this.currentChannel?.id,
+      currentGroupId: this.currentGroupId ?? this.currentChannel?.group_id,
+      currentChannel: this.currentChannel,
+    }).catch(console.warn);
+  }
+
   public async switchChannel(
     channel: Channel,
     title?: string,
@@ -1837,9 +1879,6 @@ export class EmbeddedPlayerService implements OnDestroy {
       this.hasHandledLiveFailureStop = false;
     }
     this.currentChannel = channel;
-    if (!isReconnect) {
-      await this.markLastWatched(channel.id);
-    }
     if (channel.group_id != null) {
       this.currentGroupId = channel.group_id;
     }
@@ -1867,7 +1906,12 @@ export class EmbeddedPlayerService implements OnDestroy {
       });
     }
 
-    this.emitChannelsData();
+    if (!isReconnect) {
+      // Persist watch history asynchronously so SQLite write locks never delay channel zapping
+      void this.markLastWatched(channel.id);
+    }
+
+    this.emitActiveChannelChanged();
     this.scheduleActiveChannelEpg(playChannel);
   }
 

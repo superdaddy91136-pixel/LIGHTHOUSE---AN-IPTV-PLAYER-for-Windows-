@@ -260,16 +260,21 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
     // Listen for embedded player stopped event (from overlay or MPV EOF)
     listen('embedded-poc-stopped', () => {
+      const shouldStopBackend = this.isPlayingEmbedded && !this.isStoppingEmbedded;
       this.cleanupVideoResizeObserver();
       this.isPlayingEmbedded = false;
       document.body.classList.remove('theater-mode-active');
       document.body.classList.remove('fullscreen-player-active');
       if (this.isFullscreen) {
         this.isFullscreen = false;
+        invoke('set_main_window_fullscreen', { fullscreen: false }).catch(console.warn);
       }
       this.restoreScrollPosition();
       void this.refreshAuthoritativeWatchProgress(true);
       this.cdr.detectChanges();
+      if (shouldStopBackend) {
+        invoke('stop_embedded_poc').catch((e) => console.warn('stop_embedded_poc error', e));
+      }
     }).then((un) => (this.unlistenStopped = un));
 
     // Listen for fullscreen state changes from the Rust backend
@@ -1265,26 +1270,33 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
 
 
+  private isStoppingEmbedded = false;
+
   async stopEmbedded(): Promise<void> {
-    this.cleanupVideoResizeObserver();
-    if (this.isFullscreen) {
-      this.isFullscreen = false;
+    this.isStoppingEmbedded = true;
+    try {
+      this.cleanupVideoResizeObserver();
+      if (this.isFullscreen) {
+        this.isFullscreen = false;
+        document.body.classList.remove('fullscreen-player-active');
+        try {
+          await invoke('set_main_window_fullscreen', { fullscreen: false });
+        } catch {}
+      }
+      document.body.classList.remove('theater-mode-active');
       document.body.classList.remove('fullscreen-player-active');
       try {
-        await invoke('set_main_window_fullscreen', { fullscreen: false });
-      } catch {}
+        await invoke('stop_embedded_poc');
+      } catch (e) {
+        console.warn('stop_embedded_poc error', e);
+      }
+      this.isPlayingEmbedded = false;
+      this.restoreScrollPosition();
+      void this.refreshAuthoritativeWatchProgress(true);
+      this.cdr.detectChanges();
+    } finally {
+      this.isStoppingEmbedded = false;
     }
-    document.body.classList.remove('theater-mode-active');
-    document.body.classList.remove('fullscreen-player-active');
-    try {
-      await invoke('stop_embedded_poc');
-    } catch (e) {
-      console.warn('stop_embedded_poc error', e);
-    }
-    this.isPlayingEmbedded = false;
-    this.restoreScrollPosition();
-    void this.refreshAuthoritativeWatchProgress(true);
-    this.cdr.detectChanges();
   }
 
   updateVideoAspect(_aspect: number): void {
