@@ -577,8 +577,6 @@ export class EmbeddedPlayerService implements OnDestroy {
           // If target episode is from a different season and we don't have onSwitchEpisodeCallback, load that season's episodes
           if (!this.onSwitchEpisodeCallback && targetChannel?.season_id && targetEp.seasonNum !== prevSeasonNum) {
             await this.loadEpisodesForSeason(targetChannel.season_id, targetEp.seasonNum);
-          } else {
-            this.emitEpisodesData();
           }
 
           startedPlayback = true;
@@ -734,6 +732,10 @@ export class EmbeddedPlayerService implements OnDestroy {
               if (this.currentMode === 'live' && this.isPlayingEmbedded) {
                 this.ngZone.run(() => {
                   this.handleLiveStreamError();
+                });
+              } else if (this.isPlayingEmbedded && !this.isRestartingPlayer) {
+                this.ngZone.run(() => {
+                  void this.stopPlayer();
                 });
               }
               return;
@@ -1299,9 +1301,11 @@ export class EmbeddedPlayerService implements OnDestroy {
       }
     }
     const wasAlreadyPlaying = this.isPlayingEmbedded;
+    const prevIsLive = this.isLiveContent(this.currentChannel, this.currentMode);
     const resolvedMode: ContentMode =
       options?.mode || (wasAlreadyPlaying ? this.currentMode : 'movie');
     const isLive = this.isLiveContent(channel, resolvedMode);
+    const canWarmSwitch = wasAlreadyPlaying && prevIsLive === isLive;
 
     let resolvedPlayback: ResolvedPlaybackState | undefined;
     if (
@@ -1317,17 +1321,20 @@ export class EmbeddedPlayerService implements OnDestroy {
     }
 
     if (channel?.id && !options?.skipHistory && !options?.isReconnect) {
-      await this.markLastWatched(channel.id);
+      // Persist watch history asynchronously so SQLite write locks never delay episode/movie switching
+      void this.markLastWatched(channel.id);
     }
 
     if (wasAlreadyPlaying) {
       this.isRestartingPlayer = true;
-      try {
-        await invoke('stop_embedded_poc');
-      } catch (e) {
-        console.warn('stop_embedded_poc error', e);
+      if (!canWarmSwitch) {
+        try {
+          await invoke('stop_embedded_poc');
+        } catch (e) {
+          console.warn('stop_embedded_poc error', e);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 80));
       }
-      await new Promise((resolve) => setTimeout(resolve, 80));
     } else {
       this.saveScrollPosition();
       this.hostTarget = hostElementOrId;
@@ -1413,42 +1420,67 @@ export class EmbeddedPlayerService implements OnDestroy {
       name: displayTitle,
     };
 
-    emit('embedded-player-mode', { mode: this.currentMode, channelId: channel.id }).catch(console.warn);
+    if (wasAlreadyPlaying) {
+      this.playbackProgress$.next({
+        channelId: channel.id,
+        time: 0,
+        duration: savedDuration,
+        percent: 0,
+      });
+    } else {
+      emit('embedded-player-mode', { mode: this.currentMode, channelId: channel.id }).catch(console.warn);
+    }
 
     try {
-      // Wait a frame so layout/bounding rect computes
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-
-      let el = this.getHostElement();
-      if (!el) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-        el = this.getHostElement();
-      }
-
-      const dpr = window.devicePixelRatio || 1;
-      let x = 0;
-      let y = 0;
-      let width = Math.round(window.innerWidth * dpr);
-      let height = Math.round(window.innerHeight * dpr);
-      if (el) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          x = Math.round(rect.x * dpr);
-          y = Math.round(rect.y * dpr);
-          width = Math.round(rect.width * dpr);
-          height = Math.round(rect.height * dpr);
+      let switchedWarmly = false;
+      if (canWarmSwitch) {
+        try {
+          await invoke('switch_embedded_media', { channel: playChannel });
+          switchedWarmly = true;
+        } catch (warmErr) {
+          console.warn('switch_embedded_media failed, falling back to full restart:', warmErr);
+          try {
+            await invoke('stop_embedded_poc');
+          } catch {}
+          await new Promise((resolve) => setTimeout(resolve, 80));
         }
       }
 
-      await invoke('start_embedded_player', {
-        channel: playChannel,
-        x,
-        y,
-        width,
-        height,
-        zOrder: 'top',
-        skipHistory: !!(options?.skipHistory || options?.isReconnect),
-      });
+      if (!switchedWarmly) {
+        // Wait a frame so layout/bounding rect computes
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+
+        let el = this.getHostElement();
+        if (!el) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+          el = this.getHostElement();
+        }
+
+        const dpr = window.devicePixelRatio || 1;
+        let x = 0;
+        let y = 0;
+        let width = Math.round(window.innerWidth * dpr);
+        let height = Math.round(window.innerHeight * dpr);
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            x = Math.round(rect.x * dpr);
+            y = Math.round(rect.y * dpr);
+            width = Math.round(rect.width * dpr);
+            height = Math.round(rect.height * dpr);
+          }
+        }
+
+        await invoke('start_embedded_player', {
+          channel: playChannel,
+          x,
+          y,
+          width,
+          height,
+          zOrder: 'top',
+          skipHistory: !!(options?.skipHistory || options?.isReconnect),
+        });
+      }
 
       const stableMediaKey = this.computeStableMediaKey(playChannel, options);
       emit('embedded-player-started', {

@@ -1741,6 +1741,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       await this.embeddedPlayer.startPlayer(playChannel, 'tv-video-canvas', {
         title: overlayTitle,
         mode: 'episode',
+        skipHistory: this.embeddedPlayer.isPlayingEmbedded,
         seriesChannel: this.show,
         seriesTitle: seriesName,
         seasons: this.seasons.map((s, idx) => {
@@ -1777,17 +1778,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   async onSwitchEpisode(channel: Channel): Promise<void> {
-    if (this.activePlayingEpisode?.id && this.activePlayingEpisode.source_id != null) {
-      try {
-        await invoke('cancel_play', {
-          sourceId: this.activePlayingEpisode.source_id,
-          channelId: this.activePlayingEpisode.id,
-        });
-      } catch (e) {
-        console.warn('Failed to cancel previous episode:', e);
-      }
-    }
-
     let targetEnriched = this.enrichedEpisodes.find(
       (e) => e.channel.id === channel.id,
     );
@@ -1802,7 +1792,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       };
     }
 
-    this.playEpisode(targetEnriched);
+    await this.playEpisode(targetEnriched);
   }
 
   onEpisodeSwitcherClose(): void {

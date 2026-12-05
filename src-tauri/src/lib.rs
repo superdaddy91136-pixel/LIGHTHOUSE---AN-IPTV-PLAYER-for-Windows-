@@ -128,6 +128,7 @@ pub fn run() {
             get_all_source_content_counts,
             embedded_poc::start_embedded_player,
             embedded_poc::switch_embedded_channel,
+            embedded_poc::switch_embedded_media,
             embedded_poc::open_in_external_mpv,
             embedded_poc::send_embedded_poc_ipc,
             embedded_poc::stop_embedded_poc,

@@ -1479,6 +1479,8 @@ pub fn build_embedded_mpv_args(
     args.push("--cursor-autohide=no".to_string());
     args.push("--no-terminal".to_string());
     args.push("--osc=no".to_string());
+    args.push("--idle=yes".to_string());
+    args.push("--keep-open=no".to_string());
 
     // Robust stream caching & WAN buffer settings (skipped when user disables caching)
     let use_stream_caching = settings
@@ -1522,8 +1524,6 @@ pub fn build_embedded_mpv_args(
         .unwrap_or(false);
 
     if is_live {
-        args.push("--idle=yes".to_string());
-        args.push("--keep-open=no".to_string());
         args.push("--prefetch-playlist=yes".to_string());
         if use_stream_caching {
             let readahead = match buffer_preset {
@@ -2077,16 +2077,15 @@ pub async fn start_embedded_player(
     start_embedded_player_internal(window, stream, x, y, width, height, z_order, state).await
 }
 
-#[tauri::command]
-pub async fn switch_embedded_channel(
-    channel: crate::types::Channel,
-    state: State<'_, EmbeddedPocState>,
-    app: AppHandle,
+async fn switch_embedded_stream_internal(
+    stream: PocStreamInfo,
+    emit_started: bool,
+    state: &EmbeddedPocState,
+    app: &AppHandle,
 ) -> Result<(), String> {
-    let stream = build_stream_info_from_channel(&channel)?;
     let mut inner = state.inner.lock().await;
     if let Some(ref tx) = inner.ipc_tx {
-        // Immediately stop the active stream so old video/audio ceases before connecting to the new channel
+        // Immediately stop the active stream so old video/audio ceases before connecting to the new media
         tx.send(
             serde_json::json!({
                 "command": ["stop"]
@@ -2160,19 +2159,42 @@ pub async fn switch_embedded_channel(
 
         inner.stream_info = Some(stream.clone());
 
-        let _ = app.emit(
-            "embedded-player-started",
-            serde_json::json!({
-                "name": &stream.name,
-                "channel_id": stream.channel_id,
-                "url": &stream.url,
-                "source_id": stream.source_id,
-            }),
-        );
+        if emit_started {
+            let _ = app.emit(
+                "embedded-player-started",
+                serde_json::json!({
+                    "name": &stream.name,
+                    "channel_id": stream.channel_id,
+                    "url": &stream.url,
+                    "source_id": stream.source_id,
+                }),
+            );
+        }
         Ok(())
     } else {
         Err("MPV IPC channel is not connected".to_string())
     }
+}
+
+#[tauri::command]
+pub async fn switch_embedded_channel(
+    channel: crate::types::Channel,
+    state: State<'_, EmbeddedPocState>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let stream = build_stream_info_from_channel(&channel)?;
+    switch_embedded_stream_internal(stream, true, &state, &app).await
+}
+
+#[tauri::command]
+pub async fn switch_embedded_media(
+    channel: crate::types::Channel,
+    state: State<'_, EmbeddedPocState>,
+    app: AppHandle,
+) -> Result<PocStreamInfo, String> {
+    let stream = build_stream_info_from_channel(&channel)?;
+    switch_embedded_stream_internal(stream.clone(), false, &state, &app).await?;
+    Ok(stream)
 }
 
 #[tauri::command]

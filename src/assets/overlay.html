@@ -3457,7 +3457,7 @@
       </div>
       <div class="live-tuning-text">
         <span class="live-tuning-name" id="liveTuningName"></span>
-        <span class="live-tuning-sub">Loading channel…</span>
+        <span class="live-tuning-sub" id="liveTuningSub">Loading channel…</span>
       </div>
       <span class="live-tuning-spinner" aria-hidden="true"></span>
     </div>
@@ -4115,6 +4115,7 @@
       const liveTuningLogo = document.getElementById('liveTuningLogo');
       const liveTuningLogoFallback = document.getElementById('liveTuningLogoFallback');
       const liveTuningName = document.getElementById('liveTuningName');
+      const liveTuningSub = document.getElementById('liveTuningSub');
       let liveTuningSafetyTimer = null;
       let screenshotInFlight = false;
       let isLiveReconnecting = false;
@@ -6725,6 +6726,38 @@
         }
       });
 
+      function triggerEpisodeSwitch(nextEp, displayTitleOverride, artUrlOverride, revealControls = true) {
+        if (!nextEp || !nextEp.id) return;
+        flushSaveProgress();
+        sendMpv(['stop']);
+        currentActiveChannelId = nextEp.id;
+        episodesData.currentEpisodeId = nextEp.id;
+        currentPlaybackSessionId++;
+        isMediaLoaded = false;
+        const savedState = getSavedPlaybackStateForChannel(nextEp.id);
+        currentTime = savedState.time;
+        duration = savedState.duration;
+        cachedDuration = duration;
+        setProgressUI(currentTime, duration, savedState.percent);
+        updateNextEpisodeBtnState();
+        renderFormattedTitles();
+        showLiveTuningState(
+          {
+            name: displayTitleOverride || nextEp.title || nextEp.channel?.name || 'Next Episode',
+            image: artUrlOverride || nextEp.stillUrl || nextEp.channel?.image || episodesData.seriesPoster || ''
+          },
+          'Loading episode…'
+        );
+        tauriEmit('select-player-episode', {
+          episodeId: nextEp.id,
+          channel: nextEp.channel,
+        });
+        closeAllPanels();
+        if (revealControls) {
+          showControls();
+        }
+      }
+
       function renderEpisodes() {
         episodesSeriesTitle.textContent = sanitizeShowTitle(episodesData.seriesTitle) || 'Episodes';
 
@@ -6839,23 +6872,7 @@
 
           card.addEventListener('click', (e) => {
             e.stopPropagation();
-            flushSaveProgress();
-            currentActiveChannelId = ep.id;
-            episodesData.currentEpisodeId = ep.id;
-            currentPlaybackSessionId++;
-            isMediaLoaded = false;
-            const savedState = getSavedPlaybackStateForChannel(ep.id);
-            currentTime = savedState.time;
-            duration = savedState.duration;
-            cachedDuration = duration;
-            setProgressUI(currentTime, duration, savedState.percent);
-            renderEpisodes();
-            tauriEmit('select-player-episode', {
-              episodeId: ep.id,
-              channel: ep.channel,
-            });
-            closeAllPanels();
-            showControls();
+            triggerEpisodeSwitch(ep, displayTitle, artUrl || '', true);
           });
 
           episodeListContainer.appendChild(card);
@@ -7058,47 +7075,10 @@
             )
           : -1;
         if (currentIndex !== -1 && currentIndex + 1 < episodesData.episodes.length) {
-          flushSaveProgress();
-          const nextEp = episodesData.episodes[currentIndex + 1];
-          currentActiveChannelId = nextEp.id;
-          episodesData.currentEpisodeId = nextEp.id;
-          currentPlaybackSessionId++;
-          isMediaLoaded = false;
-          const savedState = getSavedPlaybackStateForChannel(nextEp.id);
-          currentTime = savedState.time;
-          duration = savedState.duration;
-          cachedDuration = duration;
-          setProgressUI(currentTime, duration, savedState.percent);
-          renderEpisodes();
-          tauriEmit('select-player-episode', {
-            episodeId: nextEp.id,
-            channel: nextEp.channel,
-          });
-          closeAllPanels();
-          if (revealControls) {
-            showControls();
-          }
+          triggerEpisodeSwitch(episodesData.episodes[currentIndex + 1], null, null, revealControls);
         } else if (upNextState.nextEpisode && upNextState.nextEpisode.id) {
           // Cross-season next episode already resolved!
-          flushSaveProgress();
-          const nextEp = upNextState.nextEpisode;
-          currentActiveChannelId = nextEp.id;
-          episodesData.currentEpisodeId = nextEp.id;
-          currentPlaybackSessionId++;
-          isMediaLoaded = false;
-          const savedState = getSavedPlaybackStateForChannel(nextEp.id);
-          currentTime = savedState.time;
-          duration = savedState.duration;
-          cachedDuration = duration;
-          setProgressUI(currentTime, duration, savedState.percent);
-          tauriEmit('select-player-episode', {
-            episodeId: nextEp.id,
-            channel: nextEp.channel,
-          });
-          closeAllPanels();
-          if (revealControls) {
-            showControls();
-          }
+          triggerEpisodeSwitch(upNextState.nextEpisode, null, null, revealControls);
         } else if (episodesData.seasons && episodesData.seasons.length > 0) {
           const curSeasonNum = episodesData.currentSeasonNum != null ? Number(episodesData.currentSeasonNum) : 1;
           const sortedSeasons = [...episodesData.seasons].sort((a, b) => Number(a.seasonNum) - Number(b.seasonNum));
@@ -7175,25 +7155,7 @@
         hideNextEpisodePreview(true);
         const nextEp = upNextState.nextEpisode || getFallbackNextEpisode();
         if (nextEp && nextEp.id) {
-          flushSaveProgress();
-          currentActiveChannelId = nextEp.id;
-          episodesData.currentEpisodeId = nextEp.id;
-          currentPlaybackSessionId++;
-          isMediaLoaded = false;
-          const savedState = getSavedPlaybackStateForChannel(nextEp.id);
-          currentTime = savedState.time;
-          duration = savedState.duration;
-          cachedDuration = duration;
-          setProgressUI(currentTime, duration, savedState.percent);
-          renderEpisodes();
-          tauriEmit('select-player-episode', {
-            episodeId: nextEp.id,
-            channel: nextEp.channel,
-          });
-          closeAllPanels();
-          if (revealControls) {
-            showControls();
-          }
+          triggerEpisodeSwitch(nextEp, null, null, revealControls);
         } else {
           playNextEpisode(revealControls);
         }
@@ -7394,6 +7356,7 @@
         if (!rec) return;
         clearMovieRecsTimer();
         flushSaveProgress();
+        sendMpv(['stop']);
         hideMovieRecsCard(false);
         currentActiveChannelId = rec.id;
         currentPlaybackSessionId++;
@@ -7403,6 +7366,10 @@
         duration = savedState.duration;
         cachedDuration = duration;
         setProgressUI(currentTime, duration, savedState.percent);
+        showLiveTuningState(
+          { name: rec.title || rec.channel?.name || 'Movie', image: rec.poster || rec.channel?.image || '' },
+          'Loading movie…'
+        );
         tauriEmit('play-recommended-movie', {
           channelId: rec.id,
           channel: rec.channel,
@@ -8714,16 +8681,26 @@
         }
       }
 
-      function showLiveTuningState(chOrName) {
-        if (currentContentMode !== 'live' || !liveTuningPill || !liveTuningName) return;
+      function showLiveTuningState(chOrName, subLabelOverride) {
+        if (!liveTuningPill || !liveTuningName) return;
+        if (currentContentMode !== 'live' && !subLabelOverride) return;
         const name = typeof chOrName === 'string'
           ? chOrName
-          : (chOrName?.name || 'Live TV');
+          : (chOrName?.name || (currentContentMode === 'episode' ? 'Episode' : currentContentMode === 'movie' ? 'Movie' : 'Live TV'));
         const logoUrl = typeof chOrName === 'object' && chOrName
-          ? (chOrName.image || chOrName.logo || '')
+          ? (chOrName.image || chOrName.logo || chOrName.stillUrl || '')
           : '';
 
         liveTuningName.textContent = name || 'Live TV';
+        if (liveTuningSub) {
+          liveTuningSub.textContent =
+            subLabelOverride ||
+            (currentContentMode === 'episode'
+              ? 'Loading episode…'
+              : currentContentMode === 'movie'
+                ? 'Loading movie…'
+                : 'Loading channel…');
+        }
         if (liveTuningLogo && liveTuningLogoFallback) {
           if (logoUrl) {
             liveTuningLogo.onerror = () => {
@@ -10605,9 +10582,9 @@
       tauriListen('embedded-player-mode', (event) => {
         if (event?.payload?.mode) {
           setContentMode(event.payload.mode);
-          if (event.payload.mode === 'movie') {
+          if (event.payload.mode === 'movie' && (!movieRecsState.items || movieRecsState.items.length === 0)) {
             tauriEmit('request-movie-recommendations');
-          } else if (event.payload.mode === 'episode') {
+          } else if (event.payload.mode === 'episode' && (!episodesData.episodes || episodesData.episodes.length === 0)) {
             tauriEmit('request-player-episodes');
           }
         }
@@ -10774,7 +10751,6 @@
         isLiveReconnecting = false;
         isLiveFailedIdle = false;
         clearReconnectToast();
-        hideLiveTuningState();
         hideUpNextCard(false);
         hideMovieRecsCard(false);
         if (contextualSelection) {
@@ -10813,8 +10789,18 @@
             name: event?.payload?.name || channelSwitcherState.currentChannelObj?.name || 'Live TV',
             image: channelSwitcherState.currentChannelObj?.image || channelSwitcherState.currentChannelObj?.logo || ''
           });
-        } else if (currentContentMode !== 'live') {
-          hideLiveTuningState();
+        } else if (
+          (currentContentMode === 'episode' || currentContentMode === 'movie') &&
+          !isMediaLoaded &&
+          !liveTuningPill?.classList.contains('visible')
+        ) {
+          showLiveTuningState(
+            {
+              name: event?.payload?.name || (currentContentMode === 'episode' ? 'Episode' : 'Movie'),
+              image: currentContentMode === 'episode' ? (episodesData.seriesPoster || '') : ''
+            },
+            currentContentMode === 'episode' ? 'Loading episode…' : 'Loading movie…'
+          );
         }
         resetLiveLagState(isDifferentChannel);
         syncLiveCachePolling();
