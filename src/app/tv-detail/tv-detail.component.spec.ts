@@ -293,4 +293,125 @@ describe('TvDetailComponent (Phase 4C Authoritative Series & Episode Progress)',
     expect(component.upcomingEpisodes[1].statusLabel).toBe('Release Date TBA');
     expect(component.continueEpisode?.episodeNum).toBe(1);
   });
+
+  it('opens directly on the last-watched season using entry season_number even when episode title and season_id do not match', async () => {
+    const show: Channel = {
+      id: 100,
+      name: 'EN | Dexter Resurrection (2025)',
+      url: '500',
+      media_type: MediaType.serie,
+      source_id: 1,
+    };
+    component.show = show;
+    component.cleanTitle = 'Dexter Resurrection';
+
+    seasonChannelsResponse = [
+      { id: 10, name: 'Season 1', media_type: MediaType.serie, source_id: 1 },
+      { id: 20, name: 'Season 2', media_type: MediaType.serie, source_id: 1 },
+    ];
+    episodeChannelsResponse = [
+      { id: 201, name: 'Chapter 1', media_type: MediaType.movie, source_id: 1, series_id: 500, season_id: 20, episode_num: 1 },
+      { id: 202, name: 'Chapter 2', media_type: MediaType.movie, source_id: 1, series_id: 500, season_id: 20, episode_num: 2 },
+    ];
+    seriesEntriesResponse = [
+      {
+        identity_key: 'wh:v1:fp1:ep:s500:sn2:e2',
+        channel: {
+          id: 9999,
+          name: 'Chapter 2',
+          media_type: MediaType.movie,
+          source_id: 2,
+          series_id: 501,
+          season_id: 99,
+          episode_num: 2,
+        },
+        position_sec: 900,
+        duration_sec: 3000,
+        progress_percent: 30,
+        completed: false,
+        last_watched: 7000,
+        updated_at: 7000,
+        is_episode: true,
+        show_title: 'Dexter Resurrection',
+        season_number: 2,
+        episode_number: 2,
+      },
+    ];
+
+    await component.loadSeasonsAndEpisodes(show);
+
+    expect(component.selectedSeason?.id).toBe(20);
+    expect(component.selectedSeasonNumber).toBe(2);
+    expect(component.continueEpisode?.channel.id).toBe(202);
+  });
+
+  it('advances to Season 2 Episode 1 when Season 1 finale is completed without pre-resolved next_episode', async () => {
+    const show: Channel = {
+      id: 100,
+      name: 'Severance',
+      url: '700',
+      media_type: MediaType.serie,
+      source_id: 1,
+    };
+    component.show = show;
+    component.cleanTitle = 'Severance';
+
+    const s1e9: Channel = {
+      id: 109,
+      name: 'Severance S01E09',
+      media_type: MediaType.movie,
+      source_id: 1,
+      series_id: 700,
+      season_id: 10,
+      episode_num: 9,
+    };
+    const s2e1: Channel = {
+      id: 201,
+      name: 'Severance S02E01',
+      media_type: MediaType.movie,
+      source_id: 1,
+      series_id: 700,
+      season_id: 20,
+      episode_num: 1,
+    };
+
+    seasonChannelsResponse = [
+      { id: 10, name: 'Season 1', media_type: MediaType.serie, source_id: 1 },
+      { id: 20, name: 'Season 2', media_type: MediaType.serie, source_id: 1 },
+    ];
+    (component as any).invokeIpc.and.callFake(async (cmd: string, args?: Record<string, unknown>) => {
+      ipcCalls.push({ cmd, args });
+      if (cmd === 'get_series_watch_progress') return seriesEntriesResponse;
+      if (cmd === 'search') {
+        const filters: any = args?.['filters'];
+        if (filters?.media_types?.includes(MediaType.serie)) return seasonChannelsResponse;
+        if (filters?.season === 10) return [s1e9];
+        if (filters?.season === 20) return [s2e1];
+      }
+      return null;
+    });
+
+    seriesEntriesResponse = [
+      {
+        identity_key: 'wh:v1:fp1:ep:s700:sn1:e9',
+        channel: s1e9,
+        position_sec: 2950,
+        duration_sec: 3000,
+        progress_percent: 98,
+        completed: true,
+        last_watched: 6000,
+        updated_at: 6000,
+        is_episode: true,
+        show_title: 'Severance',
+        season_number: 1,
+        episode_number: 9,
+      },
+    ];
+
+    await component.loadSeasonsAndEpisodes(show);
+
+    expect(component.selectedSeason?.id).toBe(20);
+    expect(component.selectedSeasonNumber).toBe(2);
+    expect(component.continueEpisode?.channel.id).toBe(201);
+  });
 });

@@ -27,7 +27,7 @@ export class TmdbCacheService {
   private dbPromise: Promise<IDBDatabase> | null = null;
   /** In-memory hot cache for instant zero-latency UI rendering */
   private memoryCache: Map<number, TmdbMediaEnrichment> = new Map();
-  private tmdbIdMemoryCache: Map<number, TmdbMediaEnrichment> = new Map();
+  private tmdbIdMemoryCache: Map<string, TmdbMediaEnrichment> = new Map();
   private seasonMemoryCache: Map<string, TmdbSeasonDetail> = new Map();
   private segmentMemoryCache: Map<string, MediaSegmentsRecord> = new Map();
   private failedMemoryCache: Map<string, number> = new Map(); // searchKey -> retryAfter
@@ -197,12 +197,27 @@ export class TmdbCacheService {
     return this.sanitizeEnrichment(this.memoryCache.get(providerItemId));
   }
 
+  private getTmdbIdCacheKey(tmdbId: number, mediaType?: 'movie' | 'tv'): string {
+    return `${mediaType || 'movie'}:${tmdbId}`;
+  }
+
   /**
-   * Synchronous check by TMDB ID against hot in-memory cache.
+   * Synchronous check by TMDB ID and mediaType against hot in-memory cache.
    */
-  getEnrichmentByTmdbIdSync(tmdbId?: number): TmdbMediaEnrichment | undefined {
+  getEnrichmentByTmdbIdSync(
+    tmdbId?: number,
+    mediaType?: 'movie' | 'tv',
+  ): TmdbMediaEnrichment | undefined {
     if (!tmdbId) return undefined;
-    return this.sanitizeEnrichment(this.tmdbIdMemoryCache.get(tmdbId));
+    if (mediaType) {
+      return this.sanitizeEnrichment(
+        this.tmdbIdMemoryCache.get(this.getTmdbIdCacheKey(tmdbId, mediaType)),
+      );
+    }
+    return this.sanitizeEnrichment(
+      this.tmdbIdMemoryCache.get(this.getTmdbIdCacheKey(tmdbId, 'tv')) ??
+        this.tmdbIdMemoryCache.get(this.getTmdbIdCacheKey(tmdbId, 'movie')),
+    );
   }
 
   /**
@@ -228,7 +243,11 @@ export class TmdbCacheService {
           if (result) {
             this.setBounded(this.memoryCache, providerItemId, result);
             if (result.tmdbId) {
-              this.setBounded(this.tmdbIdMemoryCache, result.tmdbId, result);
+              this.setBounded(
+                this.tmdbIdMemoryCache,
+                this.getTmdbIdCacheKey(result.tmdbId, result.mediaType),
+                result,
+              );
             }
           }
           resolve(result);
@@ -264,7 +283,11 @@ export class TmdbCacheService {
             if (result) {
               this.setBounded(this.memoryCache, id, result);
               if (result.tmdbId) {
-                this.setBounded(this.tmdbIdMemoryCache, result.tmdbId, result);
+                this.setBounded(
+                  this.tmdbIdMemoryCache,
+                  this.getTmdbIdCacheKey(result.tmdbId, result.mediaType),
+                  result,
+                );
               }
               loaded++;
             }
@@ -297,9 +320,13 @@ export class TmdbCacheService {
             if (res.providerItemId) {
               this.setBounded(this.memoryCache, res.providerItemId, res);
             }
-          }
-          if (results.length > 0) {
-            this.setBounded(this.tmdbIdMemoryCache, tmdbId, results[0]);
+            if (res.tmdbId) {
+              this.setBounded(
+                this.tmdbIdMemoryCache,
+                this.getTmdbIdCacheKey(res.tmdbId, res.mediaType),
+                res,
+              );
+            }
           }
           resolve(results);
         };
@@ -319,7 +346,11 @@ export class TmdbCacheService {
 
     this.setBounded(this.memoryCache, enrichment.providerItemId, enrichment);
     if (enrichment.tmdbId) {
-      this.setBounded(this.tmdbIdMemoryCache, enrichment.tmdbId, enrichment);
+      this.setBounded(
+        this.tmdbIdMemoryCache,
+        this.getTmdbIdCacheKey(enrichment.tmdbId, enrichment.mediaType),
+        enrichment,
+      );
     }
 
     try {

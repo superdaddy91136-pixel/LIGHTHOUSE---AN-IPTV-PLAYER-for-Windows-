@@ -11,7 +11,10 @@ export interface DiscoverySourceInvalidation {
   sourceId?: number;
 }
 
+export const HOME_DISCOVERY_SNAPSHOT_VERSION = 2;
+
 export interface HomeDiscoverySnapshot {
+  snapshotVersion?: number;
   recommendationSource: 'tmdb';
   tmdbRows: DiscoveryRow[];
   localRows?: DiscoveryRow[];
@@ -122,6 +125,7 @@ export class HomeDiscoveryStateService {
         const parsed = JSON.parse(stored) as HomeDiscoverySnapshot;
         if (
           parsed &&
+          parsed.snapshotVersion === HOME_DISCOVERY_SNAPSHOT_VERSION &&
           parsed.recommendationSource === 'tmdb' &&
           this.hasCachedContent(parsed)
         ) {
@@ -239,6 +243,7 @@ export class HomeDiscoveryStateService {
   public upsertTmdbRow(row: DiscoveryRow): void {
     if (!this.snapshot) {
       this.snapshot = {
+        snapshotVersion: HOME_DISCOVERY_SNAPSHOT_VERSION,
         recommendationSource: 'tmdb',
         tmdbRows: [row],
         masterHeroItems: [],
@@ -276,6 +281,7 @@ export class HomeDiscoveryStateService {
   public setHeroPool(heroItems: HeroItem[]): void {
     if (!this.snapshot) {
       this.snapshot = {
+        snapshotVersion: HOME_DISCOVERY_SNAPSHOT_VERSION,
         recommendationSource: 'tmdb',
         tmdbRows: [],
         masterHeroItems: [...heroItems],
@@ -307,6 +313,7 @@ export class HomeDiscoveryStateService {
   public setLocalRows(rows: DiscoveryRow[]): void {
     if (!this.snapshot) {
       this.snapshot = {
+        snapshotVersion: HOME_DISCOVERY_SNAPSHOT_VERSION,
         recommendationSource: 'tmdb',
         tmdbRows: [],
         localRows: [],
@@ -334,6 +341,7 @@ export class HomeDiscoveryStateService {
     series: Channel[]
   ): void {
     this.snapshot = {
+      snapshotVersion: HOME_DISCOVERY_SNAPSHOT_VERSION,
       recommendationSource: 'tmdb',
       tmdbRows: tmdbRows.map((r) => ({ ...r, items: [...r.items] })),
       localRows: this.snapshot?.localRows?.map((r) => ({ ...r, items: [...r.items] })) || [],

@@ -333,4 +333,54 @@ describe('HomeDiscoveryComponent (Phase 4B Continue Watching DB Reads)', () => {
     expect(component.getWatchProgress(result[0])).toBe(25);
     expect(localStorage.getItem('fred_tv_watch_progress')).not.toBeNull();
   });
+
+  it('ignores colliding movie TMDB cache entries when matching TV shows and routes TV-row clicks to TvDetailService', async () => {
+    const collidingMovie: Channel = {
+      id: 4001,
+      name: 'Unrelated Movie',
+      media_type: MediaType.movie,
+      source_id: 1,
+    };
+    const realSeries: Channel = {
+      id: 4002,
+      name: 'Dexter: Resurrection',
+      media_type: MediaType.serie,
+      source_id: 1,
+      url: '500',
+    };
+
+    (component as any).indexChannelsInPool([collidingMovie, realSeries]);
+    mockTmdbCache.getEnrichmentByTmdbIdSync = () => ({
+      providerItemId: 4001,
+      tmdbId: 259909,
+      mediaType: 'movie',
+      normalizedTitle: 'Unrelated Movie',
+      matchedTitle: 'Unrelated Movie',
+      matchConfidence: 1,
+      lastUpdated: Date.now(),
+    });
+
+    const matched = await (component as any).matchTmdbItemToCatalog(
+      { id: 259909, name: 'Dexter: Resurrection', first_air_date: '2025-07-11' },
+      true,
+      [realSeries],
+      [1],
+    );
+
+    expect(matched?.id).toBe(4002);
+    expect(matched?.media_type).toBe(MediaType.serie);
+
+    const tvDetailSpy = spyOn((component as any).tvDetailService, 'openTvDetail');
+    const movieDetailSpy = spyOn((component as any).movieDetailService, 'openMovieDetail');
+
+    const strayMovieCard: Channel = {
+      id: 4099,
+      name: 'Dexter: Resurrection',
+      media_type: MediaType.movie,
+      source_id: 1,
+    };
+    await component.handleCardClick(strayMovieCard, 'row-trending-series');
+    expect(tvDetailSpy).toHaveBeenCalledWith(realSeries);
+    expect(movieDetailSpy).not.toHaveBeenCalled();
+  });
 });

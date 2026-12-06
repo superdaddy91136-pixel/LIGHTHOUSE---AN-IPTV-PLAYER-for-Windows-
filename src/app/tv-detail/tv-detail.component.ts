@@ -927,14 +927,80 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   // -------------------------------------------------------------
   // Seasons & Episodes Loading
   // -------------------------------------------------------------
+  private getSeasonNumber(season: Channel, index: number = 0): number {
+    const explicit = (season as any)?.season_number ?? (season as any)?.seasonNum;
+    if (typeof explicit === 'number' && explicit > 0) return explicit;
+    const match = season?.name?.match(/(\d+)/);
+    return match ? parseInt(match[1], 10) : index + 1;
+  }
+
+  private findSeasonByNumber(seasonNum?: number | null): Channel | undefined {
+    if (seasonNum == null || seasonNum <= 0 || this.seasons.length === 0) return undefined;
+    return this.seasons.find((s, idx) => this.getSeasonNumber(s, idx) === seasonNum);
+  }
+
+  private extractSeasonNumberFromEpisode(ep?: Channel): number | undefined {
+    if (!ep) return undefined;
+    const explicit = (ep as any).seasonNum ?? (ep as any).season_number;
+    if (typeof explicit === 'number' && explicit > 0) return explicit;
+    const sMatch =
+      ep.name?.match(/\bS(\d{1,2})\s*E\d{1,2}\b/i) ||
+      ep.name?.match(/(\d+)x(\d+)/i) ||
+      ep.name?.match(/\bSeason\s*(\d{1,2})\b/i);
+    if (!sMatch) return undefined;
+    const parsed = parseInt(sMatch[1], 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+
+  private resolveInitialSeason(
+    progressEntries: ContinueWatchingEntry[],
+    initialTargetEp?: Channel,
+    nextEpForLatest?: Channel,
+  ): Channel | undefined {
+    if (this.seasons.length === 0) return undefined;
+
+    if (initialTargetEp) {
+      if (initialTargetEp.season_id != null) {
+        const byId = this.seasons.find((s) => s.id === initialTargetEp.season_id);
+        if (byId) return byId;
+      }
+
+      const targetSeasonNum =
+        this.extractSeasonNumberFromEpisode(initialTargetEp) ??
+        (initialTargetEp !== nextEpForLatest ? progressEntries[0]?.season_number : undefined);
+      const byNum = this.findSeasonByNumber(targetSeasonNum);
+      if (byNum) return byNum;
+    }
+
+    for (const entry of progressEntries) {
+      if (entry.channel?.season_id != null) {
+        const byId = this.seasons.find((s) => s.id === entry.channel.season_id);
+        if (byId) return byId;
+      }
+      const entrySeasonNum =
+        entry.season_number ?? this.extractSeasonNumberFromEpisode(entry.channel);
+      const byNum = this.findSeasonByNumber(entrySeasonNum);
+      if (byNum) return byNum;
+    }
+
+    return this.seasons[0];
+  }
+
   async loadSeasonsAndEpisodes(show: Channel): Promise<void> {
     const requestId = ++this.seasonLoadRequestId;
     this.loadingSeasons = true;
     try {
-      const seriesId = parseInt(show.url || `${show.id}`, 10);
+      const seriesId =
+        show.series_id ||
+        (show.url && /^\d+$/.test(show.url.trim())
+          ? parseInt(show.url.trim(), 10)
+          : parseInt(show.url || `${show.id}`, 10));
       const sourceIds = show.source_id
         ? [show.source_id]
         : Array.from(this.memory.Sources.keys());
+      const progressSourceIds = Array.from(
+        new Set([...sourceIds, ...Array.from(this.memory.Sources.keys())]),
+      );
 
       const seasonFilters: Filters = {
         source_ids: sourceIds,
@@ -950,7 +1016,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       const [cachedSeasons, seriesProgress] = await Promise.all([
         this.invokeIpc<Channel[]>('search', { filters: seasonFilters }),
         this.invokeIpc<ContinueWatchingEntry[]>('get_series_watch_progress', {
-          sourceIds,
+          sourceIds: progressSourceIds,
           seriesId,
           seriesName: cleanSeriesTitle,
         }).catch((err) => {
@@ -970,7 +1036,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
           const [refetchedSeasons, refetchedProgress] = await Promise.all([
             this.invokeIpc<Channel[]>('search', { filters: seasonFilters }),
             this.invokeIpc<ContinueWatchingEntry[]>('get_series_watch_progress', {
-              sourceIds,
+              sourceIds: progressSourceIds,
               seriesId,
               seriesName: cleanSeriesTitle,
             }).catch(() => effectiveSeriesProgress),
@@ -999,34 +1065,35 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
       this.lastWatchedEpisode = lastWatchedEp;
 
-      let initialSeason: Channel | undefined;
-      if (initialTargetEp && this.seasons.length > 0) {
-        if (initialTargetEp.season_id != null) {
-          initialSeason = this.seasons.find((s) => s.id === initialTargetEp.season_id);
-        }
+      const initialSeason = this.resolveInitialSeason(
+        effectiveSeriesProgress,
+        initialTargetEp,
+        nextEpForLatest,
+      );
 
-        if (!initialSeason) {
-          const sMatch =
-            initialTargetEp.name?.match(/\bS(\d{1,2})\s*E\d{1,2}\b/i) ||
-            initialTargetEp.name?.match(/(\d+)x(\d+)/i) ||
-            initialTargetEp.name?.match(/\bSeason\s*(\d{1,2})\b/i);
-          if (sMatch) {
-            const sNum = parseInt(sMatch[1], 10);
-            initialSeason = this.seasons.find((s, idx) => {
-              const numMatch = s.name?.match(/(\d+)/);
-              const num = numMatch ? parseInt(numMatch[1], 10) : idx + 1;
-              return num === sNum;
-            });
-          }
-        }
-      }
-
-      if (!initialSeason && this.seasons.length > 0) {
-        initialSeason = this.seasons[0];
-      }
+      this.loadingSeasons = false;
+      this.cdr.markForCheck();
 
       if (initialSeason) {
         await this.selectSeason(initialSeason, initialTargetEp);
+        if (this.show !== show || requestId !== this.seasonLoadRequestId) return;
+
+        // If the latest watched episode completed the finale of initialSeason and no next_episode
+        // was pre-resolved, automatically advance to the first episode of the following season.
+        if (
+          latestEntry?.completed &&
+          !nextEpForLatest &&
+          lastWatchedEp &&
+          this.enrichedEpisodes.length > 0 &&
+          this.enrichedEpisodes[this.enrichedEpisodes.length - 1]?.channel.id === lastWatchedEp.id &&
+          this.isTvEpisodeCompleted(lastWatchedEp)
+        ) {
+          const currentIdx = this.seasons.findIndex((s) => s.id === initialSeason.id);
+          if (currentIdx !== -1 && currentIdx + 1 < this.seasons.length) {
+            this.continueEpisode = undefined;
+            await this.selectSeason(this.seasons[currentIdx + 1]);
+          }
+        }
       }
     } catch (err) {
       if (this.show !== show || requestId !== this.seasonLoadRequestId) return;
@@ -1054,9 +1121,8 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         ? [show.source_id]
         : Array.from(this.memory.Sources.keys());
 
-      // Extract season number from name: e.g. "Season 2" -> 2
-      const sMatch = season.name?.match(/(\d+)/);
-      this.selectedSeasonNumber = sMatch ? parseInt(sMatch[1], 10) : 1;
+      const seasonIdx = Math.max(0, this.seasons.findIndex((s) => s.id === season.id));
+      this.selectedSeasonNumber = this.getSeasonNumber(season, seasonIdx);
       const seasonNumber = this.selectedSeasonNumber;
 
       // Query episodes from SQLite for this season
@@ -1078,6 +1144,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.mapEnrichedEpisodes();
       this.updateContinueEpisode(targetEpisode);
       this.loadingEpisodes = false;
+      this.cdr.markForCheck();
 
       if (this.enrichment?.tmdbId) {
         const tmdbId = this.enrichment.tmdbId;
@@ -1365,9 +1432,12 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     if (!this.show) return;
     const show = this.show;
     const seriesId = this.getSeriesIdNumber() || parseInt(show.url || `${show.id}`, 10);
-    const sourceIds = show.source_id
-      ? [show.source_id]
-      : Array.from(this.memory.Sources.keys());
+    const sourceIds = Array.from(
+      new Set([
+        ...(show.source_id ? [show.source_id] : []),
+        ...Array.from(this.memory.Sources.keys()),
+      ]),
+    );
     if (sourceIds.length === 0) return;
     const cleanSeriesTitle = this.cleanTitle || sanitizeShowTitle(show.name || '');
 

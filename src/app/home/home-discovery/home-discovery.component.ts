@@ -341,11 +341,33 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
   }
 
+  private isEpisodeChannel(channel?: Channel | null): boolean {
+    return !!(
+      channel &&
+      (channel.series_id != null ||
+        channel.season_id != null ||
+        channel.episode_num != null)
+    );
+  }
+
+  private isValidCatalogMatch(
+    cand: Channel | undefined | null,
+    isTv: boolean
+  ): cand is Channel {
+    if (!cand || this.isChannelHidden(cand) || this.isEpisodeChannel(cand)) {
+      return false;
+    }
+    return isTv
+      ? cand.media_type === MediaType.serie
+      : cand.media_type === MediaType.movie;
+  }
+
   private indexChannelsInPool(channels: Channel[]): void {
     if (!channels || channels.length === 0) return;
     for (const c of channels) {
       if (!c || !c.id) continue;
       this.catalogPoolById.set(c.id, c);
+      if (this.isEpisodeChannel(c)) continue;
       const clean = cleanMediaTitle(c.name).toLowerCase();
       if (clean) {
         let cleanList = this.catalogPoolByExactClean.get(clean);
@@ -4107,7 +4129,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     // 0. Fast in-memory cache lookup in HomeDiscoveryStateService
     if (item.id) {
       const stateMatch = this.discoveryState.getCachedCatalogMatch(item.id, isTv);
-      if (stateMatch && !this.isChannelHidden(stateMatch)) {
+      if (this.isValidCatalogMatch(stateMatch, isTv)) {
         return stateMatch;
       }
     }
@@ -4122,13 +4144,17 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       return await inFlight;
     }
 
+    const expectedMediaType: "movie" | "tv" = isTv ? "tv" : "movie";
+
     const matchPromise = (async () => {
-      // 1. Check hot memory cache by TMDB ID
+      // 1. Check hot memory cache by TMDB ID and mediaType
       if (item.id) {
-        const cached = this.tmdbCache.getEnrichmentByTmdbIdSync(item.id);
-        if (cached?.providerItemId) {
-          const poolMatch = this.catalogPoolById.get(cached.providerItemId) || inMemoryPool.find((c) => c.id === cached.providerItemId);
-          if (poolMatch && !this.isChannelHidden(poolMatch)) {
+        const cached = this.tmdbCache.getEnrichmentByTmdbIdSync(item.id, expectedMediaType);
+        if (cached?.providerItemId && cached.mediaType === expectedMediaType) {
+          const poolMatch =
+            this.catalogPoolById.get(cached.providerItemId) ||
+            inMemoryPool.find((c) => c.id === cached.providerItemId);
+          if (this.isValidCatalogMatch(poolMatch, isTv)) {
             this.discoveryState.setCachedCatalogMatch(item.id, isTv, poolMatch);
             return poolMatch;
           }
@@ -4274,7 +4300,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     let bestScore = 0;
 
     for (const cand of candidates) {
-      if (this.isTvShow(cand) !== isTv) continue;
+      if (!this.isValidCatalogMatch(cand, isTv)) continue;
 
       const candClean = cleanMediaTitle(cand.name);
       const candNorm = this.versionMatching.normalizeNumberTokens(
@@ -7582,11 +7608,70 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     await this.embeddedPlayer.playMediaDirectly(channel);
   }
 
-  handleCardClick(channel: Channel, rowId?: string) {
+  private isTvRow(rowId?: string): boolean {
+    return (
+      rowId === 'row-trending-series' ||
+      rowId === 'row-popular-series' ||
+      rowId === 'row-korean-series'
+    );
+  }
+
+  private async findSeriesCounterpart(channel: Channel): Promise<Channel | undefined> {
+    const clean = this.getCleanTitleForChannel(channel);
+    if (!clean || clean === 'Untitled') return undefined;
+    const targetNorm = this.versionMatching.normalizeNumberTokens(
+      normalizeForComparison(clean),
+    );
+    if (!targetNorm) return undefined;
+
+    const indexed = [
+      ...(this.catalogPoolByNormTitle.get(targetNorm) || []),
+      ...(this.catalogPoolByExactClean.get(clean.toLowerCase()) || []),
+      ...(this.loadedSeries || []),
+      ...(this.allLoadedSeries || []),
+    ];
+    const localMatch = indexed.find(
+      (s) =>
+        this.isValidCatalogMatch(s, true) &&
+        this.versionMatching.normalizeNumberTokens(
+          normalizeForComparison(cleanMediaTitle(s.name)),
+        ) === targetNorm,
+    );
+    if (localMatch) return localMatch;
+
+    try {
+      const sourceIds = channel.source_id
+        ? [channel.source_id]
+        : Array.from(this.memory.Sources.keys());
+      if (sourceIds.length === 0) return undefined;
+      const results = await this.invokeIpc<Channel[]>('search', {
+        filters: {
+          source_ids: sourceIds,
+          view_type: ViewMode.All,
+          media_types: [MediaType.serie],
+          query: clean,
+          use_keywords: false,
+          page: 1,
+          sort: SortType.alphabeticalAscending,
+        },
+      });
+      return (results || []).find(
+        (s) =>
+          this.isValidCatalogMatch(s, true) &&
+          this.versionMatching.normalizeNumberTokens(
+            normalizeForComparison(cleanMediaTitle(s.name)),
+          ) === targetNorm,
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  async handleCardClick(channel: Channel, rowId?: string): Promise<void> {
     if (rowId === 'row-continue-watching') {
       if (this.isTvShow(channel)) {
         let seriesChannel: Channel | undefined;
-        if (channel.media_type === MediaType.serie && !channel.season_id && !channel.episode_num) {
+        if (channel.media_type === MediaType.serie && !this.isEpisodeChannel(channel)) {
           seriesChannel = channel;
         } else {
           const sTitle = this.getSeriesTitle(channel);
@@ -7622,20 +7707,26 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
     }
 
-    if (channel.media_type === MediaType.serie) {
-      this.tvDetailService.openTvDetail(channel);
-    } else if (channel.media_type === MediaType.movie) {
-      const isEpisode = !!(
-        channel.season_id != null ||
-        channel.episode_num != null ||
-        channel.series_id != null ||
-        /\b(?:s\d{1,2}\s*e\d{1,2}|season\s*\d+|\b\d{1,2}x\d{1,2}\b)/i.test(channel.name || "")
-      );
-      if (isEpisode) {
-        this.play.emit(channel);
+    if (this.isTvShow(channel)) {
+      if (channel.media_type === MediaType.serie && !this.isEpisodeChannel(channel)) {
+        this.tvDetailService.openTvDetail(channel);
       } else {
-        this.movieDetailService.openMovieDetail(channel);
+        const seriesChannel = await this.resolveSeriesChannel(channel);
+        this.tvDetailService.openTvDetail(seriesChannel);
       }
+      return;
+    }
+
+    if (channel.media_type === MediaType.movie) {
+      const cachedEnrichment = this.tmdbEnrichment.getEnrichmentSync(channel);
+      if (this.isTvRow(rowId) || cachedEnrichment?.mediaType === 'tv') {
+        const seriesMatch = await this.findSeriesCounterpart(channel);
+        if (seriesMatch) {
+          this.tvDetailService.openTvDetail(seriesMatch);
+          return;
+        }
+      }
+      this.movieDetailService.openMovieDetail(channel);
     } else {
       this.play.emit(channel);
     }
@@ -7852,14 +7943,28 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     await this.embeddedPlayer.playMediaDirectly(hero.channel);
   }
 
-  handleHeroDetails(hero: HeroItem) {
+  async handleHeroDetails(hero: HeroItem): Promise<void> {
     this.recordHeroOpened(hero?.channel?.id);
-    if (hero.channel.media_type === MediaType.serie) {
-      this.tvDetailService.openTvDetail(hero.channel);
-    } else if (hero.channel.media_type === MediaType.movie) {
-      this.movieDetailService.openMovieDetail(hero.channel);
+    const channel = hero.channel;
+    if (this.isTvShow(channel)) {
+      if (channel.media_type === MediaType.serie && !this.isEpisodeChannel(channel)) {
+        this.tvDetailService.openTvDetail(channel);
+      } else {
+        const seriesChannel = await this.resolveSeriesChannel(channel);
+        this.tvDetailService.openTvDetail(seriesChannel);
+      }
+    } else if (channel.media_type === MediaType.movie) {
+      const cachedEnrichment = this.tmdbEnrichment.getEnrichmentSync(channel);
+      if (cachedEnrichment?.mediaType === 'tv') {
+        const seriesMatch = await this.findSeriesCounterpart(channel);
+        if (seriesMatch) {
+          this.tvDetailService.openTvDetail(seriesMatch);
+          return;
+        }
+      }
+      this.movieDetailService.openMovieDetail(channel);
     } else {
-      this.play.emit(hero.channel);
+      this.play.emit(channel);
     }
   }
 

@@ -3044,6 +3044,58 @@ fn normalize_text_key(input: &str) -> String {
         .to_ascii_lowercase()
 }
 
+fn clean_show_title_key(input: &str) -> String {
+    let mut s = input.trim().to_string();
+    if let Some(pipe_idx) = s.find('|') {
+        let prefix = s[..pipe_idx].trim();
+        if prefix.len() <= 16 && !prefix.is_empty() {
+            s = s[pipe_idx + 1..].trim().to_string();
+        }
+    }
+
+    let mut stripped = String::with_capacity(s.len());
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    for ch in s.chars() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            _ if paren_depth == 0 && bracket_depth == 0 => stripped.push(ch),
+            _ => {}
+        }
+    }
+
+    let mut tokens: Vec<&str> = stripped.split_whitespace().collect();
+    while let Some(&last) = tokens.last() {
+        let lower = last.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "4k" | "uhd" | "fhd" | "hd" | "sd" | "1080p" | "720p" | "2160p" | "hevc" | "hdr"
+        ) {
+            tokens.pop();
+        } else {
+            break;
+        }
+    }
+    tokens.join(" ").to_ascii_lowercase()
+}
+
+fn escape_sql_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn extract_release_year(name: &str) -> Option<i64> {
     let bytes = name.as_bytes();
     let mut last_year: Option<i64> = None;
@@ -4733,7 +4785,14 @@ fn get_series_watch_progress_on_conn(
     let norm_name = series_name
         .map(normalize_text_key)
         .filter(|s| !s.is_empty());
-    if series_id.is_none() && norm_name.is_none() {
+    let clean_name = series_name
+        .map(clean_show_title_key)
+        .filter(|s| !s.is_empty());
+    let like_pattern = clean_name
+        .as_deref()
+        .or(norm_name.as_deref())
+        .map(|s| format!("%{}%", escape_sql_like(s)));
+    if series_id.is_none() && norm_name.is_none() && clean_name.is_none() {
         return Ok(Vec::new());
     }
 
@@ -4741,8 +4800,8 @@ fn get_series_watch_progress_on_conn(
     let extra_where = format!(
         r#"AND s.id IN ({src_placeholders})
   AND (
-    (? IS NOT NULL AND (c.series_id = ? OR wh.provider_series_id = ?) AND (? IS NULL OR wh.normalized_show_title IS NULL OR wh.normalized_show_title = ?))
-    OR (? IS NOT NULL AND wh.is_episode = 1 AND wh.normalized_show_title = ?)
+    (? IS NOT NULL AND (c.series_id = ? OR wh.provider_series_id = ?))
+    OR (? IS NOT NULL AND wh.is_episode = 1 AND (wh.normalized_show_title = ? OR (? IS NOT NULL AND wh.normalized_show_title LIKE ? ESCAPE '\')))
   )"#
     );
     let limit_i64: i64 = 500;
@@ -4753,10 +4812,29 @@ fn get_series_watch_progress_on_conn(
     params.push(&series_id);
     params.push(&norm_name);
     params.push(&norm_name);
-    params.push(&norm_name);
-    params.push(&norm_name);
+    params.push(&like_pattern);
+    params.push(&like_pattern);
     params.push(&limit_i64);
-    query_cw_entries_with_where_on_conn(conn, &extra_where, params)
+    let entries = query_cw_entries_with_where_on_conn(conn, &extra_where, params)?;
+    let Some(target_clean) = clean_name else {
+        return Ok(entries);
+    };
+    Ok(entries
+        .into_iter()
+        .filter(|entry| {
+            let matches_series_id = series_id
+                .map(|sid| entry.channel.series_id.map(|c| c as i64) == Some(sid))
+                .unwrap_or(false);
+            if matches_series_id {
+                return true;
+            }
+            entry
+                .show_title
+                .as_deref()
+                .map(|t| clean_show_title_key(t) == target_clean)
+                .unwrap_or(false)
+        })
+        .collect())
 }
 
 pub fn migrate_legacy_watch_progress(entries: Vec<LegacyWatchProgressEntry>) -> Result<usize> {
@@ -6534,6 +6612,28 @@ mod tests {
         let relinked_series = get_series_watch_progress_on_conn(&conn, &[2], Some(300), Some("Breaking Bad")).unwrap();
         assert_eq!(relinked_series.len(), 2);
         assert!(relinked_series.iter().any(|e| e.channel.id == Some(2032) && (e.position_sec - 600.0).abs() < 0.01));
+
+        // Tagged series title (year/country/quality) matches cleaned seriesName both by series_id and cross-version title
+        conn.execute("INSERT INTO seasons (id, season_number, name, source_id) VALUES (30, 2, 'Season 2', 2)", []).unwrap();
+        conn.execute("INSERT INTO channels (id, name, url, media_type, source_id, stream_id) VALUES (3020, 'EN | Dexter Resurrection (2025) [4K]', '500', 2, 2, 500)", []).unwrap();
+        conn.execute("INSERT INTO channels (id, name, url, media_type, source_id, stream_id, series_id, season_id, episode_num) VALUES (3031, 'Chapter 1', 'http://tv.example.com:8080/series/u1/NEW/951.mkv', 1, 2, 951, 500, 30, 1)", []).unwrap();
+        upsert_watch_progress_on_conn(
+            &conn,
+            &WatchProgressUpsert {
+                channel_id: 3031,
+                position_sec: 450.0,
+                duration_sec: 3000.0,
+                updated_at: Some(7000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tagged_by_id = get_series_watch_progress_on_conn(&conn, &[2], Some(500), Some("Dexter Resurrection")).unwrap();
+        assert_eq!(tagged_by_id.len(), 1);
+        assert_eq!(tagged_by_id[0].season_number, Some(2));
+        let tagged_cross_version = get_series_watch_progress_on_conn(&conn, &[2], Some(9999), Some("Dexter Resurrection")).unwrap();
+        assert_eq!(tagged_cross_version.len(), 1);
+        assert_eq!(tagged_cross_version[0].season_number, Some(2));
     }
 }
 
