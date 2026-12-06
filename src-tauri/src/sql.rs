@@ -4,9 +4,10 @@ use std::{collections::HashMap, sync::LazyLock};
 use crate::log::log;
 use crate::sort_type;
 use crate::types::{
-    ChannelPreserve, ContinueWatchingEntry, CustomChannel, CustomChannelExtraData, EPGNotify,
-    ExportedGroup, FavoriteMapping, Group, GroupName, HiddenIds, IdName, LegacyWatchProgressEntry,
-    ProfileCounts, ProfileSectionCounts, Season, WatchProgressRecord, WatchProgressUpsert,
+    CategoryGroupInfo, ChannelPreserve, ContinueWatchingEntry, CustomChannel,
+    CustomChannelExtraData, EPGNotify, ExportedGroup, FavoriteMapping, Group, GroupName,
+    HiddenIds, IdName, LegacyWatchProgressEntry, ProfileCounts, ProfileSectionCounts, Season,
+    WatchProgressRecord, WatchProgressUpsert,
 };
 use crate::{
     media_type, source_type,
@@ -1626,6 +1627,65 @@ pub fn get_group_names(source_ids: Vec<i64>) -> Result<Vec<GroupName>> {
     Ok(groups)
 }
 
+pub fn get_category_groups(
+    source_ids: Vec<i64>,
+    media_types: Vec<u8>,
+) -> Result<Vec<CategoryGroupInfo>> {
+    if source_ids.is_empty() || media_types.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = get_conn()?;
+    let media_placeholders = generate_placeholders(media_types.len());
+    let source_placeholders = generate_placeholders(source_ids.len());
+    let sql_query = format!(
+        r#"
+        SELECT
+          g.id,
+          g.name,
+          g.source_id,
+          COUNT(c.id) AS channel_count,
+          COALESCE(SUM(CASE WHEN c.favorite = 1 THEN 1 ELSE 0 END), 0) AS favorite_count,
+          MAX(c.last_watched) AS last_watched
+        FROM groups g
+        LEFT JOIN channels c
+          ON c.group_id = g.id
+          AND c.hidden = 0
+          AND c.url IS NOT NULL
+          AND c.series_id IS NULL
+          AND c.season_id IS NULL
+          AND c.episode_num IS NULL
+          AND c.media_type IN ({})
+        WHERE g.source_id IN ({})
+          AND (g.media_type IS NULL OR g.media_type IN ({}))
+          AND g.hidden = 0
+          AND g.name IS NOT NULL
+        GROUP BY g.id, g.name, g.source_id
+        ORDER BY g.id ASC
+        "#,
+        media_placeholders, source_placeholders, media_placeholders
+    );
+    let mut params: Vec<&dyn rusqlite::ToSql> =
+        Vec::with_capacity(media_types.len() * 2 + source_ids.len());
+    params.extend(to_to_sql(&media_types));
+    params.extend(to_to_sql(&source_ids));
+    params.extend(to_to_sql(&media_types));
+    let mut stmt = sql.prepare(&sql_query)?;
+    let groups = stmt
+        .query_map(params_from_iter(params), |row| {
+            Ok(CategoryGroupInfo {
+                id: row.get("id")?,
+                name: row.get("name")?,
+                source_id: row.get("source_id")?,
+                channel_count: row.get("channel_count")?,
+                favorite_count: row.get("favorite_count")?,
+                last_watched: row.get("last_watched")?,
+            })
+        })?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(groups)
+}
+
 fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> {
     let sql = get_conn()?;
     let _guard = register_search_handle(&sql, filters.query.as_deref(), scope);
@@ -1973,11 +2033,10 @@ pub fn hide_group(group_id: i64, hidden: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn hide_channels(channel_ids: Vec<i64>, hidden: bool) -> Result<()> {
+fn hide_table_rows(table: &str, ids: Vec<i64>, hidden: bool) -> Result<()> {
     let unique_ids: Vec<i64> = {
-        let mut seen = std::collections::HashSet::with_capacity(channel_ids.len());
-        channel_ids
-            .into_iter()
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        ids.into_iter()
             .filter(|id| *id > 0 && seen.insert(*id))
             .collect()
     };
@@ -1988,9 +2047,7 @@ pub fn hide_channels(channel_ids: Vec<i64>, hidden: bool) -> Result<()> {
     let tx = sql.transaction()?;
     for chunk in unique_ids.chunks(400) {
         let placeholders = generate_placeholders(chunk.len());
-        let query = format!(
-            "UPDATE channels SET hidden = ? WHERE id IN ({placeholders})"
-        );
+        let query = format!("UPDATE {table} SET hidden = ? WHERE id IN ({placeholders})");
         let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
         params.push(&hidden);
         params.extend(to_to_sql(chunk));
@@ -1998,6 +2055,14 @@ pub fn hide_channels(channel_ids: Vec<i64>, hidden: bool) -> Result<()> {
     }
     tx.commit()?;
     Ok(())
+}
+
+pub fn hide_channels(channel_ids: Vec<i64>, hidden: bool) -> Result<()> {
+    hide_table_rows("channels", channel_ids, hidden)
+}
+
+pub fn hide_groups(group_ids: Vec<i64>, hidden: bool) -> Result<()> {
+    hide_table_rows("groups", group_ids, hidden)
 }
 
 pub fn get_hidden_ids() -> Result<HiddenIds> {

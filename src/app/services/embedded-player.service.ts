@@ -269,6 +269,10 @@ export class EmbeddedPlayerService implements OnDestroy {
 
   private savedScrollTop: number = 0;
   private savedMainScrollTop: number = 0;
+  private lastFullscreenExitAt: number = 0;
+  private revealGeneration: number = 0;
+  private isWaitingForReveal: boolean = false;
+  private cancelPendingReveal?: () => void;
 
   constructor(
     private ngZone: NgZone,
@@ -287,7 +291,7 @@ export class EmbeddedPlayerService implements OnDestroy {
       .pipe(filter((event) => event instanceof NavigationStart))
       .subscribe(() => {
         if (this.isPlayingEmbedded) {
-          this.stopPlayer().catch(console.warn);
+          this.stopPlayer(true).catch(console.warn);
         }
       });
   }
@@ -826,18 +830,86 @@ export class EmbeddedPlayerService implements OnDestroy {
     this.savedMainScrollTop = main ? main.scrollTop : 0;
   }
 
+  private applySavedScrollPosition(): void {
+    try {
+      window.scrollTo({ top: this.savedScrollTop, behavior: 'instant' as ScrollBehavior });
+    } catch {
+      window.scrollTo(0, this.savedScrollTop);
+    }
+    const main = document.querySelector('.app-main');
+    if (main) {
+      main.scrollTop = this.savedMainScrollTop;
+    }
+  }
+
   private restoreScrollPosition(): void {
-    setTimeout(() => {
-      try {
-        window.scrollTo({ top: this.savedScrollTop, behavior: 'instant' as ScrollBehavior });
-      } catch {
-        window.scrollTo(0, this.savedScrollTop);
+    this.applySavedScrollPosition();
+    requestAnimationFrame(() => {
+      this.applySavedScrollPosition();
+    });
+  }
+
+  private cancelReveal(): void {
+    this.revealGeneration++;
+    this.isWaitingForReveal = false;
+    if (this.cancelPendingReveal) {
+      this.cancelPendingReveal();
+      this.cancelPendingReveal = undefined;
+    }
+  }
+
+  private finishPlayerReveal(): void {
+    this.cancelPendingReveal = undefined;
+    this.isWaitingForReveal = false;
+    this.isFullscreenSubject.next(false);
+    document.body.classList.remove('theater-mode-active');
+    document.body.classList.remove('fullscreen-player-active');
+    this.isPlayingEmbeddedSubject.next(false);
+    this.tmdbEnrichment.setPlaybackActive(false);
+    this.restoreScrollPosition();
+  }
+
+  private waitForFullscreenResizeThenReveal(exitedFullscreen: boolean): void {
+    this.cancelReveal();
+    if (!exitedFullscreen) {
+      this.finishPlayerReveal();
+      return;
+    }
+
+    this.isWaitingForReveal = true;
+    const gen = this.revealGeneration;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let rafId: number | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('resize', onResize);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
-      const main = document.querySelector('.app-main');
-      if (main) {
-        main.scrollTop = this.savedMainScrollTop;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
       }
-    }, 20);
+    };
+
+    const complete = () => {
+      if (settled || gen !== this.revealGeneration) return;
+      settled = true;
+      cleanup();
+      this.ngZone.run(() => this.finishPlayerReveal());
+    };
+
+    const onResize = () => {
+      if (settled || gen !== this.revealGeneration) return;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => complete());
+    };
+
+    window.addEventListener('resize', onResize, { passive: true });
+    timer = setTimeout(() => complete(), 160);
+    this.cancelPendingReveal = cleanup;
   }
 
   private async setupTauriListeners(): Promise<void> {
@@ -1173,8 +1245,11 @@ export class EmbeddedPlayerService implements OnDestroy {
     if (isFs) {
       document.body.classList.add('fullscreen-player-active');
     } else {
+      this.lastFullscreenExitAt = Date.now();
       document.body.classList.remove('fullscreen-player-active');
-      setTimeout(() => this.syncBounds(true), 50);
+      if (this.isPlayingEmbedded && !this.isStoppingPlayer && !this.isWaitingForReveal) {
+        setTimeout(() => this.syncBounds(true), 50);
+      }
     }
   }
 
@@ -1187,17 +1262,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     }
   }
 
-  private handlePlayerStopped(): void {
-    if (this.isRestartingPlayer || this.isReconnectingLive || this.isLiveStreamFailedIdle) {
-      return;
-    }
-    const shouldStopBackend = !this.isStoppingPlayer;
-    this.cancelPendingReconnect(false);
-    this.hasHandledLiveFailureStop = false;
-    this.cleanupVideoResizeObserver();
-    this.removeKeyHandler();
-    this.cleanupTauriListeners();
-
+  private clearPlaybackMetadata(): void {
     this.currentMode = 'movie';
     emit('embedded-player-mode', { mode: 'movie' }).catch(console.warn);
     emit('overlay-top-crop', { crop: 32 }).catch(console.warn);
@@ -1215,25 +1280,46 @@ export class EmbeddedPlayerService implements OnDestroy {
     this.onSwitchEpisodeCallback = undefined;
     this.liveChannels = [];
     this.onSwitchChannelCallback = undefined;
+  }
+
+  private wasRecentlyFullscreen(): boolean {
+    return (
+      this.isFullscreen ||
+      document.body.classList.contains('fullscreen-player-active') ||
+      Date.now() - this.lastFullscreenExitAt < 250
+    );
+  }
+
+  private handlePlayerStopped(): void {
+    if (
+      this.isRestartingPlayer ||
+      this.isReconnectingLive ||
+      this.isLiveStreamFailedIdle ||
+      this.isStoppingPlayer ||
+      this.isWaitingForReveal
+    ) {
+      return;
+    }
+    const exitedFullscreen = this.wasRecentlyFullscreen();
+    this.cancelPendingReconnect(false);
+    this.hasHandledLiveFailureStop = false;
+    this.cleanupVideoResizeObserver();
+    this.removeKeyHandler();
+    this.cleanupTauriListeners();
+    this.clearPlaybackMetadata();
 
     if (this.isFullscreen) {
       this.isFullscreenSubject.next(false);
       invoke('set_main_window_fullscreen', { fullscreen: false }).catch(console.warn);
     }
-    document.body.classList.remove('theater-mode-active');
-    document.body.classList.remove('fullscreen-player-active');
 
-    this.isPlayingEmbeddedSubject.next(false);
-    this.tmdbEnrichment.setPlaybackActive(false);
-    this.restoreScrollPosition();
-
-    if (shouldStopBackend) {
-      invoke('stop_embedded_poc').catch((e) => console.warn('stop_embedded_poc error', e));
-    }
+    invoke('stop_embedded_poc').catch((e) => console.warn('stop_embedded_poc error', e));
+    this.waitForFullscreenResizeThenReveal(exitedFullscreen);
   }
 
-  public async stopPlayer(): Promise<void> {
+  public async stopPlayer(immediateReveal: boolean = false): Promise<void> {
     this.isStoppingPlayer = true;
+    const exitedFullscreen = !immediateReveal && this.wasRecentlyFullscreen();
     this.cancelPendingReconnect(true);
     this.epgRequestSeq++;
     this.clearActiveChannelEpgTimers();
@@ -1242,25 +1328,8 @@ export class EmbeddedPlayerService implements OnDestroy {
       this.cleanupVideoResizeObserver();
       this.removeKeyHandler();
       this.cleanupTauriListeners();
-
-      this.currentMode = 'movie';
-      emit('embedded-player-mode', { mode: 'movie' }).catch(console.warn);
-      emit('overlay-top-crop', { crop: 32 }).catch(console.warn);
+      this.clearPlaybackMetadata();
       this.appPreferences.emitOverlayPreferences();
-      this.playbackProgress$.next({ channelId: undefined, time: 0, duration: 0, percent: 0 });
-      this.hasContextualAction = false;
-      this.currentContextualAction = null;
-
-      if (this.isFullscreen) {
-        this.isFullscreenSubject.next(false);
-        document.body.classList.remove('fullscreen-player-active');
-        try {
-          await invoke('set_main_window_fullscreen', { fullscreen: false });
-        } catch {}
-      }
-
-      document.body.classList.remove('theater-mode-active');
-      document.body.classList.remove('fullscreen-player-active');
 
       try {
         await invoke('stop_embedded_poc');
@@ -1268,20 +1337,14 @@ export class EmbeddedPlayerService implements OnDestroy {
         console.warn('stop_embedded_poc error', e);
       }
 
-      this.currentChannel = undefined;
-      this.activeFallbackChannel = undefined;
-      this.seriesChannel = undefined;
-      this.seriesTitle = undefined;
-      this.lastPlayerOptions = undefined;
-      this.seasons = [];
-      this.episodes = [];
-      this.onSwitchEpisodeCallback = undefined;
-      this.liveChannels = [];
-      this.onSwitchChannelCallback = undefined;
+      if (this.isFullscreen) {
+        this.isFullscreenSubject.next(false);
+        try {
+          await invoke('set_main_window_fullscreen', { fullscreen: false });
+        } catch {}
+      }
 
-      this.isPlayingEmbeddedSubject.next(false);
-      this.tmdbEnrichment.setPlaybackActive(false);
-      this.restoreScrollPosition();
+      this.waitForFullscreenResizeThenReveal(exitedFullscreen);
     } finally {
       this.isStoppingPlayer = false;
       this.hasHandledLiveFailureStop = false;
@@ -1336,6 +1399,7 @@ export class EmbeddedPlayerService implements OnDestroy {
         await new Promise((resolve) => setTimeout(resolve, 80));
       }
     } else {
+      this.cancelReveal();
       this.saveScrollPosition();
       this.hostTarget = hostElementOrId;
       this.isPlayingEmbeddedSubject.next(true);
@@ -3886,6 +3950,7 @@ export class EmbeddedPlayerService implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.cancelReveal();
     this.epgRequestSeq++;
     this.clearActiveChannelEpgTimers();
     this.cancelPendingReconnect(false);

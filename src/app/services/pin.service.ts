@@ -253,6 +253,72 @@ export class PinService {
   }
 
   /**
+   * Unpins multiple items/folders in a single storage write.
+   */
+  unpinMany(channels: Channel[], tab?: NavTab): void {
+    if (!channels || channels.length === 0) return;
+    const ids = new Set(channels.map((c) => c.id).filter((id): id is number => id != null));
+    const names = new Set(
+      channels
+        .filter((c) => c.media_type === MediaType.group && c.name)
+        .map((c) => c.name!.trim().toLowerCase()),
+    );
+    const resolvedTab = tab;
+    const filtered = this.pinnedItemsSubject.value.filter((p) => {
+      if (resolvedTab && p.tab !== resolvedTab) return true;
+      if (ids.has(p.id)) return false;
+      if (p.isGroup && names.has(p.name.trim().toLowerCase())) return false;
+      return true;
+    });
+    if (filtered.length !== this.pinnedItemsSubject.value.length) {
+      this.saveToStorage(filtered);
+    }
+  }
+
+  /**
+   * Returns pinned group/folder Channel objects for a tab in custom pin order.
+   */
+  getOrderedPinnedGroupsForTab(tab: NavTab): Channel[] {
+    return this.pinnedItemsSubject.value
+      .filter((item) => item.tab === tab && item.isGroup)
+      .map((item) => item.channel);
+  }
+
+  /**
+   * Moves a pinned folder up or down within its tab's custom pin order.
+   */
+  movePinnedGroup(channel: Channel, tab: NavTab, direction: 'up' | 'down'): boolean {
+    if (!channel || channel.id == null) return false;
+    const items = [...this.pinnedItemsSubject.value];
+    const cleanName = (channel.name || '').trim().toLowerCase();
+
+    const groupIndices: number[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].tab === tab && items[i].isGroup) {
+        groupIndices.push(i);
+      }
+    }
+
+    const pos = groupIndices.findIndex((idx) => {
+      const p = items[idx];
+      if (p.id === channel.id && p.media_type === channel.media_type) {
+        return p.source_id == null || channel.source_id == null || p.source_id === channel.source_id;
+      }
+      return p.name.trim().toLowerCase() === cleanName;
+    });
+
+    if (pos === -1) return false;
+    const targetPos = direction === 'up' ? pos - 1 : pos + 1;
+    if (targetPos < 0 || targetPos >= groupIndices.length) return false;
+
+    const fromIdx = groupIndices[pos];
+    const toIdx = groupIndices[targetPos];
+    [items[fromIdx], items[toIdx]] = [items[toIdx], items[fromIdx]];
+    this.saveToStorage(items);
+    return true;
+  }
+
+  /**
    * Retrieves pinned Channel objects for a specific catalog tab.
    * Pinned folders (categories) are ordered FIRST, followed by media items.
    * If groupId is provided, returns pinned items inside that category.

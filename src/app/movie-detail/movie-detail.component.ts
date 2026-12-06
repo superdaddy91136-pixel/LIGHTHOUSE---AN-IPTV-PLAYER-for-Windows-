@@ -176,6 +176,10 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private savedScrollTop: number = 0;
   private savedMainScrollTop: number = 0;
+  private lastFullscreenExitAt: number = 0;
+  private revealGeneration: number = 0;
+  private isWaitingForReveal: boolean = false;
+  private cancelPendingReveal?: () => void;
 
   private saveScrollPosition(): void {
     try {
@@ -187,18 +191,89 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.savedMainScrollTop = main ? main.scrollTop : 0;
   }
 
+  private applySavedScrollPosition(): void {
+    try {
+      window.scrollTo({ top: this.savedScrollTop, behavior: 'instant' as ScrollBehavior });
+    } catch {
+      window.scrollTo(0, this.savedScrollTop);
+    }
+    const main = document.querySelector('.app-main');
+    if (main) {
+      main.scrollTop = this.savedMainScrollTop;
+    }
+  }
+
   private restoreScrollPosition(): void {
-    setTimeout(() => {
-      try {
-        window.scrollTo({ top: this.savedScrollTop, behavior: 'instant' as ScrollBehavior });
-      } catch {
-        window.scrollTo(0, this.savedScrollTop);
+    this.applySavedScrollPosition();
+    requestAnimationFrame(() => {
+      this.applySavedScrollPosition();
+    });
+  }
+
+  private cancelReveal(): void {
+    this.revealGeneration++;
+    this.isWaitingForReveal = false;
+    if (this.cancelPendingReveal) {
+      this.cancelPendingReveal();
+      this.cancelPendingReveal = undefined;
+    }
+  }
+
+  private finishEmbeddedReveal(refreshProgress: boolean): void {
+    this.cancelPendingReveal = undefined;
+    this.isWaitingForReveal = false;
+    this.isFullscreen = false;
+    document.body.classList.remove('theater-mode-active');
+    document.body.classList.remove('fullscreen-player-active');
+    this.isPlayingEmbedded = false;
+    this.restoreScrollPosition();
+    this.cdr.detectChanges();
+    if (refreshProgress) {
+      void this.refreshAuthoritativeWatchProgress(true);
+    }
+  }
+
+  private waitForFullscreenResizeThenReveal(exitedFullscreen: boolean, refreshProgress: boolean): void {
+    this.cancelReveal();
+    if (!exitedFullscreen) {
+      this.finishEmbeddedReveal(refreshProgress);
+      return;
+    }
+
+    this.isWaitingForReveal = true;
+    const gen = this.revealGeneration;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let rafId: number | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('resize', onResize);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
-      const main = document.querySelector('.app-main');
-      if (main) {
-        main.scrollTop = this.savedMainScrollTop;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
       }
-    }, 20);
+    };
+
+    const complete = () => {
+      if (settled || gen !== this.revealGeneration) return;
+      settled = true;
+      cleanup();
+      this.finishEmbeddedReveal(refreshProgress);
+    };
+
+    const onResize = () => {
+      if (settled || gen !== this.revealGeneration) return;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => complete());
+    };
+
+    window.addEventListener('resize', onResize, { passive: true });
+    timer = setTimeout(() => complete(), 160);
+    this.cancelPendingReveal = cleanup;
   }
 
   ngOnInit(): void {
@@ -260,21 +335,21 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
     // Listen for embedded player stopped event (from overlay or MPV EOF)
     listen('embedded-poc-stopped', () => {
-      const shouldStopBackend = this.isPlayingEmbedded && !this.isStoppingEmbedded;
+      if (this.isStoppingEmbedded || this.isWaitingForReveal) return;
+      const shouldStopBackend = this.isPlayingEmbedded;
+      const exitedFullscreen =
+        this.isFullscreen ||
+        document.body.classList.contains('fullscreen-player-active') ||
+        Date.now() - this.lastFullscreenExitAt < 250;
       this.cleanupVideoResizeObserver();
-      this.isPlayingEmbedded = false;
-      document.body.classList.remove('theater-mode-active');
-      document.body.classList.remove('fullscreen-player-active');
       if (this.isFullscreen) {
         this.isFullscreen = false;
         invoke('set_main_window_fullscreen', { fullscreen: false }).catch(console.warn);
       }
-      this.restoreScrollPosition();
-      void this.refreshAuthoritativeWatchProgress(true);
-      this.cdr.detectChanges();
       if (shouldStopBackend) {
         invoke('stop_embedded_poc').catch((e) => console.warn('stop_embedded_poc error', e));
       }
+      this.waitForFullscreenResizeThenReveal(exitedFullscreen, true);
     }).then((un) => (this.unlistenStopped = un));
 
     // Listen for fullscreen state changes from the Rust backend
@@ -334,6 +409,7 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.unlistenAspect();
       this.unlistenAspect = undefined;
     }
+    this.cancelReveal();
     this.cleanupVideoResizeObserver();
     document.body.classList.remove('theater-mode-active');
     document.body.classList.remove('fullscreen-player-active');
@@ -1195,6 +1271,7 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       }
 
       // Save scroll position before activating theater mode
+      this.cancelReveal();
       this.saveScrollPosition();
 
       // Render the embedded video canvas host in DOM in theater mode
@@ -1274,26 +1351,24 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   async stopEmbedded(): Promise<void> {
     this.isStoppingEmbedded = true;
+    const exitedFullscreen =
+      this.isFullscreen ||
+      document.body.classList.contains('fullscreen-player-active') ||
+      Date.now() - this.lastFullscreenExitAt < 250;
     try {
       this.cleanupVideoResizeObserver();
-      if (this.isFullscreen) {
-        this.isFullscreen = false;
-        document.body.classList.remove('fullscreen-player-active');
-        try {
-          await invoke('set_main_window_fullscreen', { fullscreen: false });
-        } catch {}
-      }
-      document.body.classList.remove('theater-mode-active');
-      document.body.classList.remove('fullscreen-player-active');
       try {
         await invoke('stop_embedded_poc');
       } catch (e) {
         console.warn('stop_embedded_poc error', e);
       }
-      this.isPlayingEmbedded = false;
-      this.restoreScrollPosition();
-      void this.refreshAuthoritativeWatchProgress(true);
-      this.cdr.detectChanges();
+      if (this.isFullscreen) {
+        this.isFullscreen = false;
+        try {
+          await invoke('set_main_window_fullscreen', { fullscreen: false });
+        } catch {}
+      }
+      this.waitForFullscreenResizeThenReveal(exitedFullscreen, true);
     } finally {
       this.isStoppingEmbedded = false;
     }
@@ -1308,8 +1383,11 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     if (isFs) {
       document.body.classList.add('fullscreen-player-active');
     } else {
+      this.lastFullscreenExitAt = Date.now();
       document.body.classList.remove('fullscreen-player-active');
-      setTimeout(() => this.syncVideoBounds(true), 50);
+      if (this.isPlayingEmbedded && !this.isStoppingEmbedded && !this.isWaitingForReveal) {
+        setTimeout(() => this.syncVideoBounds(true), 50);
+      }
     }
     this.cdr.detectChanges();
   }

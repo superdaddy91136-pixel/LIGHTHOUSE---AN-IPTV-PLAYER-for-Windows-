@@ -53,6 +53,8 @@ import {
   sanitizeShowTitle,
   formatPlayerEpisodeLabel,
   isEpisodicOrTvContent,
+  parseLiveFolderName,
+  normalizeFolderSearchText,
 } from '../utils/media-presentation';
 import { EpgQueueManager } from '../services/epg-queue-manager';
 import { PinService } from '../services/pin.service';
@@ -75,14 +77,57 @@ export interface CategoryOption {
   sourceId: number;
   sourceName?: string;
   channelCount?: number;
+  favoriteCount?: number;
+  lastWatched?: number;
+  regionPrefix?: string;
   cleanName?: string;
   cleanNameLower?: string;
+  searchText?: string;
   isPinned?: boolean;
+}
+
+export interface CategoryGroupInfo {
+  id: number;
+  name: string;
+  source_id: number;
+  channel_count: number;
+  favorite_count: number;
+  last_watched?: number | null;
+}
+
+export interface LiveFolderBucket {
+  key: string;
+  label: string;
+  folders: CategoryOption[];
+  renderedFolders: CategoryOption[];
+  totalChannels: number;
+  favoriteCount: number;
+  maxLastWatched: number;
+  expanded: boolean;
 }
 
 export type SortOption = 'default' | 'title-asc' | 'title-desc' | 'year-desc' | 'year-asc';
 
-export type LiveFolderSort = 'default' | 'name-asc' | 'name-desc' | 'count-desc' | 'count-asc';
+export type LiveFolderSort =
+  | 'default'
+  | 'recent'
+  | 'favorites'
+  | 'region-asc'
+  | 'name-asc'
+  | 'name-desc'
+  | 'count-desc'
+  | 'count-asc';
+
+const LIVE_FOLDER_SORT_VALUES: readonly LiveFolderSort[] = [
+  'default',
+  'recent',
+  'favorites',
+  'region-asc',
+  'name-asc',
+  'name-desc',
+  'count-desc',
+  'count-asc',
+];
 
 export interface TabFilterSortState {
   sourceId: number | 'all';
@@ -224,6 +269,27 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   private savedLiveSidebarScroll = 0;
 
   liveFolderSort: LiveFolderSort = 'default';
+  hideEmptyLiveFolders: boolean = true;
+  groupLiveFoldersByPrefix: boolean = true;
+  liveFolderSourceFilter: number | 'all' = 'all';
+  liveFolderRegionFilter: string = 'all';
+  liveFolderOnlyFavorites: boolean = false;
+  liveFolderOnlyRecent: boolean = false;
+  availableLiveFolderRegions: Array<{ key: string; label: string; count: number }> = [];
+  liveFolderSourceCounts: Map<number, number> = new Map();
+  liveFavoritesFolderCount: number = 0;
+  liveRecentFolderCount: number = 0;
+  pinnedLiveCategories: CategoryOption[] = [];
+  liveFolderBuckets: LiveFolderBucket[] = [];
+  private expandedLiveBucketKeys: Set<string> = new Set();
+  private expandedBucketRenderLimits: Map<string, number> = new Map();
+  pinnedLiveGroupCount: number = 0;
+  pinnedLiveGroupPosition: Map<number, number> = new Map();
+  isLiveManageMode: boolean = false;
+  selectedManageFolderIds: Set<number> = new Set();
+  private lastManageAnchorIndex: number = -1;
+  pendingBulkHideOtherIds: number[] | null = null;
+  isBulkHidingFolders: boolean = false;
   liveFolderSearchQuery = '';
   isFolderFilterMenuOpen = false;
   liveSearchSourceId: number | 'all' = 'all';
@@ -607,7 +673,34 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   get hasActiveFolderSort(): boolean {
-    return this.liveFolderSort !== 'default';
+    return (
+      this.liveFolderSort !== 'default' ||
+      !this.hideEmptyLiveFolders ||
+      this.liveFolderSourceFilter !== 'all' ||
+      this.liveFolderRegionFilter !== 'all' ||
+      this.liveFolderOnlyFavorites ||
+      this.liveFolderOnlyRecent
+    );
+  }
+
+  get hasActiveLiveFolderQuickChips(): boolean {
+    return (
+      this.liveFolderSourceFilter !== 'all' ||
+      this.liveFolderRegionFilter !== 'all' ||
+      this.liveFolderOnlyFavorites ||
+      this.liveFolderOnlyRecent
+    );
+  }
+
+  get activeLiveSourceFilterName(): string {
+    if (this.liveFolderSourceFilter === 'all') return '';
+    return this.memory.Sources.get(this.liveFolderSourceFilter)?.name || `Source ${this.liveFolderSourceFilter}`;
+  }
+
+  get activeLiveRegionFilterLabel(): string {
+    if (this.liveFolderRegionFilter === 'all') return '';
+    if (this.liveFolderRegionFilter === '__none__') return 'Other';
+    return this.liveFolderRegionFilter;
   }
 
   toggleFolderFilterMenu(event: MouseEvent): void {
@@ -627,12 +720,177 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  resetFolderSort(): void {
-    this.liveFolderSort = 'default';
-    localStorage.setItem('lighthouse_live_folder_sort', 'default');
+  get isPrefixBucketMode(): boolean {
+    return (
+      this.groupLiveFoldersByPrefix &&
+      this.liveFolderRegionFilter === 'all' &&
+      this.availableLiveFolderRegions.length > 0
+    );
+  }
+
+  get allBucketsExpanded(): boolean {
+    return this.liveFolderBuckets.length > 0 && this.liveFolderBuckets.every((b) => b.expanded);
+  }
+
+  toggleGroupByPrefix(): void {
+    this.groupLiveFoldersByPrefix = !this.groupLiveFoldersByPrefix;
+    localStorage.setItem('lighthouse_live_group_by_prefix', String(this.groupLiveFoldersByPrefix));
     this.liveCategoryRenderLimit = 60;
     this.updateDisplayedLiveCategories();
     this.cdr.markForCheck();
+  }
+
+  toggleLiveBucket(bucket: LiveFolderBucket): void {
+    if (this.expandedLiveBucketKeys.has(bucket.key)) {
+      this.expandedLiveBucketKeys.delete(bucket.key);
+      bucket.expanded = false;
+    } else {
+      this.expandedLiveBucketKeys.add(bucket.key);
+      bucket.expanded = true;
+      const limit = this.expandedBucketRenderLimits.get(bucket.key) ?? 80;
+      bucket.renderedFolders = bucket.folders.slice(0, limit);
+    }
+    this.cdr.markForCheck();
+  }
+
+  toggleExpandAllBuckets(): void {
+    if (this.allBucketsExpanded) {
+      this.expandedLiveBucketKeys.clear();
+      for (const b of this.liveFolderBuckets) {
+        b.expanded = false;
+      }
+    } else {
+      for (const b of this.liveFolderBuckets) {
+        this.expandedLiveBucketKeys.add(b.key);
+        b.expanded = true;
+        const limit = this.expandedBucketRenderLimits.get(b.key) ?? 80;
+        b.renderedFolders = b.folders.slice(0, limit);
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  showMoreInBucket(bucket: LiveFolderBucket, event: MouseEvent): void {
+    event.stopPropagation();
+    const nextLimit = (this.expandedBucketRenderLimits.get(bucket.key) ?? 80) + 100;
+    this.expandedBucketRenderLimits.set(bucket.key, nextLimit);
+    bucket.renderedFolders = bucket.folders.slice(0, nextLimit);
+    this.cdr.markForCheck();
+  }
+
+  trackBucketByKey(_index: number, bucket: LiveFolderBucket): string {
+    return bucket.key;
+  }
+
+  isBucketFullySelected(bucket: LiveFolderBucket): boolean {
+    return bucket.folders.length > 0 && bucket.folders.every((f) => this.selectedManageFolderIds.has(f.id));
+  }
+
+  isBucketPartiallySelected(bucket: LiveFolderBucket): boolean {
+    if (bucket.folders.length === 0) return false;
+    let count = 0;
+    for (const f of bucket.folders) {
+      if (this.selectedManageFolderIds.has(f.id)) count++;
+    }
+    return count > 0 && count < bucket.folders.length;
+  }
+
+  toggleBucketManageSelection(bucket: LiveFolderBucket, event: MouseEvent): void {
+    event.stopPropagation();
+    event.preventDefault();
+    this.pendingBulkHideOtherIds = null;
+    if (this.isBucketFullySelected(bucket)) {
+      for (const f of bucket.folders) {
+        this.selectedManageFolderIds.delete(f.id);
+      }
+    } else {
+      for (const f of bucket.folders) {
+        this.selectedManageFolderIds.add(f.id);
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  toggleHideEmptyLiveFolders(): void {
+    this.hideEmptyLiveFolders = !this.hideEmptyLiveFolders;
+    localStorage.setItem('lighthouse_live_hide_empty_folders', String(this.hideEmptyLiveFolders));
+    this.liveCategoryRenderLimit = 60;
+    this.updateDisplayedLiveCategories();
+    this.cdr.markForCheck();
+  }
+
+  setLiveFolderSourceFilter(sourceId: number | 'all'): void {
+    this.liveFolderSourceFilter = sourceId;
+    this.liveCategoryRenderLimit = 60;
+    this.updateDisplayedLiveCategories();
+    this.cdr.markForCheck();
+  }
+
+  setLiveFolderRegionFilter(regionKey: string): void {
+    this.liveFolderRegionFilter = regionKey;
+    this.liveCategoryRenderLimit = 60;
+    this.updateDisplayedLiveCategories();
+    this.cdr.markForCheck();
+  }
+
+  toggleLiveFolderOnlyFavorites(): void {
+    this.liveFolderOnlyFavorites = !this.liveFolderOnlyFavorites;
+    this.liveCategoryRenderLimit = 60;
+    this.updateDisplayedLiveCategories();
+    this.cdr.markForCheck();
+  }
+
+  toggleLiveFolderOnlyRecent(): void {
+    this.liveFolderOnlyRecent = !this.liveFolderOnlyRecent;
+    this.liveCategoryRenderLimit = 60;
+    this.updateDisplayedLiveCategories();
+    this.cdr.markForCheck();
+  }
+
+  resetFolderSort(): void {
+    this.liveFolderSort = 'default';
+    this.hideEmptyLiveFolders = true;
+    this.liveFolderSourceFilter = 'all';
+    this.liveFolderRegionFilter = 'all';
+    this.liveFolderOnlyFavorites = false;
+    this.liveFolderOnlyRecent = false;
+    localStorage.setItem('lighthouse_live_folder_sort', 'default');
+    localStorage.setItem('lighthouse_live_hide_empty_folders', 'true');
+    this.liveCategoryRenderLimit = 60;
+    this.updateDisplayedLiveCategories();
+    this.cdr.markForCheck();
+  }
+
+  private buildCategoryOption(raw: CategoryGroupInfo): CategoryOption {
+    const parsed = parseLiveFolderName(raw.name);
+    const sourceName = raw.source_id ? this.memory.Sources.get(raw.source_id)?.name : undefined;
+    const searchText = normalizeFolderSearchText(
+      `${parsed.searchText} ${sourceName || ''}`,
+    );
+    return {
+      id: raw.id,
+      name: raw.name,
+      cleanName: parsed.label,
+      cleanNameLower: parsed.label.toLowerCase(),
+      regionPrefix: parsed.prefix,
+      searchText,
+      sourceId: raw.source_id ?? 0,
+      sourceName,
+      channelCount: raw.channel_count ?? 0,
+      favoriteCount: raw.favorite_count ?? 0,
+      lastWatched: raw.last_watched ?? 0,
+    };
+  }
+
+  private compareFolderNames(a: CategoryOption, b: CategoryOption, desc: boolean = false): number {
+    const collator = HomeComponent.folderCollator;
+    const nameA = a.cleanName || a.name || '';
+    const nameB = b.cleanName || b.name || '';
+    const nameDiff = desc ? collator.compare(nameB, nameA) : collator.compare(nameA, nameB);
+    if (nameDiff !== 0) return nameDiff;
+    const regionDiff = collator.compare(a.regionPrefix || '', b.regionPrefix || '');
+    if (regionDiff !== 0) return regionDiff;
+    return collator.compare(a.sourceName || '', b.sourceName || '');
   }
 
   private sortFolders(list: CategoryOption[]): CategoryOption[] {
@@ -640,37 +898,49 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const copy = [...list];
     const collator = HomeComponent.folderCollator;
     switch (this.liveFolderSort) {
+      case 'recent':
+        return copy.sort((a, b) => {
+          const watchedDiff = (b.lastWatched ?? 0) - (a.lastWatched ?? 0);
+          if (watchedDiff !== 0) return watchedDiff;
+          const favDiff = (b.favoriteCount ?? 0) - (a.favoriteCount ?? 0);
+          if (favDiff !== 0) return favDiff;
+          return this.compareFolderNames(a, b);
+        });
+      case 'favorites':
+        return copy.sort((a, b) => {
+          const favDiff = (b.favoriteCount ?? 0) - (a.favoriteCount ?? 0);
+          if (favDiff !== 0) return favDiff;
+          const countDiff = (b.channelCount ?? 0) - (a.channelCount ?? 0);
+          if (countDiff !== 0) return countDiff;
+          return this.compareFolderNames(a, b);
+        });
+      case 'region-asc':
+        return copy.sort((a, b) => {
+          const hasA = !!a.regionPrefix;
+          const hasB = !!b.regionPrefix;
+          if (hasA !== hasB) return hasA ? -1 : 1;
+          const regDiff = collator.compare(a.regionPrefix || '', b.regionPrefix || '');
+          if (regDiff !== 0) return regDiff;
+          return this.compareFolderNames(a, b);
+        });
       case 'name-asc':
-        return copy.sort((a, b) => {
-          const nameA = a.cleanName || a.name || '';
-          const nameB = b.cleanName || b.name || '';
-          const nameDiff = collator.compare(nameA, nameB);
-          if (nameDiff !== 0) return nameDiff;
-          return (a.sourceName || '').localeCompare(b.sourceName || '');
-        });
+        return copy.sort((a, b) => this.compareFolderNames(a, b, false));
       case 'name-desc':
-        return copy.sort((a, b) => {
-          const nameA = a.cleanName || a.name || '';
-          const nameB = b.cleanName || b.name || '';
-          const nameDiff = collator.compare(nameB, nameA);
-          if (nameDiff !== 0) return nameDiff;
-          return (a.sourceName || '').localeCompare(b.sourceName || '');
-        });
+        return copy.sort((a, b) => this.compareFolderNames(a, b, true));
       case 'count-desc':
         return copy.sort((a, b) => {
           const countDiff = (b.channelCount ?? 0) - (a.channelCount ?? 0);
           if (countDiff !== 0) return countDiff;
-          const nameA = a.cleanName || a.name || '';
-          const nameB = b.cleanName || b.name || '';
-          return collator.compare(nameA, nameB);
+          return this.compareFolderNames(a, b);
         });
       case 'count-asc':
         return copy.sort((a, b) => {
+          const aEmpty = (a.channelCount ?? 0) === 0 ? 1 : 0;
+          const bEmpty = (b.channelCount ?? 0) === 0 ? 1 : 0;
+          if (aEmpty !== bEmpty) return aEmpty - bEmpty;
           const countDiff = (a.channelCount ?? 0) - (b.channelCount ?? 0);
           if (countDiff !== 0) return countDiff;
-          const nameA = a.cleanName || a.name || '';
-          const nameB = b.cleanName || b.name || '';
-          return collator.compare(nameA, nameB);
+          return this.compareFolderNames(a, b);
         });
       case 'default':
       default:
@@ -683,44 +953,131 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     if (!list || list.length === 0) {
       this.displayedLiveCategories = [];
       this.renderedLiveCategories = [];
+      this.pinnedLiveCategories = [];
+      this.liveFolderBuckets = [];
+      this.availableLiveFolderRegions = [];
+      this.liveFolderSourceCounts = new Map();
+      this.liveFavoritesFolderCount = 0;
+      this.liveRecentFolderCount = 0;
+      this.pinnedLiveGroupCount = 0;
+      this.pinnedLiveGroupPosition = new Map();
       return;
     }
 
-    const pinnedGroups = this.pinService
-      .getPinnedChannelsForTab(NavTab.LiveTV)
-      .filter((item) => item.media_type === MediaType.group);
-    const pinnedGroupIds = new Set(pinnedGroups.map((item) => item.id));
-    const pinnedGroupNames = new Set(
-      pinnedGroups.map((item) => (item.name || '').trim().toLowerCase()),
-    );
+    const pinnedGroups = this.pinService.getOrderedPinnedGroupsForTab(NavTab.LiveTV);
+    const pinnedIndexById = new Map<number, number>();
+    const pinnedIndexByName = new Map<string, number>();
+    pinnedGroups.forEach((item, idx) => {
+      if (item.id != null && !pinnedIndexById.has(item.id)) {
+        pinnedIndexById.set(item.id, idx);
+      }
+      const n = (item.name || '').trim().toLowerCase();
+      if (n && !pinnedIndexByName.has(n)) {
+        pinnedIndexByName.set(n, idx);
+      }
+    });
+
+    const activeId = this.liveSidebarSelection?.id;
+    const sourceCounts = new Map<number, number>();
+    const regionCounts = new Map<string, number>();
+    let otherRegionCount = 0;
+    let favFolderCount = 0;
+    let recentFolderCount = 0;
+
+    if (this.liveFolderSourceFilter !== 'all' && !this.memory.Sources.has(this.liveFolderSourceFilter)) {
+      this.liveFolderSourceFilter = 'all';
+    }
 
     for (const cat of list) {
       const cleanName = (cat.name || '').trim().toLowerCase();
-      cat.isPinned =
-        pinnedGroupIds.has(cat.id) ||
-        (cleanName ? pinnedGroupNames.has(cleanName) : false);
+      const pinOrder =
+        pinnedIndexById.get(cat.id) ?? (cleanName ? pinnedIndexByName.get(cleanName) : undefined);
+      cat.isPinned = pinOrder !== undefined;
+
       if (cat.sourceId) {
         const liveSource = this.memory.Sources.get(cat.sourceId);
-        if (liveSource?.name) {
+        if (liveSource?.name && cat.sourceName !== liveSource.name) {
           cat.sourceName = liveSource.name;
+          cat.searchText = normalizeFolderSearchText(
+            `${cat.name} ${cat.regionPrefix || ''} ${cat.cleanName || ''} ${liveSource.name}`,
+          );
+        }
+      }
+
+      const passesEmpty =
+        !this.hideEmptyLiveFolders || (cat.channelCount ?? 0) > 0 || cat.isPinned || cat.id === activeId;
+      if (passesEmpty) {
+        if (cat.sourceId) {
+          sourceCounts.set(cat.sourceId, (sourceCounts.get(cat.sourceId) ?? 0) + 1);
+        }
+        if (this.liveFolderSourceFilter === 'all' || cat.sourceId === this.liveFolderSourceFilter) {
+          if ((cat.favoriteCount ?? 0) > 0) favFolderCount++;
+          if ((cat.lastWatched ?? 0) > 0) recentFolderCount++;
+          if (cat.regionPrefix) {
+            regionCounts.set(cat.regionPrefix, (regionCounts.get(cat.regionPrefix) ?? 0) + 1);
+          } else {
+            otherRegionCount++;
+          }
         }
       }
     }
 
-    let filtered = list;
-    if (this.liveFolderSearchQuery && this.liveFolderSearchQuery.trim().length > 0) {
-      const q = this.liveFolderSearchQuery.trim().toLowerCase();
-      filtered = list.filter((cat) =>
-        (cat.cleanName || cat.name || '').toLowerCase().includes(q) ||
-        (cat.sourceName || '').toLowerCase().includes(q)
-      );
+    this.liveFolderSourceCounts = sourceCounts;
+    this.liveFavoritesFolderCount = favFolderCount;
+    this.liveRecentFolderCount = recentFolderCount;
+
+    const regions: Array<{ key: string; label: string; count: number }> = Array.from(regionCounts.entries())
+      .sort((a, b) => b[1] - a[1] || HomeComponent.folderCollator.compare(a[0], b[0]))
+      .map(([key, count]) => ({ key, label: key, count }));
+    if (otherRegionCount > 0 && regions.length > 0) {
+      regions.push({ key: '__none__', label: 'Other', count: otherRegionCount });
+    }
+    this.availableLiveFolderRegions = regions;
+
+    if (
+      this.liveFolderRegionFilter !== 'all' &&
+      this.liveFolderRegionFilter !== '__none__' &&
+      !regionCounts.has(this.liveFolderRegionFilter)
+    ) {
+      this.liveFolderRegionFilter = 'all';
     }
 
-    const sorted = this.sortFolders(filtered);
+    let filtered = list;
+    if (this.hideEmptyLiveFolders) {
+      filtered = filtered.filter(
+        (cat) => (cat.channelCount ?? 0) > 0 || cat.isPinned || cat.id === activeId,
+      );
+    }
+    if (this.liveFolderSourceFilter !== 'all') {
+      filtered = filtered.filter((cat) => cat.sourceId === this.liveFolderSourceFilter);
+    }
+    if (this.liveFolderRegionFilter === '__none__') {
+      filtered = filtered.filter((cat) => !cat.regionPrefix);
+    } else if (this.liveFolderRegionFilter !== 'all') {
+      filtered = filtered.filter((cat) => cat.regionPrefix === this.liveFolderRegionFilter);
+    }
+    if (this.liveFolderOnlyFavorites) {
+      filtered = filtered.filter((cat) => (cat.favoriteCount ?? 0) > 0);
+    }
+    if (this.liveFolderOnlyRecent) {
+      filtered = filtered.filter((cat) => (cat.lastWatched ?? 0) > 0);
+    }
+
+    const normalizedQuery = normalizeFolderSearchText(this.liveFolderSearchQuery);
+    if (normalizedQuery.length > 0) {
+      const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+      filtered = filtered.filter((cat) => {
+        const haystack =
+          cat.searchText ||
+          normalizeFolderSearchText(`${cat.name} ${cat.cleanName || ''} ${cat.regionPrefix || ''} ${cat.sourceName || ''}`);
+        return tokens.every((token) => haystack.includes(token));
+      });
+    }
+
     const pinnedFolders: CategoryOption[] = [];
     const unpinnedFolders: CategoryOption[] = [];
 
-    for (const category of sorted) {
+    for (const category of filtered) {
       if (category.isPinned) {
         pinnedFolders.push(category);
       } else {
@@ -728,17 +1085,130 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       }
     }
 
-    this.displayedLiveCategories = [...pinnedFolders, ...unpinnedFolders];
+    // Preserve user's custom pin order for pinned folders while sorting unpinned folders
+    pinnedFolders.sort((a, b) => {
+      const idxA =
+        pinnedIndexById.get(a.id) ??
+        pinnedIndexByName.get((a.name || '').trim().toLowerCase()) ??
+        Number.MAX_SAFE_INTEGER;
+      const idxB =
+        pinnedIndexById.get(b.id) ??
+        pinnedIndexByName.get((b.name || '').trim().toLowerCase()) ??
+        Number.MAX_SAFE_INTEGER;
+      return idxA - idxB;
+    });
+    const sortedUnpinned = this.sortFolders(unpinnedFolders);
 
-    // Ensure the currently selected active folder is within the rendered slice
-    const activeId = this.liveSidebarSelection?.id;
-    if (activeId != null) {
-      const activeIdx = this.displayedLiveCategories.findIndex((c) => c.id === activeId);
-      if (activeIdx >= this.liveCategoryRenderLimit) {
-        this.liveCategoryRenderLimit = activeIdx + 30;
+    this.pinnedLiveGroupCount = pinnedFolders.length;
+    const posMap = new Map<number, number>();
+    pinnedFolders.forEach((c, idx) => posMap.set(c.id, idx));
+    this.pinnedLiveGroupPosition = posMap;
+
+    this.pinnedLiveCategories = pinnedFolders;
+    this.displayedLiveCategories = [...pinnedFolders, ...sortedUnpinned];
+
+    if (this.isPrefixBucketMode) {
+      const bucketMap = new Map<string, LiveFolderBucket>();
+      for (const cat of sortedUnpinned) {
+        const key = cat.regionPrefix || '__none__';
+        const label = cat.regionPrefix || 'Other';
+        let bucket = bucketMap.get(key);
+        if (!bucket) {
+          bucket = {
+            key,
+            label,
+            folders: [],
+            renderedFolders: [],
+            totalChannels: 0,
+            favoriteCount: 0,
+            maxLastWatched: 0,
+            expanded: false,
+          };
+          bucketMap.set(key, bucket);
+        }
+        bucket.folders.push(cat);
+        bucket.totalChannels += cat.channelCount ?? 0;
+        bucket.favoriteCount += cat.favoriteCount ?? 0;
+        if ((cat.lastWatched ?? 0) > bucket.maxLastWatched) {
+          bucket.maxLastWatched = cat.lastWatched ?? 0;
+        }
       }
+
+      const buckets = Array.from(bucketMap.values());
+      const collator = HomeComponent.folderCollator;
+      buckets.sort((a, b) => {
+        const aOther = a.key === '__none__' ? 1 : 0;
+        const bOther = b.key === '__none__' ? 1 : 0;
+        if (aOther !== bOther) return aOther - bOther;
+
+        switch (this.liveFolderSort) {
+          case 'recent': {
+            const diff = b.maxLastWatched - a.maxLastWatched;
+            if (diff !== 0) return diff;
+            return collator.compare(a.label, b.label);
+          }
+          case 'favorites': {
+            const diff = b.favoriteCount - a.favoriteCount;
+            if (diff !== 0) return diff;
+            return collator.compare(a.label, b.label);
+          }
+          case 'count-desc': {
+            const diff = b.totalChannels - a.totalChannels;
+            if (diff !== 0) return diff;
+            return collator.compare(a.label, b.label);
+          }
+          case 'count-asc': {
+            const aEmpty = a.totalChannels === 0 ? 1 : 0;
+            const bEmpty = b.totalChannels === 0 ? 1 : 0;
+            if (aEmpty !== bEmpty) return aEmpty - bEmpty;
+            const diff = a.totalChannels - b.totalChannels;
+            if (diff !== 0) return diff;
+            return collator.compare(a.label, b.label);
+          }
+          case 'name-desc':
+            return collator.compare(b.label, a.label);
+          case 'region-asc':
+          case 'name-asc':
+            return collator.compare(a.label, b.label);
+          case 'default':
+          default:
+            return 0;
+        }
+      });
+
+      const autoExpandForSearch = normalizedQuery.length > 0;
+      for (const bucket of buckets) {
+        const hasActiveFolder = activeId != null && bucket.folders.some((f) => f.id === activeId);
+        if (hasActiveFolder) {
+          this.expandedLiveBucketKeys.add(bucket.key);
+        }
+        bucket.expanded = autoExpandForSearch || this.expandedLiveBucketKeys.has(bucket.key);
+        if (bucket.expanded) {
+          const limit = this.expandedBucketRenderLimits.get(bucket.key) ?? 80;
+          if (hasActiveFolder) {
+            const activeBucketIdx = bucket.folders.findIndex((f) => f.id === activeId);
+            if (activeBucketIdx >= limit) {
+              this.expandedBucketRenderLimits.set(bucket.key, activeBucketIdx + 30);
+            }
+          }
+          const finalLimit = this.expandedBucketRenderLimits.get(bucket.key) ?? 80;
+          bucket.renderedFolders = bucket.folders.slice(0, finalLimit);
+        }
+      }
+
+      this.liveFolderBuckets = buckets;
+      this.renderedLiveCategories = [];
+    } else {
+      this.liveFolderBuckets = [];
+      // Ensure the currently selected active folder is within the rendered slice
+      if (activeId != null) {
+        const activeIdx = this.displayedLiveCategories.findIndex((c) => c.id === activeId);
+        if (activeIdx >= this.liveCategoryRenderLimit) {
+          this.liveCategoryRenderLimit = activeIdx + 30;
+        }
+      }
+      this.renderedLiveCategories = this.displayedLiveCategories.slice(0, this.liveCategoryRenderLimit);
     }
-    this.renderedLiveCategories = this.displayedLiveCategories.slice(0, this.liveCategoryRenderLimit);
   }
 
   private setupLiveSidebarScroll(): void {
@@ -787,6 +1257,184 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.updatePinnedItems();
     this.updateDisplayedLiveCategories();
     this.cdr.markForCheck();
+  }
+
+  moveCategoryPin(cat: CategoryOption, direction: 'up' | 'down', event: MouseEvent): void {
+    event.stopPropagation();
+    event.preventDefault();
+    if (this.pinService.movePinnedGroup(this.toCategoryChannel(cat), NavTab.LiveTV, direction)) {
+      this.updatePinnedItems();
+      this.updateDisplayedLiveCategories();
+      this.cdr.markForCheck();
+    }
+  }
+
+  canMoveCategoryPin(cat: CategoryOption, direction: 'up' | 'down'): boolean {
+    if (!cat.isPinned) return false;
+    const pos = this.pinnedLiveGroupPosition.get(cat.id);
+    if (pos === undefined) return false;
+    return direction === 'up' ? pos > 0 : pos < this.pinnedLiveGroupCount - 1;
+  }
+
+  toggleLiveManageMode(): void {
+    this.isLiveManageMode = !this.isLiveManageMode;
+    this.selectedManageFolderIds.clear();
+    this.lastManageAnchorIndex = -1;
+    this.pendingBulkHideOtherIds = null;
+    if (this.isLiveManageMode) {
+      this.isFolderFilterMenuOpen = false;
+    }
+    this.cdr.markForCheck();
+  }
+
+  onLiveCategoryRowClick(cat: CategoryOption, event: MouseEvent): void {
+    if (!this.isLiveManageMode) {
+      this.selectLiveSidebarCategory(cat);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.pendingBulkHideOtherIds = null;
+    const index = this.displayedLiveCategories.findIndex((c) => c.id === cat.id);
+    if (event.shiftKey && index >= 0 && this.lastManageAnchorIndex >= 0 && this.lastManageAnchorIndex < this.displayedLiveCategories.length) {
+      const start = Math.min(this.lastManageAnchorIndex, index);
+      const end = Math.max(this.lastManageAnchorIndex, index);
+      for (let i = start; i <= end; i++) {
+        this.selectedManageFolderIds.add(this.displayedLiveCategories[i].id);
+      }
+    } else if (this.selectedManageFolderIds.has(cat.id)) {
+      this.selectedManageFolderIds.delete(cat.id);
+    } else {
+      this.selectedManageFolderIds.add(cat.id);
+    }
+    if (index >= 0) {
+      this.lastManageAnchorIndex = index;
+    }
+    this.cdr.markForCheck();
+  }
+
+  selectAllVisibleLiveFolders(): void {
+    this.pendingBulkHideOtherIds = null;
+    for (const cat of this.displayedLiveCategories) {
+      this.selectedManageFolderIds.add(cat.id);
+    }
+    this.cdr.markForCheck();
+  }
+
+  clearManageFolderSelection(): void {
+    this.selectedManageFolderIds.clear();
+    this.lastManageAnchorIndex = -1;
+    this.pendingBulkHideOtherIds = null;
+    this.cdr.markForCheck();
+  }
+
+  private async hideGroupIdsBatch(ids: number[], successMessage: string): Promise<void> {
+    if (!ids || ids.length === 0 || this.isBulkHidingFolders) return;
+    this.isBulkHidingFolders = true;
+    try {
+      await invoke('hide_groups', { ids, hidden: true });
+      const idSet = new Set(ids);
+      const groupChannels = this.availableCategories
+        .filter((c) => idSet.has(c.id))
+        .map((c) => this.toCategoryChannel(c));
+      this.pinService.unpinMany(groupChannels, NavTab.LiveTV);
+      this.versionMatching.addHiddenItems([], ids);
+      this.discoveryState.removeHiddenItems([], ids);
+      this.searchStateService.removeHiddenItems([], ids);
+      this.versionMatching.clearVersionCache();
+      this.memory.clearCatalogPageCache();
+      this.selectedManageFolderIds.clear();
+      this.lastManageAnchorIndex = -1;
+      this.pendingBulkHideOtherIds = null;
+      this.removeHiddenGroupsFromSidebars(idSet);
+      this.toast.success(successMessage);
+    } catch (e) {
+      this.error.handleError(e, 'Failed to hide selected folders');
+    } finally {
+      this.isBulkHidingFolders = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  async hideSelectedLiveCategories(): Promise<void> {
+    const ids = Array.from(this.selectedManageFolderIds);
+    if (ids.length === 0) return;
+    await this.hideGroupIdsBatch(ids, `Hidden ${ids.length} folder${ids.length === 1 ? '' : 's'}`);
+  }
+
+  requestKeepOnlySelectedLiveCategories(): void {
+    if (this.selectedManageFolderIds.size === 0) return;
+    const otherIds = this.availableCategories
+      .filter((c) => !this.selectedManageFolderIds.has(c.id))
+      .map((c) => c.id);
+    if (otherIds.length === 0) {
+      this.toast.info('All folders are already selected.');
+      return;
+    }
+    this.pendingBulkHideOtherIds = otherIds;
+    this.cdr.markForCheck();
+  }
+
+  cancelKeepOnlySelectedLiveCategories(): void {
+    this.pendingBulkHideOtherIds = null;
+    this.cdr.markForCheck();
+  }
+
+  async confirmKeepOnlySelectedLiveCategories(): Promise<void> {
+    const ids = this.pendingBulkHideOtherIds;
+    if (!ids || ids.length === 0) return;
+    const kept = this.selectedManageFolderIds.size;
+    await this.hideGroupIdsBatch(
+      ids,
+      `Kept ${kept} folder${kept === 1 ? '' : 's'} and hidden ${ids.length}`,
+    );
+    this.isLiveManageMode = false;
+  }
+
+  private removeHiddenGroupsFromSidebars(groupIds: Set<number>): void {
+    if (groupIds.size === 0) return;
+    for (const id of groupIds) {
+      this.liveCategoryByIdMap.delete(id);
+      this.categoryByIdMap.delete(id);
+    }
+    for (const [key, list] of this.categoryCache.entries()) {
+      this.categoryCache.set(
+        key,
+        list.filter((c) => !groupIds.has(c.id)),
+      );
+    }
+    this.setAvailableCategories(this.availableCategories.filter((c) => !groupIds.has(c.id)));
+    if (
+      this.liveSidebarSelection?.type === 'category' &&
+      this.liveSidebarSelection.id != null &&
+      groupIds.has(this.liveSidebarSelection.id)
+    ) {
+      this.selectLiveSidebarFavorites();
+    } else {
+      this.updateDisplayedLiveCategories();
+    }
+  }
+
+  async hideLiveCategory(cat: CategoryOption, event: MouseEvent): Promise<void> {
+    event.stopPropagation();
+    event.preventDefault();
+    await this.hideGroupIdsBatch([cat.id], `Hidden folder "${cat.cleanName || cat.name}"`);
+  }
+
+  private touchLiveFolderLastWatched(groupId?: number): void {
+    if (groupId == null) return;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const updateCat = (cat?: CategoryOption) => {
+      if (cat) {
+        cat.lastWatched = Math.max(cat.lastWatched ?? 0, nowSec);
+      }
+    };
+    updateCat(this.liveCategoryByIdMap.get(groupId));
+    updateCat(this.availableCategories.find((c) => c.id === groupId));
+    if (this.liveFolderSort === 'recent') {
+      this.updateDisplayedLiveCategories();
+      this.cdr.markForCheck();
+    }
   }
 
   selectLiveSidebarFavorites(): void {
@@ -1067,6 +1715,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     invoke("add_last_watched", { id: channel.id }).catch((e) => {
       console.error(e);
     });
+    this.touchLiveFolderLastWatched(channel.group_id);
 
     try {
       const canvas = this.embeddedPlayer.resolveVideoCanvasId();
@@ -1221,11 +1870,28 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   scrollSidebarToCategory(categoryId: number): void {
-    const catIndex = this.displayedLiveCategories.findIndex((c) => c.id === categoryId);
-    if (catIndex >= this.liveCategoryRenderLimit) {
-      this.liveCategoryRenderLimit = Math.max(this.liveCategoryRenderLimit, catIndex + 20);
-      this.renderedLiveCategories = this.displayedLiveCategories.slice(0, this.liveCategoryRenderLimit);
-      this.cdr.markForCheck();
+    if (this.isPrefixBucketMode) {
+      let changed = false;
+      for (const bucket of this.liveFolderBuckets) {
+        const idx = bucket.folders.findIndex((f) => f.id === categoryId);
+        if (idx !== -1) {
+          this.expandedLiveBucketKeys.add(bucket.key);
+          bucket.expanded = true;
+          const limit = Math.max(this.expandedBucketRenderLimits.get(bucket.key) ?? 80, idx + 20);
+          this.expandedBucketRenderLimits.set(bucket.key, limit);
+          bucket.renderedFolders = bucket.folders.slice(0, limit);
+          changed = true;
+          break;
+        }
+      }
+      if (changed) this.cdr.markForCheck();
+    } else {
+      const catIndex = this.displayedLiveCategories.findIndex((c) => c.id === categoryId);
+      if (catIndex >= this.liveCategoryRenderLimit) {
+        this.liveCategoryRenderLimit = Math.max(this.liveCategoryRenderLimit, catIndex + 20);
+        this.renderedLiveCategories = this.displayedLiveCategories.slice(0, this.liveCategoryRenderLimit);
+        this.cdr.markForCheck();
+      }
     }
     setTimeout(() => {
       const sidebarEl = document.querySelector('.live-sidebar-categories-scroll');
@@ -1446,63 +2112,23 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
     this.categoryLoading = true;
     try {
+      const groups = (await invoke('get_category_groups', {
+        sourceIds,
+        mediaTypes,
+      })) as CategoryGroupInfo[];
+
       const collected: CategoryOption[] = [];
-      let page = 1;
-      let hasMore = true;
-      while (hasMore) {
-        if (this.memory.activeNavTab.value !== tab) {
-          break;
-        }
-
-        const catFilters: Filters = {
-          source_ids: sourceIds,
-          media_types: mediaTypes,
-          view_type: ViewMode.Categories,
-          page,
-          use_keywords: false,
-          sort: SortType.provider,
-        };
-        const groups = (await invoke('search', { filters: catFilters })) as Channel[];
-        if (groups && groups.length > 0) {
-          for (const g of groups) {
-            if (g.media_type === MediaType.group && g.id != null && g.name) {
-              const clean = cleanMediaTitle(g.name);
-              const opt: CategoryOption = {
-                id: g.id,
-                name: g.name,
-                cleanName: clean,
-                cleanNameLower: (clean || g.name).toLowerCase(),
-                sourceId: g.source_id ?? 0,
-                sourceName: g.source_id ? this.memory.Sources.get(g.source_id)?.name : undefined,
-                channelCount: g.stream_id ?? 0,
-              };
-              collected.push(opt);
-              if (tab === NavTab.LiveTV) {
-                this.liveCategoryByIdMap.set(opt.id, opt);
-              }
-            }
+      for (const g of groups || []) {
+        if (g && g.id != null && g.name) {
+          const opt = this.buildCategoryOption(g);
+          collected.push(opt);
+          if (tab === NavTab.LiveTV) {
+            this.liveCategoryByIdMap.set(opt.id, opt);
           }
-
-          if (page === 1 && collected.length > 0 && this.memory.activeNavTab.value === tab) {
-            this.setAvailableCategories([...collected]);
-            this.updateDisplayedLiveCategories();
-            this.categoryLoading = false;
-            this.cdr.markForCheck();
-          }
-
-          if (groups.length < this.PAGE_SIZE) {
-            hasMore = false;
-          } else {
-            page++;
-            if (page > 250) hasMore = false;
-          }
-        } else {
-          hasMore = false;
         }
       }
-      if (!hasMore) {
-        this.categoryCache.set(cacheKey, collected);
-      }
+
+      this.categoryCache.set(cacheKey, collected);
       if (this.memory.activeNavTab.value === tab) {
         this.setAvailableCategories(collected);
         this.updateDisplayedLiveCategories();
@@ -1535,11 +2161,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.ngZone.runOutsideAngular(() => {
       (async () => {
         try {
-          const groups = (await invoke('get_group_names', { sourceIds })) as Array<{
-            id: number;
-            name: string;
-            source_id: number;
-          }>;
+          const groups = (await invoke('get_category_groups', {
+            sourceIds,
+            mediaTypes: [MediaType.livestream],
+          })) as CategoryGroupInfo[];
 
           const currentSourceKey = Array.from(this.memory.Sources.keys())
             .slice()
@@ -1550,25 +2175,21 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           }
 
           const nextMap = new Map<number, CategoryOption>();
+          const collected: CategoryOption[] = [];
           for (const g of groups || []) {
             if (g && g.id != null && g.name) {
-              const clean = cleanMediaTitle(g.name);
-              nextMap.set(g.id, {
-                id: g.id,
-                name: g.name,
-                cleanName: clean,
-                cleanNameLower: (clean || g.name).toLowerCase(),
-                sourceId: g.source_id ?? 0,
-                sourceName: g.source_id ? this.memory.Sources.get(g.source_id)?.name : undefined,
-              });
+              const opt = this.buildCategoryOption(g);
+              nextMap.set(g.id, opt);
+              collected.push(opt);
             }
           }
           this.liveCategoryByIdMap = nextMap;
+          this.categoryCache.set(`${NavTab.LiveTV}_${sourceKey}`, collected);
           this.preloadedLiveCategoriesSourceKey = sourceKey;
 
           this.ngZone.run(() => {
             if (this.memory.activeNavTab.value === NavTab.LiveTV && this.availableCategories.length === 0) {
-              this.setAvailableCategories(Array.from(nextMap.values()));
+              this.setAvailableCategories(collected);
               this.updateDisplayedLiveCategories();
             }
             this.cdr.markForCheck();
@@ -1766,6 +2387,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     };
     if (isLive) {
       this.livePlayingChannel = channel;
+      this.touchLiveFolderLastWatched(channel.group_id);
       if (this.isLiveTvTab) {
         this.savedLiveContentScroll = this.liveTvContent?.nativeElement?.scrollTop || 0;
         const sidebar = document.querySelector('.live-tv-sidebar');
@@ -1887,8 +2509,16 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     private ngZone: NgZone,
   ) {
     const savedFolderSort = localStorage.getItem('lighthouse_live_folder_sort') as LiveFolderSort;
-    if (savedFolderSort && ['default', 'name-asc', 'name-desc', 'count-desc', 'count-asc'].includes(savedFolderSort)) {
+    if (savedFolderSort && LIVE_FOLDER_SORT_VALUES.includes(savedFolderSort)) {
       this.liveFolderSort = savedFolderSort;
+    }
+    const savedHideEmpty = localStorage.getItem('lighthouse_live_hide_empty_folders');
+    if (savedHideEmpty === 'false') {
+      this.hideEmptyLiveFolders = false;
+    }
+    const savedGroupByPrefix = localStorage.getItem('lighthouse_live_group_by_prefix');
+    if (savedGroupByPrefix === 'false') {
+      this.groupLiveFoldersByPrefix = false;
     }
     const savedLiveViewMode = localStorage.getItem('lighthouse_live_tv_view_mode');
     if (savedLiveViewMode === 'grid' || savedLiveViewMode === 'guide') {
@@ -2456,6 +3086,21 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           }
         }
 
+        if (event.channel?.group_id != null && event.channel.media_type === MediaType.livestream) {
+          const delta = isFav ? 1 : -1;
+          const bumpFav = (cat?: CategoryOption) => {
+            if (cat) {
+              cat.favoriteCount = Math.max(0, (cat.favoriteCount ?? 0) + delta);
+            }
+          };
+          bumpFav(this.liveCategoryByIdMap.get(event.channel.group_id));
+          bumpFav(this.availableCategories.find((c) => c.id === event.channel!.group_id));
+          if (this.liveFolderSort === 'favorites') {
+            this.updateDisplayedLiveCategories();
+          }
+          changed = true;
+        }
+
         if (changed) {
           this.cdr.markForCheck();
         }
@@ -2465,6 +3110,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.subscriptions.push(
       this.discoveryState.hiddenItemsRemoved$.subscribe(({ channelIds, groupIds }) => {
         if (channelIds.size === 0 && groupIds.size === 0) return;
+        if (groupIds.size > 0) {
+          this.removeHiddenGroupsFromSidebars(groupIds);
+        }
         const keep = (ch: Channel): boolean => {
           if (!ch) return false;
           if (ch.media_type === MediaType.group) {

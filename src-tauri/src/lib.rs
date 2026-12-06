@@ -7,9 +7,10 @@ use anyhow::Error;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
 use types::{
-    AppState, Channel, ContinueWatchingEntry, CustomChannel, CustomChannelExtraData, EPG,
-    EPGNotify, Filters, Group, GroupName, IdName, LegacyWatchProgressEntry, NetworkInfo,
-    ProfileCounts, Settings, Source, SourceContentCounts, WatchProgressRecord, WatchProgressUpsert,
+    AppState, CategoryGroupInfo, Channel, ContinueWatchingEntry, CustomChannel,
+    CustomChannelExtraData, EPG, EPGNotify, Filters, Group, GroupName, IdName,
+    LegacyWatchProgressEntry, NetworkInfo, ProfileCounts, Settings, Source, SourceContentCounts,
+    WatchProgressRecord, WatchProgressUpsert,
 };
 
 pub mod auto_refresh;
@@ -81,6 +82,7 @@ pub fn run() {
             share_custom_channel,
             group_auto_complete,
             get_group_names,
+            get_category_groups,
             edit_custom_channel,
             edit_custom_group,
             add_custom_group,
@@ -120,6 +122,7 @@ pub fn run() {
             hide_channel,
             hide_channels,
             hide_group,
+            hide_groups,
             get_hidden_ids,
             find_title_candidates,
             remove_from_history,
@@ -428,6 +431,11 @@ fn hide_group(id: i64, hidden: bool) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+fn hide_groups(ids: Vec<i64>, hidden: bool) -> Result<(), String> {
+    sql::hide_groups(ids, hidden).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
 fn get_hidden_ids() -> Result<types::HiddenIds, String> {
     sql::get_hidden_ids().map_err(map_err_frontend)
 }
@@ -525,6 +533,14 @@ fn group_auto_complete(query: Option<String>, source_id: i64) -> Result<Vec<IdNa
 #[tauri::command(async)]
 fn get_group_names(source_ids: Vec<i64>) -> Result<Vec<GroupName>, String> {
     sql::get_group_names(source_ids).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_category_groups(
+    source_ids: Vec<i64>,
+    media_types: Vec<u8>,
+) -> Result<Vec<CategoryGroupInfo>, String> {
+    sql::get_category_groups(source_ids, media_types).map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]

@@ -227,6 +227,16 @@ pub struct GroupName {
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
+pub struct CategoryGroupInfo {
+    pub id: i64,
+    pub name: String,
+    pub source_id: i64,
+    pub channel_count: i64,
+    pub favorite_count: i64,
+    pub last_watched: Option<i64>,
+}
+
+#[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
 pub struct CustomChannelExtraData {
     pub headers: Option<ChannelHttpHeaders>,
     pub group: Option<Group>,

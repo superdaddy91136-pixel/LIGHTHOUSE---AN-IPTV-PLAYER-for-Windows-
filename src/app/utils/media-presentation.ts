@@ -581,3 +581,69 @@ export function isEpisodicOrTvContent(channel?: Channel | null): boolean {
 
   return false;
 }
+
+export interface ParsedLiveFolderName {
+  prefix?: string;
+  label: string;
+  searchText: string;
+}
+
+const FOLDER_LEADING_DECOR_RE = /^[\s\-_*#~+=|:–—‐‑‒―−\u00AD\u2043\uFE63\uFF0D\u00B7•★☆●◆▶►/\[\]()]+/;
+const FOLDER_TRAILING_DECOR_RE = /[\s\-_*#~+=|:–—‐‑‒―−\u00AD\u2043\uFE63\uFF0D\u00B7•★☆●◆▶►/]+$/;
+const FOLDER_EMOJI_RE = /[\u{1F1E6}-\u{1F1FF}\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu;
+
+/**
+ * Normalizes text for accent-insensitive, punctuation-tolerant folder search.
+ */
+export function normalizeFolderSearchText(value?: string): string {
+  if (!value) return '';
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(FOLDER_EMOJI_RE, ' ')
+    .replace(/[|_\-:/\\[\]()]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Parses a Live TV provider folder name into an optional short prefix/region badge,
+ * a cleaned display label, and normalized search text without discarding region context.
+ */
+export function parseLiveFolderName(raw?: string): ParsedLiveFolderName {
+  const original = (raw || '').trim();
+  if (!original) {
+    return { label: 'Untitled', searchText: 'untitled' };
+  }
+
+  let working = original.replace(FOLDER_EMOJI_RE, ' ').replace(/\s{2,}/g, ' ').trim();
+  let prefix: string | undefined;
+
+  const bracketPrefixMatch =
+    working.match(/^[|\[(\s]+([A-Za-z0-9+]{2,8}(?:\s*[/&]\s*[A-Za-z0-9+]{1,5})?)[|\])\s]+[-:|–—/]?\s*(.+)$/) ||
+    working.match(/^([A-Z]{2,4}(?:\s*[/&]\s*[A-Z]{2,4})?|[0-9]{1,2}K|VIP|PPV|24\/7)\s*[-:|–—/]+\s*(.+)$/);
+
+  if (bracketPrefixMatch) {
+    const candidatePrefix = bracketPrefixMatch[1].replace(/\s+/g, '').toUpperCase();
+    const remainder = bracketPrefixMatch[2]
+      .replace(FOLDER_LEADING_DECOR_RE, '')
+      .replace(FOLDER_TRAILING_DECOR_RE, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (candidatePrefix.length >= 2 && remainder.length >= 2) {
+      prefix = candidatePrefix;
+      working = remainder;
+    }
+  }
+
+  const label =
+    working
+      .replace(FOLDER_LEADING_DECOR_RE, '')
+      .replace(FOLDER_TRAILING_DECOR_RE, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim() || original;
+
+  const searchText = normalizeFolderSearchText(`${original} ${prefix || ''} ${label}`);
+  return { prefix, label, searchText };
+}

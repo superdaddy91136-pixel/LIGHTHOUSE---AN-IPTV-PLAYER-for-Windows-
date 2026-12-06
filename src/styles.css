@@ -40,24 +40,24 @@ body.theater-mode-active app-nav-bar,
 body.theater-mode-active .app-nav-bar,
 body.fullscreen-player-active app-nav-bar,
 body.fullscreen-player-active .app-nav-bar {
-  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
-body.theater-mode-active .app-main,
-body.fullscreen-player-active .app-main {
-  margin-left: 0 !important;
-  padding: 0 !important;
-  width: 100% !important;
-  max-width: 100% !important;
-  height: 100% !important;
-  max-height: 100% !important;
-  overflow: hidden !important;
-}
-
+/* Keep .app-main geometry untouched and hide detail children via visibility so
+   exiting playback never shifts layout, collapses scroll, or replays fade-ins. */
 body.theater-mode-active .movie-detail-container > *:not(.movie-embedded-host-wrapper):not(.embedded-player-host-wrapper),
 body.fullscreen-player-active .movie-detail-container > *:not(.movie-embedded-host-wrapper):not(.embedded-player-host-wrapper),
+body.theater-mode-active .movie-detail-container > *:not(.movie-embedded-host-wrapper):not(.embedded-player-host-wrapper) *,
+body.fullscreen-player-active .movie-detail-container > *:not(.movie-embedded-host-wrapper):not(.embedded-player-host-wrapper) *,
 body.theater-mode-active .profile-page-container > *:not(.movie-embedded-host-wrapper):not(.embedded-player-host-wrapper),
 body.fullscreen-player-active .profile-page-container > *:not(.movie-embedded-host-wrapper):not(.embedded-player-host-wrapper),
+body.theater-mode-active .profile-page-container > *:not(.movie-embedded-host-wrapper):not(.embedded-player-host-wrapper) *,
+body.fullscreen-player-active .profile-page-container > *:not(.movie-embedded-host-wrapper):not(.embedded-player-host-wrapper) * {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 body.theater-mode-active .live-tv-page-root,
 body.fullscreen-player-active .live-tv-page-root,
 body.theater-mode-active .home-discovery-layout,
