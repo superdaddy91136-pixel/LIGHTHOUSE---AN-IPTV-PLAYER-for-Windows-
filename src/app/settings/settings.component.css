@@ -616,6 +616,7 @@
 
 .modern-toggle input:checked + .toggle-slider::before {
   transform: translateX(18px);
+  background-color: var(--lh-accent-contrast, #ffffff);
 }
 
 .modern-toggle input:disabled + .toggle-slider {
@@ -1196,6 +1197,17 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.accent-setting-item {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.accent-setting-item .setting-control {
+  width: 100%;
+  justify-content: flex-start;
 }
 
 .accent-swatch-btn {

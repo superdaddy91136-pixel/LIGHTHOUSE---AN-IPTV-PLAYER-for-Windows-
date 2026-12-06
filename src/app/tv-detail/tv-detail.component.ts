@@ -155,6 +155,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   // Similar Shows
   similarShows: Channel[] = [];
   loadingSimilar: boolean = false;
+  canScrollSimilarLeft: boolean = false;
   loadingEnrichment: boolean = false;
   skeletonCastPlaceholders: number[] = [1, 2, 3, 4, 5, 6, 7];
   skeletonSimilarPlaceholders: number[] = [1, 2, 3, 4, 5, 6];
@@ -419,6 +420,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.versions = [];
     this.selectedVersion = undefined;
     this.similarShows = [];
+    this.canScrollSimilarLeft = false;
     this.loadingSimilar = true;
     this.loadingVersions = true;
     this.genres = [];
@@ -1996,6 +1998,14 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       left: direction === 'left' ? -scrollAmount : scrollAmount,
       behavior: 'smooth',
     });
+  }
+
+  onSimilarScroll(): void {
+    const canScrollLeft = (this.similarTrack?.nativeElement.scrollLeft || 0) > 1;
+    if (this.canScrollSimilarLeft !== canScrollLeft) {
+      this.canScrollSimilarLeft = canScrollLeft;
+      this.cdr.markForCheck();
+    }
   }
 
   getSimilarArtwork(channel: Channel): string | undefined {

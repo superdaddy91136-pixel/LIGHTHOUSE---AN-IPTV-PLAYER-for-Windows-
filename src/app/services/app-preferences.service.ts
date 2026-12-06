@@ -34,7 +34,16 @@ function getContrastTextColor(hex: string): '#0b1120' | '#ffffff' {
   return luminance > 0.34 ? '#0b1120' : '#ffffff';
 }
 
-export type AccentPresetId = 'crimson' | 'ocean' | 'emerald' | 'amber' | 'violet';
+export type AccentPresetId =
+  | 'crimson'
+  | 'ocean'
+  | 'emerald'
+  | 'amber'
+  | 'violet'
+  | 'white'
+  | 'deep-blue'
+  | 'grey'
+  | 'black';
 
 export interface AccentPreset {
   id: AccentPresetId;
@@ -109,6 +118,54 @@ export const ACCENT_PRESETS: AccentPreset[] = [
     overlayPrimary: '#8b5cf6',
     overlayHover: '#a78bfa',
     overlayGlow: 'rgba(139, 92, 246, 0.45)',
+  },
+  {
+    id: 'white',
+    label: 'White',
+    color: '#ffffff',
+    hover: '#f8fafc',
+    glow: 'rgba(255, 255, 255, 0.35)',
+    soft: 'rgba(255, 255, 255, 0.14)',
+    border: 'rgba(255, 255, 255, 0.55)',
+    overlayPrimary: '#ffffff',
+    overlayHover: '#f8fafc',
+    overlayGlow: 'rgba(255, 255, 255, 0.45)',
+  },
+  {
+    id: 'deep-blue',
+    label: 'Deep Blue',
+    color: '#1d4ed8',
+    hover: '#2563eb',
+    glow: 'rgba(29, 78, 216, 0.35)',
+    soft: 'rgba(29, 78, 216, 0.14)',
+    border: 'rgba(29, 78, 216, 0.55)',
+    overlayPrimary: '#1d4ed8',
+    overlayHover: '#2563eb',
+    overlayGlow: 'rgba(29, 78, 216, 0.45)',
+  },
+  {
+    id: 'grey',
+    label: 'Grey',
+    color: '#6b7280',
+    hover: '#9ca3af',
+    glow: 'rgba(107, 114, 128, 0.35)',
+    soft: 'rgba(107, 114, 128, 0.14)',
+    border: 'rgba(107, 114, 128, 0.55)',
+    overlayPrimary: '#6b7280',
+    overlayHover: '#9ca3af',
+    overlayGlow: 'rgba(107, 114, 128, 0.45)',
+  },
+  {
+    id: 'black',
+    label: 'Black',
+    color: '#000000',
+    hover: '#1f2937',
+    glow: 'rgba(0, 0, 0, 0.5)',
+    soft: 'rgba(0, 0, 0, 0.2)',
+    border: 'rgba(0, 0, 0, 0.65)',
+    overlayPrimary: '#000000',
+    overlayHover: '#1f2937',
+    overlayGlow: 'rgba(0, 0, 0, 0.6)',
   },
 ];
 

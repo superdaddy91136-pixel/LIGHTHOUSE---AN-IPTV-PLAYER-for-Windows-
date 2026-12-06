@@ -496,24 +496,11 @@
         <h3 class="section-heading">
           More Like This
         </h3>
-        <div class="carousel-nav-buttons" *ngIf="similarShows.length > 0">
-          <button class="carousel-arrow-btn detail-tooltip-trigger" (click)="scrollSimilar('left')" aria-label="Scroll left">
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M15.41,16.58L10.83,12L15.41,7.41L14,6L8,12L14,18L15.41,16.58Z" />
-            </svg>
-            <span class="detail-tooltip detail-tooltip--start" role="tooltip">Previous</span>
-          </button>
-          <button class="carousel-arrow-btn detail-tooltip-trigger" (click)="scrollSimilar('right')" aria-label="Scroll right">
-            <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z" />
-            </svg>
-            <span class="detail-tooltip detail-tooltip--end" role="tooltip">Next</span>
-          </button>
-        </div>
       </div>
 
       <!-- Real Similar Track -->
-      <div #similarTrack class="row-track progressive-fade-in" appDragScroll *ngIf="similarShows.length > 0">
+      <div class="similar-carousel" *ngIf="similarShows.length > 0">
+        <div #similarTrack class="row-track progressive-fade-in" appDragScroll (scroll)="onSimilarScroll()">
         <div 
           *ngFor="let item of similarShows" 
           class="media-card" 
@@ -559,6 +546,19 @@
             </div>
           </div>
         </div>
+      </div>
+        <button type="button" class="similar-carousel-nav similar-carousel-nav--previous detail-tooltip-trigger" [class.is-visible]="canScrollSimilarLeft" (click)="scrollSimilar('left')" aria-label="Previous titles">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+          <span class="detail-tooltip detail-tooltip--start" role="tooltip">Previous</span>
+        </button>
+        <button type="button" class="similar-carousel-nav similar-carousel-nav--next detail-tooltip-trigger" (click)="scrollSimilar('right')" aria-label="Next titles">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="9 18 15 12 9 6"></polyline>
+          </svg>
+          <span class="detail-tooltip detail-tooltip--end" role="tooltip">Next</span>
+        </button>
       </div>
 
       <!-- Skeleton Similar Track -->
