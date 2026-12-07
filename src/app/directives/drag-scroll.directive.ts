@@ -13,7 +13,12 @@ export class DragScrollDirective implements OnInit, OnDestroy {
   private draggedPastThreshold = false;
   private hasPointerCapture = false;
   private clearThresholdTimer: any = null;
-  private scrollEndTimer: any = null;
+  private dragRafId: number | null = null;
+  private momentumRafId: number | null = null;
+  private pendingScrollLeft: number | null = null;
+  private lastSampleX = 0;
+  private lastSampleTime = 0;
+  private velocityPxPerMs = 0;
   private readonly DRAG_THRESHOLD = 6;
 
   constructor(
@@ -33,7 +38,7 @@ export class DragScrollDirective implements OnInit, OnDestroy {
       this.el.addEventListener('pointercancel', this.onPointerCancel);
       this.el.addEventListener('lostpointercapture', this.onLostPointerCapture);
       this.el.addEventListener('dragstart', this.onDragStart);
-      this.el.addEventListener('scroll', this.onScroll, { passive: true });
+      this.el.addEventListener('wheel', this.onWheel, { passive: true });
 
       // Capture phase click listener ensures we intercept clicks BEFORE child card click handlers
       this.el.addEventListener('click', this.onClickCapture, true);
@@ -46,12 +51,13 @@ export class DragScrollDirective implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.cleanupDrag(true);
+    this.stopMomentum();
 
     this.el.removeEventListener('pointerdown', this.onPointerDown);
     this.el.removeEventListener('pointercancel', this.onPointerCancel);
     this.el.removeEventListener('lostpointercapture', this.onLostPointerCapture);
     this.el.removeEventListener('dragstart', this.onDragStart);
-    this.el.removeEventListener('scroll', this.onScroll);
+    this.el.removeEventListener('wheel', this.onWheel);
     this.el.removeEventListener('click', this.onClickCapture, true);
 
     window.removeEventListener('blur', this.onWindowBlur);
@@ -61,11 +67,6 @@ export class DragScrollDirective implements OnInit, OnDestroy {
       clearTimeout(this.clearThresholdTimer);
       this.clearThresholdTimer = null;
     }
-    if (this.scrollEndTimer) {
-      clearTimeout(this.scrollEndTimer);
-      this.scrollEndTimer = null;
-    }
-    this.el.classList.remove('is-scrolling');
   }
 
   private onDragStart = (event: DragEvent) => {
@@ -94,11 +95,16 @@ export class DragScrollDirective implements OnInit, OnDestroy {
       return;
     }
 
+    this.stopMomentum();
+
     this.isDown = true;
     this.activePointerId = event.pointerId;
     this.startX = event.clientX;
     this.startY = event.clientY;
     this.startScrollLeft = this.el.scrollLeft;
+    this.lastSampleX = event.clientX;
+    this.lastSampleTime = performance.now();
+    this.velocityPxPerMs = 0;
     this.draggedPastThreshold = false;
     this.hasPointerCapture = false;
 
@@ -152,7 +158,25 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     }
 
     if (this.draggedPastThreshold) {
-      this.el.scrollLeft = this.startScrollLeft - dx;
+      const now = performance.now();
+      const dt = now - this.lastSampleTime;
+      if (dt > 0) {
+        const instantVel = (event.clientX - this.lastSampleX) / dt;
+        // Blend velocity for smooth inertial release without single-event spikes
+        this.velocityPxPerMs = this.velocityPxPerMs * 0.35 + instantVel * 0.65;
+        this.lastSampleX = event.clientX;
+        this.lastSampleTime = now;
+      }
+
+      this.pendingScrollLeft = this.startScrollLeft - dx;
+      if (this.dragRafId === null) {
+        this.dragRafId = requestAnimationFrame(() => {
+          this.dragRafId = null;
+          if (this.pendingScrollLeft !== null) {
+            this.el.scrollLeft = this.pendingScrollLeft;
+          }
+        });
+      }
       // Prevent accidental vertical scrolling or text selection while intentionally dragging
       event.preventDefault();
     }
@@ -162,9 +186,11 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     if (this.activePointerId !== null && event.pointerId !== this.activePointerId) return;
 
     const wasDragged = this.draggedPastThreshold;
+    const releaseVelocity = this.computeReleaseVelocity();
     this.cleanupDrag();
 
     if (wasDragged) {
+      this.startMomentum(releaseVelocity);
       // Maintain threshold flag briefly so the immediately-fired 'click' event is intercepted
       this.draggedPastThreshold = true;
       this.clearThresholdTimer = setTimeout(() => {
@@ -177,9 +203,11 @@ export class DragScrollDirective implements OnInit, OnDestroy {
   private onMouseUpFallback = (event: MouseEvent) => {
     if (this.isDown) {
       const wasDragged = this.draggedPastThreshold;
+      const releaseVelocity = this.computeReleaseVelocity();
       this.cleanupDrag();
 
       if (wasDragged) {
+        this.startMomentum(releaseVelocity);
         this.draggedPastThreshold = true;
         if (this.clearThresholdTimer) {
           clearTimeout(this.clearThresholdTimer);
@@ -237,7 +265,15 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     window.removeEventListener('pointercancel', this.onPointerCancel, true);
     window.removeEventListener('mouseup', this.onMouseUpFallback, true);
 
-    // Remove dragging classes and restore smooth scrolling
+    // Remove dragging classes and flush any pending rAF scroll write
+    if (this.dragRafId !== null) {
+      cancelAnimationFrame(this.dragRafId);
+      this.dragRafId = null;
+    }
+    if (this.pendingScrollLeft !== null) {
+      this.el.scrollLeft = this.pendingScrollLeft;
+      this.pendingScrollLeft = null;
+    }
     this.el.classList.remove('is-dragging');
     this.el.style.scrollBehavior = '';
 
@@ -264,20 +300,53 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     }
   };
 
-  private onScroll = () => {
-    this.markScrolling();
+  private onWheel = () => {
+    this.stopMomentum();
   };
 
-  private markScrolling(): void {
-    if (!this.el.classList.contains('is-scrolling')) {
-      this.el.classList.add('is-scrolling');
+  private computeReleaseVelocity(): number {
+    const idleMs = performance.now() - this.lastSampleTime;
+    if (idleMs > 90) return 0;
+    // Scroll direction is opposite pointer delta (dragging left increases scrollLeft)
+    const scrollVel = -this.velocityPxPerMs;
+    return Math.max(-3.2, Math.min(3.2, scrollVel));
+  }
+
+  private startMomentum(initialVelocity: number): void {
+    this.stopMomentum();
+    if (Math.abs(initialVelocity) < 0.08) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+
+    let velocity = initialVelocity;
+    let lastTime = performance.now();
+    this.el.style.scrollBehavior = 'auto';
+
+    const step = (now: number) => {
+      const dt = Math.min(now - lastTime, 32);
+      lastTime = now;
+
+      const maxScroll = this.el.scrollWidth - this.el.clientWidth;
+      const next = Math.max(0, Math.min(maxScroll, this.el.scrollLeft + velocity * dt));
+      this.el.scrollLeft = next;
+
+      velocity *= Math.exp(-dt * 0.0055);
+
+      if (Math.abs(velocity) < 0.02 || next <= 0 || next >= maxScroll) {
+        this.momentumRafId = null;
+        this.el.style.scrollBehavior = '';
+        return;
+      }
+      this.momentumRafId = requestAnimationFrame(step);
+    };
+
+    this.momentumRafId = requestAnimationFrame(step);
+  }
+
+  private stopMomentum(): void {
+    if (this.momentumRafId !== null) {
+      cancelAnimationFrame(this.momentumRafId);
+      this.momentumRafId = null;
+      this.el.style.scrollBehavior = '';
     }
-    if (this.scrollEndTimer) {
-      clearTimeout(this.scrollEndTimer);
-    }
-    this.scrollEndTimer = setTimeout(() => {
-      this.el.classList.remove('is-scrolling');
-      this.scrollEndTimer = null;
-    }, 150);
   }
 }

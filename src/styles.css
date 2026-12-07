@@ -968,7 +968,8 @@ body::-webkit-scrollbar-thumb:active {
   width: 100%;
   user-select: none;
   -webkit-user-select: none;
-  contain: layout;
+  contain: layout style;
+  transform: translateZ(0);
   will-change: scroll-position;
   overscroll-behavior-x: contain;
 }
@@ -1000,16 +1001,12 @@ body::-webkit-scrollbar-thumb:active {
 }
 
 .row-track.is-dragging .media-card,
-.row-track.is-scrolling .media-card,
 .cast-track.is-dragging .cast-card,
-.cast-track.is-scrolling .cast-card,
-.season-selector-track.is-dragging .season-pill-btn,
-.season-selector-track.is-scrolling .season-pill-btn {
+.season-selector-track.is-dragging .season-pill-btn {
   pointer-events: none;
 }
 
-.row-track.is-dragging .media-card,
-.row-track.is-scrolling .media-card {
+.row-track.is-dragging .media-card {
   transform: none !important;
 }
 
@@ -1019,8 +1016,7 @@ body::-webkit-scrollbar-thumb:active {
   flex: 0 0 196px;
   cursor: pointer;
   transition: transform 0.25s cubic-bezier(0.2, 0, 0.2, 1);
-  content-visibility: auto;
-  contain-intrinsic-size: 196px 294px;
+  contain: layout style paint;
 }
 .media-card:hover {
   transform: translateY(-6px);
@@ -1033,7 +1029,6 @@ body::-webkit-scrollbar-thumb:active {
 .media-card.cw-card {
   width: 280px;
   flex: 0 0 280px;
-  contain-intrinsic-size: 280px 168px;
 }
 
 .poster-container {
@@ -1102,9 +1097,7 @@ body::-webkit-scrollbar-thumb:active {
   align-items: center;
   gap: 5px;
   padding: 4px 8px 4px 6px;
-  background: rgba(15, 23, 42, 0.82);
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  background: rgba(12, 18, 32, 0.92);
   border: 1px solid var(--lh-accent-border);
   border-radius: 6px;
   color: var(--lh-accent);
@@ -2355,8 +2348,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   transform: scale(1.03);
   border-color: rgba(255, 255, 255, 0.18);
 }
-.cast-track.is-dragging .cast-card .cast-avatar-wrap,
-.cast-track.is-scrolling .cast-card .cast-avatar-wrap {
+.cast-track.is-dragging .cast-card .cast-avatar-wrap {
   transform: none !important;
 }
 .cast-avatar-img {
@@ -5255,8 +5247,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   height: 28px;
   padding: 0;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(8px);
+  background: rgba(12, 14, 20, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.15);
   color: rgba(255, 255, 255, 0.85);
   z-index: 4;

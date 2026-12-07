@@ -68,6 +68,18 @@ export const HERO_REPEAT_COOLDOWN_POOLS = 2;
 export const HERO_POOL_HISTORY_SIZE = 3;
 
 export type ContentPreference = 'all' | 'english' | 'hindi' | 'korean';
+
+export interface DiscoveryCardView {
+  channel: Channel;
+  trackKey: any;
+  isCw: boolean;
+  isNextEpisode: boolean;
+  isTvShow: boolean;
+  artworkUrl: string | undefined;
+  isBroken: boolean;
+  cleanTitle: string;
+  watchProgress: number;
+}
 export type HeroCategory = "english" | "hindi" | "korean" | "uk" | "anime" | "international";
 export type HeroPoolBucket = "top_rated" | "indian" | "korean" | "because_watched" | "trending";
 
@@ -198,17 +210,67 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     return item ? (item.id != null ? item.id : (item.url || item.name)) : _index;
   };
 
+  trackByCardId = (_index: number, card: DiscoveryCardView): any => {
+    return card ? card.trackKey : _index;
+  };
+
+  private rowCardViewVersion = 0;
+  private rowCardViewCache = new WeakMap<
+    DiscoveryRow,
+    { itemsRef: Channel[]; length: number; version: number; cards: DiscoveryCardView[] }
+  >();
+
+  private invalidateRowCardViews(): void {
+    this.rowCardViewVersion++;
+  }
+
+  getRowCards(row: DiscoveryRow): DiscoveryCardView[] {
+    const cached = this.rowCardViewCache.get(row);
+    if (
+      cached &&
+      cached.itemsRef === row.items &&
+      cached.length === row.items.length &&
+      cached.version === this.rowCardViewVersion
+    ) {
+      return cached.cards;
+    }
+
+    const isCw = row.id === 'row-continue-watching';
+    const cards: DiscoveryCardView[] = row.items.map((item, idx) => ({
+      channel: item,
+      trackKey: this.trackByChannelId(idx, item),
+      isCw,
+      isNextEpisode: isCw ? this.isNextEpisodeCard(item) : false,
+      isTvShow: this.isTvShow(item),
+      artworkUrl: isCw ? this.getContinueWatchingArtwork(item) : this.getCardArtwork(item),
+      isBroken: this.isImageBroken(item.id),
+      cleanTitle: isCw ? this.getContinueWatchingTitle(item) : this.getCleanTitle(item),
+      watchProgress: isCw ? this.getWatchProgress(item) : 0,
+    }));
+
+    this.rowCardViewCache.set(row, {
+      itemsRef: row.items,
+      length: row.items.length,
+      version: this.rowCardViewVersion,
+      cards,
+    });
+    return cards;
+  }
+
   trackHeroBy = (_index: number, hero?: HeroItem): number | string => {
     return hero?.channel?.id ?? hero?.cleanTitle ?? _index;
   };
 
   // State tracking for row horizontal overflow / scroll arrows
+  rowCanScrollLeft: { [rowId: string]: boolean } = {};
   rowCanScrollRight: { [rowId: string]: boolean } = {};
   private resizeObserver?: ResizeObserver;
   private rowScrollHandler?: (event: Event) => void;
+  private rowUserInteractHandler?: (event: Event) => void;
   private rafScrollChecks = new Map<string, number>();
   private initScrollCheckTimers: ReturnType<typeof setTimeout>[] = [];
-  private rowScrollTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private rowScrollAnimRafs = new Map<string, { rafId: number; targetLeft: number }>();
+  private rowPreloadedEndIndex = new Map<string, number>();
 
   // Hero pool state & transition
   isTransitioning: boolean = false;
@@ -918,16 +980,24 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       });
     }
 
-    // Attach passive capture scroll listener outside Angular Zone to track arrow visibility without running change detection during scrolling
+    // Attach passive capture scroll & interrupt listeners outside Angular Zone
     this.ngZone.runOutsideAngular(() => {
       this.rowScrollHandler = (event: Event) => {
         const target = event.target as HTMLElement;
         if (!target || !target.classList?.contains('row-track') || !target.id) return;
         this.scheduleScrollStateCheck(target.id, target);
       };
+      this.rowUserInteractHandler = (event: Event) => {
+        const track = (event.target as HTMLElement | null)?.closest?.('.row-track') as HTMLElement | null;
+        if (track?.id) {
+          this.cancelRowScrollAnim(track.id);
+        }
+      };
       const container = document.querySelector('.discovery-rows-container');
       if (container) {
         container.addEventListener('scroll', this.rowScrollHandler, { passive: true, capture: true });
+        container.addEventListener('pointerdown', this.rowUserInteractHandler, { passive: true, capture: true });
+        container.addEventListener('wheel', this.rowUserInteractHandler, { passive: true, capture: true });
       }
     });
 
@@ -948,15 +1018,16 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     const rafId = requestAnimationFrame(() => {
       this.rafScrollChecks.delete(rowId);
       if (this.isDestroyed) return;
-      const maxScrollLeft = el.scrollWidth - el.clientWidth;
-      const canScroll = maxScrollLeft - el.scrollLeft > 6;
-      if (this.rowCanScrollRight[rowId] !== canScroll) {
+      const { canLeft, canRight } = this.computeRowScrollFlags(el);
+      if (this.rowCanScrollLeft[rowId] !== canLeft || this.rowCanScrollRight[rowId] !== canRight) {
         this.ngZone.run(() => {
           if (this.isDestroyed) return;
-          this.rowCanScrollRight[rowId] = canScroll;
+          this.rowCanScrollLeft[rowId] = canLeft;
+          this.rowCanScrollRight[rowId] = canRight;
           this.cdr.markForCheck();
         });
       }
+      this.preloadRowAhead(rowId, el);
     });
     this.rafScrollChecks.set(rowId, rafId);
   }
@@ -977,21 +1048,28 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       clearTimeout(timer);
     }
     this.initScrollCheckTimers = [];
-    for (const timer of this.rowScrollTimers.values()) {
-      clearTimeout(timer);
+    for (const anim of this.rowScrollAnimRafs.values()) {
+      cancelAnimationFrame(anim.rafId);
     }
-    this.rowScrollTimers.clear();
+    this.rowScrollAnimRafs.clear();
     this.clearTransitionTimers();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = undefined;
     }
+    const rowsContainer = document.querySelector('.discovery-rows-container');
     if (this.rowScrollHandler) {
-      const container = document.querySelector('.discovery-rows-container');
-      if (container) {
-        container.removeEventListener('scroll', this.rowScrollHandler, { capture: true } as any);
+      if (rowsContainer) {
+        rowsContainer.removeEventListener('scroll', this.rowScrollHandler, { capture: true } as any);
       }
       this.rowScrollHandler = undefined;
+    }
+    if (this.rowUserInteractHandler) {
+      if (rowsContainer) {
+        rowsContainer.removeEventListener('pointerdown', this.rowUserInteractHandler, { capture: true } as any);
+        rowsContainer.removeEventListener('wheel', this.rowUserInteractHandler, { capture: true } as any);
+      }
+      this.rowUserInteractHandler = undefined;
     }
     for (const rafId of this.rafScrollChecks.values()) {
       cancelAnimationFrame(rafId);
@@ -999,6 +1077,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.rafScrollChecks.clear();
     this.preloadedImageUrls.clear();
     this.preloadedImages.clear();
+    this.rowPreloadedEndIndex.clear();
+    this.invalidateRowCardViews();
     this.heroOriginalUpgradeUrls.clear();
     this.cwOriginalUpgradeUrls.clear();
     this.decodedOriginalUrls.clear();
@@ -1272,21 +1352,56 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
   }
 
-  private preloadImage(url?: string): void {
+  private preloadImage(url?: string, decode: boolean = false): void {
     if (!url || typeof Image === "undefined" || this.isPageInactive()) return;
     if (this.preloadedImageUrls.has(url)) return;
     this.preloadedImageUrls.add(url);
 
     const img = new Image();
     this.preloadedImages.add(img);
-    img.onload = () => {
+    const release = () => {
       this.preloadedImages.delete(img);
     };
+    img.onload = () => {
+      if (decode && typeof img.decode === "function") {
+        img.decode().then(release, release);
+      } else {
+        release();
+      }
+    };
     img.onerror = () => {
-      this.preloadedImages.delete(img);
+      release();
       this.preloadedImageUrls.delete(url);
     };
     img.src = url;
+    if (decode && img.complete && img.naturalWidth > 0 && typeof img.decode === "function") {
+      img.decode().then(release, release);
+    }
+  }
+
+  private preloadRowAhead(rowId: string, el: HTMLElement): void {
+    if (this.isDestroyed || this.isPageInactive()) return;
+    const row = this.discoveryRows.find((r) => r.id === rowId);
+    if (!row || row.items.length === 0) return;
+
+    const cardStep = rowId === "row-continue-watching" ? 296 : 212;
+    const startIdx = Math.max(0, Math.floor((el.scrollLeft - 108) / cardStep));
+    const visibleCount = Math.max(4, Math.ceil((el.clientWidth || 1200) / cardStep));
+    const endIdx = Math.min(row.items.length, startIdx + visibleCount + 12);
+
+    const prevEnd = this.rowPreloadedEndIndex.get(rowId) ?? 0;
+    if (endIdx <= prevEnd) return;
+    this.rowPreloadedEndIndex.set(rowId, endIdx);
+
+    const isCw = rowId === "row-continue-watching";
+    for (let i = prevEnd; i < endIdx; i++) {
+      const item = row.items[i];
+      if (!item) continue;
+      const art = isCw ? this.getContinueWatchingArtwork(item) : this.getCardArtwork(item);
+      if (art) {
+        this.preloadImage(art, true);
+      }
+    }
   }
 
   private preloadVisibleHeroImages(): void {
@@ -1886,16 +2001,33 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     });
   }
 
+  canScrollLeft(rowId: string): boolean {
+    return this.canScrollDirection(rowId, 'left');
+  }
+
   canScrollRight(rowId: string): boolean {
-    if (this.rowCanScrollRight[rowId] !== undefined) {
-      return this.rowCanScrollRight[rowId];
+    return this.canScrollDirection(rowId, 'right');
+  }
+
+  private computeRowScrollFlags(el: HTMLElement): { canLeft: boolean; canRight: boolean } {
+    const maxScrollLeft = el.scrollWidth - el.clientWidth;
+    return {
+      canLeft: el.scrollLeft > 6,
+      canRight: maxScrollLeft - el.scrollLeft > 6,
+    };
+  }
+
+  private canScrollDirection(rowId: string, direction: 'left' | 'right'): boolean {
+    const cache = direction === 'left' ? this.rowCanScrollLeft : this.rowCanScrollRight;
+    if (cache[rowId] !== undefined) {
+      return cache[rowId];
     }
     const el = document.getElementById(rowId);
     if (el && el.clientWidth > 0) {
-      const maxScrollLeft = el.scrollWidth - el.clientWidth;
-      const canScroll = maxScrollLeft - el.scrollLeft > 6;
-      this.rowCanScrollRight[rowId] = canScroll;
-      return canScroll;
+      const { canLeft, canRight } = this.computeRowScrollFlags(el);
+      this.rowCanScrollLeft[rowId] = canLeft;
+      this.rowCanScrollRight[rowId] = canRight;
+      return direction === 'left' ? canLeft : canRight;
     }
     return false;
   }
@@ -1907,17 +2039,24 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   updateRowScrollState(rowId: string): void {
     const el = document.getElementById(rowId);
     if (!el) return;
-    const maxScrollLeft = el.scrollWidth - el.clientWidth;
-    const canScroll = maxScrollLeft - el.scrollLeft > 6;
-    if (this.rowCanScrollRight[rowId] !== canScroll) {
-      this.rowCanScrollRight[rowId] = canScroll;
+    const { canLeft, canRight } = this.computeRowScrollFlags(el);
+    if (this.rowCanScrollLeft[rowId] !== canLeft || this.rowCanScrollRight[rowId] !== canRight) {
+      this.rowCanScrollLeft[rowId] = canLeft;
+      this.rowCanScrollRight[rowId] = canRight;
       this.cdr.markForCheck();
     }
   }
 
   checkAllRowsScrollState(): void {
-    for (const row of this.discoveryRows) {
+    for (let i = 0; i < this.discoveryRows.length; i++) {
+      const row = this.discoveryRows[i];
       this.updateRowScrollState(row.id);
+      if (i < 3) {
+        const el = document.getElementById(row.id);
+        if (el) {
+          this.preloadRowAhead(row.id, el);
+        }
+      }
     }
   }
 
@@ -1933,30 +2072,96 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.failedStillFetches.clear();
     this.preloadedImageUrls.clear();
     this.preloadedImages.clear();
+    this.rowPreloadedEndIndex.clear();
+    this.invalidateRowCardViews();
     this.heroOriginalUpgradeUrls.clear();
     this.cwOriginalUpgradeUrls.clear();
     this.decodedOriginalUrls.clear();
   }
 
-  scrollRow(rowId: string, direction: "left" | "right") {
+  private cancelRowScrollAnim(rowId: string): void {
+    const existing = this.rowScrollAnimRafs.get(rowId);
+    if (!existing) return;
+    cancelAnimationFrame(existing.rafId);
+    this.rowScrollAnimRafs.delete(rowId);
     const el = document.getElementById(rowId);
     if (el) {
-      const scrollAmount = Math.max(el.clientWidth * 0.75, 340);
-      el.scrollBy({
-        left: direction === "left" ? -scrollAmount : scrollAmount,
-        behavior: "smooth",
-      });
-      const prevTimer = this.rowScrollTimers.get(rowId);
-      if (prevTimer) {
-        clearTimeout(prevTimer);
-      }
-      const timer = setTimeout(() => {
-        this.rowScrollTimers.delete(rowId);
-        if (this.isDestroyed) return;
-        this.updateRowScrollState(rowId);
-      }, 450);
-      this.rowScrollTimers.set(rowId, timer);
+      el.style.scrollBehavior = '';
     }
+  }
+
+  scrollRow(rowId: string, direction: "left" | "right") {
+    const el = document.getElementById(rowId);
+    if (!el) return;
+
+    const firstCard = el.querySelector('.media-card') as HTMLElement | null;
+    const trackStyle = getComputedStyle(el);
+    const gap = parseFloat(trackStyle.columnGap || trackStyle.gap || '16') || 16;
+    const padLeft = parseFloat(trackStyle.paddingLeft || '0') || 0;
+    const padRight = parseFloat(trackStyle.paddingRight || '0') || 0;
+    const cardStep = firstCard && firstCard.offsetWidth > 0 ? firstCard.offsetWidth + gap : 212;
+    const visibleWidth = Math.max(el.clientWidth - padLeft - padRight, cardStep);
+    const cardsPerPage = Math.max(1, Math.floor((visibleWidth * 0.68) / cardStep));
+    const stepDelta = cardsPerPage * cardStep;
+
+    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+    const existing = this.rowScrollAnimRafs.get(rowId);
+    const baseLeft = existing ? existing.targetLeft : el.scrollLeft;
+    const rawTarget = direction === "left" ? baseLeft - stepDelta : baseLeft + stepDelta;
+    const targetLeft = Math.max(0, Math.min(maxScrollLeft, rawTarget));
+
+    if (existing) {
+      cancelAnimationFrame(existing.rafId);
+      this.rowScrollAnimRafs.delete(rowId);
+    }
+
+    if (Math.abs(targetLeft - el.scrollLeft) < 1) {
+      this.updateRowScrollState(rowId);
+      return;
+    }
+
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+      el.scrollLeft = targetLeft;
+      this.updateRowScrollState(rowId);
+      return;
+    }
+
+    this.ngZone.runOutsideAngular(() => {
+      const startLeft = el.scrollLeft;
+      const distance = targetLeft - startLeft;
+      const wasRetargeted = !!existing;
+      // Scale duration smoothly with distance so frame-to-frame movement stays ~25-32px/frame at 60Hz
+      const durationMs = Math.min(720, Math.max(480, Math.round(320 + Math.abs(distance) * 0.34)));
+      const startTime = performance.now();
+      el.style.scrollBehavior = 'auto';
+
+      const animState = { rafId: 0, targetLeft };
+      const tick = (now: number) => {
+        if (this.isDestroyed || this.rowScrollAnimRafs.get(rowId) !== animState) return;
+        const t = Math.min(1, (now - startTime) / durationMs);
+        // Smooth symmetric ease-in-out on click; gentle ease-out if extending mid-flight
+        const eased = wasRetargeted
+          ? 1 - Math.pow(1 - t, 2.4)
+          : (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+        el.scrollLeft = startLeft + distance * eased;
+
+        if (t < 1) {
+          animState.rafId = requestAnimationFrame(tick);
+        } else {
+          el.scrollLeft = targetLeft;
+          el.style.scrollBehavior = '';
+          this.rowScrollAnimRafs.delete(rowId);
+          this.ngZone.run(() => {
+            if (!this.isDestroyed) {
+              this.updateRowScrollState(rowId);
+            }
+          });
+        }
+      };
+
+      animState.rafId = requestAnimationFrame(tick);
+      this.rowScrollAnimRafs.set(rowId, animState);
+    });
   }
 
   async loadDiscovery(isManualRefresh: boolean = false) {
@@ -2374,6 +2579,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.cwNextEpisodeByChannelId.clear();
       this.cwTmdbIdByChannelId.clear();
       this.cwProgressPctCache.clear();
+      this.invalidateRowCardViews();
     }
     for (const entry of entries || []) {
       const ch = entry?.channel;
@@ -2421,6 +2627,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.failedStillFetches.clear();
     this.episodeStillMap.clear();
     this.seasonNumCache.clear();
+    this.invalidateRowCardViews();
     try {
       const enabledSourceIds = Array.from(this.memory.Sources.keys());
       if (enabledSourceIds.length === 0) return;
@@ -2802,7 +3009,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
 
     this.applyHeroPreferences();
+    this.rowCanScrollLeft = {};
     this.rowCanScrollRight = {};
+    this.rowPreloadedEndIndex.clear();
+    this.invalidateRowCardViews();
     this.debouncedCheckAllRowsScrollState();
   }
 
@@ -6621,6 +6831,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
     this.cardArtworkCache.delete(enrichment.providerItemId);
     this.cwArtworkCache.delete(enrichment.providerItemId);
+    this.invalidateRowCardViews();
 
     const cwRow = this.masterDiscoveryRows.find((r) => r.id === "row-continue-watching");
     if (cwRow && cwRow.items.length > 0 && enrichment.mediaType === "tv") {
@@ -6858,6 +7069,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.episodeStillMap.set(channelId, originalUrl);
         this.cwArtworkCache.set(channelId, originalUrl);
       }
+      this.invalidateRowCardViews();
       this.cdr.markForCheck();
       return;
     }
@@ -6879,6 +7091,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.episodeStillMap.set(channelId, originalUrl);
         this.cwArtworkCache.set(channelId, originalUrl);
       }
+      this.invalidateRowCardViews();
       this.cdr.markForCheck();
     };
     img.onload = () => {
@@ -7165,6 +7378,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           if (channel.id != null) {
             this.cwArtworkCache.set(channel.id, stillUrl);
           }
+          this.invalidateRowCardViews();
           this.cdr.markForCheck();
           return;
         }
@@ -7175,6 +7389,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.episodeStillMap.set(key, '');
       const fallbackArt = this.getContinueWatchingTvFallbackArtwork(channel);
       this.cwArtworkCache.set(key, fallbackArt);
+      this.invalidateRowCardViews();
       this.cdr.markForCheck();
     } catch (e) {
       console.warn("Failed to resolve episode still for CW card:", e);
@@ -7588,6 +7803,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   onImageError(channelId?: number) {
     if (channelId) {
       this.imageErrorSet.add(channelId);
+      this.invalidateRowCardViews();
       if (this.currentHero?.channel?.id === channelId) {
         this.updateAmbientBackground();
       }
