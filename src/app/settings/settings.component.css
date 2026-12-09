@@ -1245,6 +1245,51 @@
   flex-shrink: 0;
 }
 
+.accent-custom-btn {
+  position: relative;
+  overflow: hidden;
+}
+
+.accent-custom-btn:has(.accent-custom-color-input:focus-visible) {
+  outline: 2px solid var(--lh-accent, #ff4d6d);
+  outline-offset: 2px;
+}
+
+.accent-custom-color-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+}
+
+.accent-custom-dot {
+  background: conic-gradient(
+    from 0deg,
+    #ff4d6d,
+    #fbbf24,
+    #34d399,
+    #38bdf8,
+    #a78bfa,
+    #ff4d6d
+  );
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.accent-custom-dot.has-custom {
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.accent-custom-hex {
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 0.72rem;
+  opacity: 0.78;
+  text-transform: uppercase;
+}
+
 .glass-preview-stage {
   position: relative;
   margin: 0.25rem 1.25rem 1.1rem;

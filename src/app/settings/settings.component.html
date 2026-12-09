@@ -1008,7 +1008,7 @@
           <p class="category-subtitle">Accent theme colors and player overlay frosted glass tuning</p>
         </div>
 
-        <div class="settings-section" [hidden]="!matchesSearch('appearance accent theme color crimson ocean emerald amber violet')">
+        <div class="settings-section" [hidden]="!matchesSearch('appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker')">
           <div class="section-header-row">
             <h3 class="section-title">Accent Color</h3>
             <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('appearance-theme')">
@@ -1032,6 +1032,24 @@
                     <span class="accent-swatch-dot" [style.background]="preset.color"></span>
                     <span>{{ preset.label }}</span>
                   </button>
+                  <label
+                    class="accent-swatch-btn accent-custom-btn"
+                    [class.active]="isCustomAccentActive"
+                    title="Pick a custom highlight accent color">
+                    <input
+                      type="color"
+                      class="accent-custom-color-input"
+                      [value]="customAccentHex"
+                      (input)="onCustomAccentInput($event)"
+                      (change)="onCustomAccentCommit($event)"
+                      aria-label="Custom highlight accent color" />
+                    <span
+                      class="accent-swatch-dot accent-custom-dot"
+                      [class.has-custom]="isCustomAccentActive"
+                      [style.background]="isCustomAccentActive ? customAccentHex : null"></span>
+                    <span>Custom</span>
+                    <span class="accent-custom-hex" *ngIf="isCustomAccentActive">{{ customAccentHex }}</span>
+                  </label>
                 </div>
               </div>
             </div>

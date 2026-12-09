@@ -819,7 +819,7 @@
 
 .epg-action-btn.primary {
   background: var(--lh-accent, #ff4d6d);
-  color: #ffffff;
+  color: var(--lh-accent-contrast, #ffffff);
 }
 
 .epg-action-btn.primary:hover {

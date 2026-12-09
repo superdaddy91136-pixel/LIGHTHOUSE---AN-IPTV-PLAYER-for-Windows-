@@ -23,6 +23,7 @@ import {
   ACCENT_PRESETS,
   AppPreferencesService,
   DEFAULT_KEYBINDINGS,
+  normalizeHexColor,
   SHORTCUT_DEFINITIONS,
   ShortcutActionId,
 } from "../services/app-preferences.service";
@@ -165,7 +166,7 @@ export class SettingsComponent {
     network:
       "network sharing local re-streaming http streaming port tcp lan http proxy server",
     appearance:
-      "appearance accent theme color crimson ocean emerald amber violet player overlay glass blur opacity frosted preview",
+      "appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker player overlay glass blur opacity frosted preview",
     shortcuts:
       "shortcuts keyboard cheat sheet keybindings rebind play pause seek volume mute speed playback faster slower fullscreen stats channels next previous recall screenshot",
     system:
@@ -217,6 +218,7 @@ export class SettingsComponent {
   ];
   readonly accentPresets = ACCENT_PRESETS;
   readonly shortcutDefs = SHORTCUT_DEFINITIONS;
+  customAccentHex = "#5279a3";
 
   // TMDB configuration state
   tmdbEnabled: boolean = false;
@@ -571,6 +573,7 @@ export class SettingsComponent {
         await this.updateSettings();
         break;
       case "appearance-theme":
+        this.pendingDebouncedSave = false;
         this.settings.accent_color = "crimson";
         await this.updateSettings();
         break;
@@ -719,7 +722,16 @@ export class SettingsComponent {
     if (this.settings.pin_lock_enabled === undefined) this.settings.pin_lock_enabled = false;
     if (this.settings.overlay_glass_blur === undefined) this.settings.overlay_glass_blur = 64;
     if (this.settings.overlay_glass_opacity === undefined) this.settings.overlay_glass_opacity = 80;
-    if (!this.settings.accent_color) this.settings.accent_color = "crimson";
+    const normalizedCustom = normalizeHexColor(this.settings.accent_color);
+    if (normalizedCustom) {
+      this.settings.accent_color = normalizedCustom;
+      this.customAccentHex = normalizedCustom;
+    } else if (
+      !this.settings.accent_color ||
+      !ACCENT_PRESETS.some((p) => p.id === this.settings.accent_color)
+    ) {
+      this.settings.accent_color = "crimson";
+    }
     this.keybindingsMap = this.appPreferences.parseKeybindings(this.settings.keybindings);
 
     if (this.settings.refresh_on_start === undefined) this.settings.refresh_on_start = false;
@@ -976,10 +988,39 @@ export class SettingsComponent {
     this.saveDebounced$.next();
   }
 
+  get isCustomAccentActive(): boolean {
+    return !!normalizeHexColor(this.settings.accent_color);
+  }
+
   onSelectAccent(accentId: string) {
+    this.pendingDebouncedSave = false;
     this.settings.accent_color = accentId;
     this.appPreferences.applySettings(this.settings, false);
     void this.updateSettings();
+  }
+
+  onCustomAccentInput(event: Event) {
+    this.applyCustomAccentEvent(event, false);
+  }
+
+  onCustomAccentCommit(event: Event) {
+    this.applyCustomAccentEvent(event, true);
+  }
+
+  private applyCustomAccentEvent(event: Event, commitImmediately: boolean) {
+    const raw = (event.target as HTMLInputElement | null)?.value;
+    const normalized = normalizeHexColor(raw);
+    if (!normalized) return;
+    this.customAccentHex = normalized;
+    this.settings.accent_color = normalized;
+    if (commitImmediately) {
+      this.pendingDebouncedSave = false;
+      void this.updateSettings();
+      return;
+    }
+    this.appPreferences.applySettings(this.settings, false);
+    this.pendingDebouncedSave = true;
+    this.saveDebounced$.next();
   }
 
   onAutoRefreshHoursChange() {

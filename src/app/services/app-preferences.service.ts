@@ -34,16 +34,47 @@ function getContrastTextColor(hex: string): '#0b1120' | '#ffffff' {
   return luminance > 0.34 ? '#0b1120' : '#ffffff';
 }
 
+export function normalizeHexColor(value?: string): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const match = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(trimmed);
+  if (!match) return null;
+  const raw = match[1];
+  const full =
+    raw.length === 3
+      ? raw
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : raw;
+  return `#${full.toLowerCase()}`;
+}
+
+function getHoverHexColor(hex: string): string {
+  const [r, g, b] = hexToRgbString(hex)
+    .split(',')
+    .map((v) => Number(v.trim()));
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  const target = lum > 0.75 ? [15, 23, 42] : [255, 255, 255];
+  const mix = lum > 0.75 ? 0.1 : 0.16;
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r + (target[0] - r) * mix)}${toHex(g + (target[1] - g) * mix)}${toHex(b + (target[2] - b) * mix)}`;
+}
+
 export type AccentPresetId =
   | 'crimson'
   | 'ocean'
-  | 'emerald'
-  | 'amber'
+  | 'steel-blue'
+  | 'deep-teal'
+  | 'sage'
   | 'violet'
-  | 'white'
-  | 'deep-blue'
-  | 'grey'
-  | 'black';
+  | 'burgundy'
+  | 'dusty-rose'
+  | 'warm-taupe'
+  | 'white';
 
 export interface AccentPreset {
   id: AccentPresetId;
@@ -84,28 +115,40 @@ export const ACCENT_PRESETS: AccentPreset[] = [
     overlayGlow: 'rgba(14, 165, 233, 0.45)',
   },
   {
-    id: 'emerald',
-    label: 'Emerald',
-    color: '#34d399',
-    hover: '#6ee7b7',
-    glow: 'rgba(52, 211, 153, 0.35)',
-    soft: 'rgba(52, 211, 153, 0.14)',
-    border: 'rgba(52, 211, 153, 0.45)',
-    overlayPrimary: '#10b981',
-    overlayHover: '#34d399',
-    overlayGlow: 'rgba(16, 185, 129, 0.45)',
+    id: 'steel-blue',
+    label: 'Steel Blue',
+    color: '#5279a3',
+    hover: '#7096bf',
+    glow: 'rgba(82, 121, 163, 0.35)',
+    soft: 'rgba(82, 121, 163, 0.14)',
+    border: 'rgba(82, 121, 163, 0.55)',
+    overlayPrimary: '#5279a3',
+    overlayHover: '#7096bf',
+    overlayGlow: 'rgba(82, 121, 163, 0.45)',
   },
   {
-    id: 'amber',
-    label: 'Amber',
-    color: '#fbbf24',
-    hover: '#fcd34d',
-    glow: 'rgba(251, 191, 36, 0.35)',
-    soft: 'rgba(251, 191, 36, 0.14)',
-    border: 'rgba(251, 191, 36, 0.45)',
-    overlayPrimary: '#f59e0b',
-    overlayHover: '#fbbf24',
-    overlayGlow: 'rgba(245, 158, 11, 0.45)',
+    id: 'deep-teal',
+    label: 'Deep Teal',
+    color: '#2c7a7b',
+    hover: '#3c9495',
+    glow: 'rgba(44, 122, 123, 0.35)',
+    soft: 'rgba(44, 122, 123, 0.14)',
+    border: 'rgba(44, 122, 123, 0.55)',
+    overlayPrimary: '#2c7a7b',
+    overlayHover: '#3c9495',
+    overlayGlow: 'rgba(44, 122, 123, 0.45)',
+  },
+  {
+    id: 'sage',
+    label: 'Sage',
+    color: '#5f8575',
+    hover: '#7ba392',
+    glow: 'rgba(95, 133, 117, 0.35)',
+    soft: 'rgba(95, 133, 117, 0.14)',
+    border: 'rgba(95, 133, 117, 0.55)',
+    overlayPrimary: '#5f8575',
+    overlayHover: '#7ba392',
+    overlayGlow: 'rgba(95, 133, 117, 0.45)',
   },
   {
     id: 'violet',
@@ -120,6 +163,42 @@ export const ACCENT_PRESETS: AccentPreset[] = [
     overlayGlow: 'rgba(139, 92, 246, 0.45)',
   },
   {
+    id: 'burgundy',
+    label: 'Burgundy',
+    color: '#962d3e',
+    hover: '#b24052',
+    glow: 'rgba(150, 45, 62, 0.35)',
+    soft: 'rgba(150, 45, 62, 0.14)',
+    border: 'rgba(150, 45, 62, 0.55)',
+    overlayPrimary: '#962d3e',
+    overlayHover: '#b24052',
+    overlayGlow: 'rgba(150, 45, 62, 0.45)',
+  },
+  {
+    id: 'dusty-rose',
+    label: 'Dusty Rose',
+    color: '#9e6b78',
+    hover: '#b88592',
+    glow: 'rgba(158, 107, 120, 0.35)',
+    soft: 'rgba(158, 107, 120, 0.14)',
+    border: 'rgba(158, 107, 120, 0.55)',
+    overlayPrimary: '#9e6b78',
+    overlayHover: '#b88592',
+    overlayGlow: 'rgba(158, 107, 120, 0.45)',
+  },
+  {
+    id: 'warm-taupe',
+    label: 'Warm Taupe',
+    color: '#9c8d79',
+    hover: '#b3a490',
+    glow: 'rgba(156, 141, 121, 0.35)',
+    soft: 'rgba(156, 141, 121, 0.14)',
+    border: 'rgba(156, 141, 121, 0.55)',
+    overlayPrimary: '#9c8d79',
+    overlayHover: '#b3a490',
+    overlayGlow: 'rgba(156, 141, 121, 0.45)',
+  },
+  {
     id: 'white',
     label: 'White',
     color: '#ffffff',
@@ -131,43 +210,32 @@ export const ACCENT_PRESETS: AccentPreset[] = [
     overlayHover: '#f8fafc',
     overlayGlow: 'rgba(255, 255, 255, 0.45)',
   },
-  {
-    id: 'deep-blue',
-    label: 'Deep Blue',
-    color: '#1d4ed8',
-    hover: '#2563eb',
-    glow: 'rgba(29, 78, 216, 0.35)',
-    soft: 'rgba(29, 78, 216, 0.14)',
-    border: 'rgba(29, 78, 216, 0.55)',
-    overlayPrimary: '#1d4ed8',
-    overlayHover: '#2563eb',
-    overlayGlow: 'rgba(29, 78, 216, 0.45)',
-  },
-  {
-    id: 'grey',
-    label: 'Grey',
-    color: '#6b7280',
-    hover: '#9ca3af',
-    glow: 'rgba(107, 114, 128, 0.35)',
-    soft: 'rgba(107, 114, 128, 0.14)',
-    border: 'rgba(107, 114, 128, 0.55)',
-    overlayPrimary: '#6b7280',
-    overlayHover: '#9ca3af',
-    overlayGlow: 'rgba(107, 114, 128, 0.45)',
-  },
-  {
-    id: 'black',
-    label: 'Black',
-    color: '#000000',
-    hover: '#1f2937',
-    glow: 'rgba(0, 0, 0, 0.5)',
-    soft: 'rgba(0, 0, 0, 0.2)',
-    border: 'rgba(0, 0, 0, 0.65)',
-    overlayPrimary: '#000000',
-    overlayHover: '#1f2937',
-    overlayGlow: 'rgba(0, 0, 0, 0.6)',
-  },
 ];
+
+export function resolveAccentTheme(accentColor?: string): Omit<AccentPreset, 'id'> & { id: string } {
+  const preset = ACCENT_PRESETS.find((p) => p.id === accentColor);
+  if (preset) return preset;
+
+  const customHex = normalizeHexColor(accentColor);
+  if (customHex) {
+    const rgb = hexToRgbString(customHex);
+    const hover = getHoverHexColor(customHex);
+    return {
+      id: customHex,
+      label: 'Custom',
+      color: customHex,
+      hover,
+      glow: `rgba(${rgb}, 0.35)`,
+      soft: `rgba(${rgb}, 0.14)`,
+      border: `rgba(${rgb}, 0.55)`,
+      overlayPrimary: customHex,
+      overlayHover: hover,
+      overlayGlow: `rgba(${rgb}, 0.45)`,
+    };
+  }
+
+  return ACCENT_PRESETS[0];
+}
 
 export type ShortcutActionId =
   | 'togglePlay'
@@ -280,8 +348,7 @@ export class AppPreferencesService {
   }
 
   public applyAppearance(settings: Settings): void {
-    const preset =
-      ACCENT_PRESETS.find((p) => p.id === settings?.accent_color) || ACCENT_PRESETS[0];
+    const preset = resolveAccentTheme(settings?.accent_color);
     const root = document.documentElement.style;
     root.setProperty('--lh-accent', preset.color);
     root.setProperty('--lh-accent-hover', preset.hover);
@@ -294,7 +361,7 @@ export class AppPreferencesService {
 
   public emitOverlayPreferences(): void {
     const s = this.currentSettings;
-    const preset = ACCENT_PRESETS.find((p) => p.id === s?.accent_color) || ACCENT_PRESETS[0];
+    const preset = resolveAccentTheme(s?.accent_color);
     const blur = typeof s?.overlay_glass_blur === 'number' ? Math.max(0, Math.min(120, s.overlay_glass_blur)) : 64;
     const opacity =
       typeof s?.overlay_glass_opacity === 'number' ? Math.max(40, Math.min(100, s.overlay_glass_opacity)) : 80;

@@ -918,7 +918,7 @@ app-home .live-view-pill:hover {
 
 app-home .live-view-pill.active {
   background: var(--lh-accent, #ff4d6d);
-  color: #ffffff;
+  color: var(--lh-accent-contrast, #ffffff);
   box-shadow: 0 2px 10px rgba(var(--lh-accent-rgb, 255, 77, 109), 0.35);
 }
 
@@ -1185,6 +1185,7 @@ app-home .sidebar-manage-checkbox{
 app-home .sidebar-manage-checkbox.checked{
   background: var(--lh-accent, #ff4d6d);
   border-color: var(--lh-accent, #ff4d6d);
+  color: var(--lh-accent-contrast, #ffffff);
 }
 
 app-home .sidebar-manage-checkbox svg{

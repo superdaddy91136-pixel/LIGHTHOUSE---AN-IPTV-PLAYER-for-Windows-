@@ -367,6 +367,7 @@
 .history-row-checkbox.checked {
   background: var(--lh-accent, #ff4d6d);
   border-color: var(--lh-accent, #ff4d6d);
+  color: var(--lh-accent-contrast, #ffffff);
 }
 
 .history-row-checkbox svg {
