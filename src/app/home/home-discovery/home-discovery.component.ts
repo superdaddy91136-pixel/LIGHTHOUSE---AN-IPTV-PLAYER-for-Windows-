@@ -354,6 +354,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   private isDestroyed: boolean = false;
   private discoveryLoadRequestId = 0;
   private continueWatchingRefreshId = 0;
+  private cwLastAppliedRefreshId = 0;
   private cwResolutionEpoch = 0;
   private inFlightCatalogMatches = new Map<string, Promise<Channel | null>>();
   private negativeCatalogMatchKeys = new Set<string>();
@@ -786,6 +787,16 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }),
     );
 
+    // Refresh Continue Watching when an async watch_history DB write commits while Home is visible
+    if (this.embeddedPlayer.watchProgressPersisted$) {
+      this.subs.push(
+        this.embeddedPlayer.watchProgressPersisted$.subscribe(() => {
+          if (this.isDestroyed || this.embeddedPlayer.isPlayingEmbedded) return;
+          this.refreshContinueWatching();
+        }),
+      );
+    }
+
     // Refresh Continue Watching whenever embedded player stops/closes and pause hero during playback
     let wasPlaying = false;
     this.subs.push(
@@ -819,6 +830,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
 
     if (!this.discoveryState.isFresh()) {
+      if (this.memory.Sources.size > 0) {
+        this.refreshContinueWatching();
+      }
       this.loadDiscovery();
     } else {
       void this.syncHiddenIdsFromDb();
@@ -2219,6 +2233,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       });
 
       // 1. Fetch display-critical catalog results without waiting for category metadata.
+      const cwFetchGeneration = this.continueWatchingRefreshId;
       const [cwEntries, favoritesRes, moviesRes, seriesRes] = await Promise.all([
         this.fetchContinueWatchingEntries(enabledSourceIds),
         this.fetchSafe({
@@ -2314,8 +2329,21 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
       this.clearMemoCaches();
 
-      // Deduplicate Continue Watching: one card per grouped movie/TV title, keeping most recent version
-      const deduplicatedHistory = await this.deduplicateContinueWatching(cwEntries);
+      // Deduplicate Continue Watching: one card per grouped movie/TV title, keeping most recent version.
+      // If a newer refreshContinueWatching() already ran or started while loadDiscovery() was waiting on catalog/TMDB cache,
+      // preserve its fresher Continue Watching row rather than overwriting it.
+      const skipCwDedupe =
+        !isManualRefresh &&
+        cwFetchGeneration > 0 &&
+        (this.continueWatchingRefreshId !== cwFetchGeneration ||
+          this.cwLastAppliedRefreshId >= cwFetchGeneration);
+      const existingCwRow = skipCwDedupe
+        ? this.masterDiscoveryRows.find((r) => r.id === "row-continue-watching")
+        : undefined;
+      const deduplicatedHistory = skipCwDedupe
+        ? (existingCwRow?.items || [])
+        : await this.deduplicateContinueWatching(cwEntries);
+      if (this.isDestroyed || requestId !== this.discoveryLoadRequestId) return;
       const rows: DiscoveryRow[] = [];
 
       // 1. Continue Watching (always updated fresh from watch history)
@@ -2555,12 +2583,14 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       ) {
         await this.embeddedPlayer.runLegacyWatchHistoryMigrationIfNeeded().catch(() => {});
       }
+      const syncGen = this.discoveryState.getContinueWatchingGeneration?.() ?? 0;
       const entries = await this.invokeIpc<ContinueWatchingEntry[]>(
         "get_continue_watching",
         { sourceIds: enabledSourceIds, limit: 100 }
       );
       if (Array.isArray(entries)) {
         this.discoveryState.setContinueWatchingEntries(entries);
+        this.discoveryState.markContinueWatchingSynced?.(syncGen);
         return entries;
       }
       return [];
@@ -2617,25 +2647,57 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
   }
 
+  private invalidateCwCachesForId(id?: number | null): void {
+    if (id == null) return;
+    this.cwTitleCache.delete(id);
+    this.cwArtworkCache.delete(id);
+    this.cwProgressPctCache.delete(id);
+    this.failedStillFetches.delete(id);
+    this.episodeStillMap.delete(id);
+  }
+
   public async refreshContinueWatching(): Promise<void> {
     if (this.isDestroyed) return;
     const refreshId = ++this.continueWatchingRefreshId;
     this.cachedWatchProgressStore = null;
-    this.cwTitleCache.clear();
-    this.cwArtworkCache.clear();
-    this.cwProgressPctCache.clear();
-    this.failedStillFetches.clear();
-    this.episodeStillMap.clear();
-    this.seasonNumCache.clear();
-    this.invalidateRowCardViews();
     try {
       const enabledSourceIds = Array.from(this.memory.Sources.keys());
       if (enabledSourceIds.length === 0) return;
 
+      const prevEntriesById = new Map(this.cwProgressByChannelId);
       const cwEntries = await this.fetchContinueWatchingEntries(enabledSourceIds);
 
       if (this.isDestroyed || refreshId !== this.continueWatchingRefreshId) return;
-      this.cwTitleCache.clear();
+
+      const seenIds = new Set<number>();
+      for (const entry of cwEntries) {
+        const chId = entry?.channel?.id;
+        if (chId == null) continue;
+        seenIds.add(chId);
+        const prev = prevEntriesById.get(chId);
+        const changed =
+          !prev ||
+          prev.position_sec !== entry.position_sec ||
+          prev.duration_sec !== entry.duration_sec ||
+          prev.progress_percent !== entry.progress_percent ||
+          prev.completed !== entry.completed ||
+          prev.last_watched !== entry.last_watched ||
+          prev.updated_at !== entry.updated_at ||
+          prev.next_episode?.id !== entry.next_episode?.id;
+        if (changed) {
+          this.invalidateCwCachesForId(chId);
+          this.invalidateCwCachesForId(prev?.next_episode?.id);
+          this.invalidateCwCachesForId(entry.next_episode?.id);
+        }
+      }
+      for (const [prevId, prev] of prevEntriesById.entries()) {
+        if (!seenIds.has(prevId)) {
+          this.invalidateCwCachesForId(prevId);
+          this.invalidateCwCachesForId(prev?.next_episode?.id);
+        }
+      }
+      this.invalidateRowCardViews();
+
       const historyChannels = cwEntries.map((entry) => entry.channel).filter(Boolean);
       if (historyChannels.length > 0) {
         this.indexChannelsInPool(historyChannels);
@@ -2675,6 +2737,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.masterDiscoveryRows.splice(cwRowIndex, 1);
       }
 
+      this.cwLastAppliedRefreshId = refreshId;
       this.applyContentPreferences();
       this.hasAnyContent = this.heroItems.length > 0 || this.discoveryRows.length > 0;
       this.cacheLocalRows();
@@ -5505,8 +5568,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
     }
 
-    // Pre-resolve season numbers only for TV items missing season metadata from SQLite
-    const seasonFetchPromises: Promise<void>[] = [];
+    // Resolve missing season numbers in the background without blocking Continue Watching render
     for (const g of groups) {
       if (g.isTv && g.representative?.id) {
         const item = g.representative;
@@ -5516,7 +5578,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           item.series_id != null &&
           item.source_id != null
         ) {
-          const fetchPromise = this.invokeIpc("search", {
+          void this.invokeIpc("search", {
             filters: {
               source_ids: [item.source_id],
               series_id: item.series_id,
@@ -5527,6 +5589,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
               sort: SortType.alphabeticalAscending,
             },
           }).then((seasonsRes: any) => {
+            if (this.isDestroyed || resolutionEpoch !== this.cwResolutionEpoch) return;
             const seasons = seasonsRes as Channel[];
             if (seasons && Array.isArray(seasons)) {
               for (let i = 0; i < seasons.length; i++) {
@@ -5538,16 +5601,12 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
                 }
               }
               this.cwTitleCache.clear();
+              this.invalidateRowCardViews();
               this.cdr.markForCheck();
             }
           }).catch(() => {});
-          seasonFetchPromises.push(fetchPromise);
         }
       }
-    }
-
-    if (seasonFetchPromises.length > 0) {
-      await Promise.all(seasonFetchPromises);
     }
 
     // Only show titles with persisted progress. Completed TV episodes can still

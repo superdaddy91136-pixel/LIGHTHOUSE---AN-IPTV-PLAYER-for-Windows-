@@ -65,6 +65,8 @@ export class HomeDiscoveryStateService {
   /** Stored in-memory snapshot surviving navigation across tabs and routes */
   private snapshot: HomeDiscoverySnapshot | null = null;
   private cachedContinueWatchingEntries: ContinueWatchingEntry[] | null = null;
+  private cwDirtyGeneration: number = 0;
+  private cwSyncedGeneration: number = 0;
 
   /** Active banner identity and remaining rotation time survive Home's tab-driven recreation. */
   private activeHeroChannelId?: number;
@@ -480,6 +482,111 @@ export class HomeDiscoveryStateService {
       : null;
   }
 
+  public markContinueWatchingDirty(): void {
+    this.cwDirtyGeneration++;
+    this.cachedContinueWatchingEntries = null;
+  }
+
+  public getContinueWatchingGeneration(): number {
+    return this.cwDirtyGeneration;
+  }
+
+  public markContinueWatchingSynced(generation: number): void {
+    if (generation > this.cwSyncedGeneration) {
+      this.cwSyncedGeneration = Math.min(generation, this.cwDirtyGeneration);
+    }
+  }
+
+  public isContinueWatchingDirty(): boolean {
+    return this.cwSyncedGeneration < this.cwDirtyGeneration;
+  }
+
+  public applyOptimisticContinueWatchingUpdate(
+    channel: Channel,
+    metrics: {
+      positionSec: number;
+      durationSec: number;
+      progressPercent: number;
+      completed: boolean;
+      isEpisode?: boolean;
+      nextEpisode?: Channel | null;
+    },
+  ): void {
+    if (!this.snapshot || !channel?.id) return;
+
+    const isEpisode = Boolean(
+      metrics.isEpisode ??
+        (channel.season_id != null ||
+          channel.series_id != null ||
+          channel.episode_num != null),
+    );
+    const localRows = this.snapshot.localRows ? [...this.snapshot.localRows] : [];
+    const cwRowIdx = localRows.findIndex((r) => r.id === 'row-continue-watching');
+    const existingItems = cwRowIdx !== -1 ? [...(localRows[cwRowIdx].items || [])] : [];
+
+    const matchesSameEntry = (item: Channel): boolean => {
+      if (!item) return false;
+      if (item.id === channel.id) return true;
+      if (
+        isEpisode &&
+        channel.series_id != null &&
+        channel.source_id != null &&
+        item.series_id === channel.series_id &&
+        item.source_id === channel.source_id
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    let updatedItems = existingItems.filter((item) => !matchesSameEntry(item));
+
+    if (metrics.completed) {
+      if (isEpisode) {
+        if (metrics.nextEpisode?.id != null) {
+          const nextClone = {
+            ...metrics.nextEpisode,
+            progress_percent: 0,
+          } as Channel;
+          updatedItems = updatedItems.filter((item) => item.id !== nextClone.id);
+          updatedItems.unshift(nextClone);
+        } else {
+          // Leave existing episode row intact until SQLite/findNextEpisode resolves
+          return;
+        }
+      }
+    } else if (metrics.positionSec > 5 || metrics.progressPercent > 0) {
+      const pct = Math.min(100, Math.max(0, Math.round(metrics.progressPercent)));
+      const optimisticItem = {
+        ...channel,
+        progress_percent: pct,
+      } as Channel;
+      updatedItems.unshift(optimisticItem);
+    } else {
+      return;
+    }
+
+    if (updatedItems.length > 0) {
+      const nextCwRow: DiscoveryRow = {
+        id: 'row-continue-watching',
+        title: 'Continue Watching',
+        icon: 'play-circle',
+        badge: `${updatedItems.length}`,
+        items: updatedItems,
+      };
+      if (cwRowIdx !== -1) {
+        localRows[cwRowIdx] = nextCwRow;
+      } else {
+        localRows.unshift(nextCwRow);
+      }
+    } else if (cwRowIdx !== -1) {
+      localRows.splice(cwRowIdx, 1);
+    }
+
+    this.snapshot.localRows = localRows;
+    this.debouncePersistSnapshot(800);
+  }
+
   public removeHiddenItems(
     channelIds: number[],
     groupIds: number[] = [],
@@ -604,6 +711,8 @@ export class HomeDiscoveryStateService {
     }
     this.snapshot = null;
     this.cachedContinueWatchingEntries = null;
+    this.cwDirtyGeneration = 0;
+    this.cwSyncedGeneration = 0;
     this.activeHeroChannelId = undefined;
     this.activeHeroRemainingMs = undefined;
     this.resolvedCatalogMatches.clear();

@@ -338,6 +338,9 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     listen('embedded-poc-stopped', () => {
       if (this.isStoppingEmbedded || this.isWaitingForReveal) return;
       const shouldStopBackend = this.isPlayingEmbedded;
+      if (shouldStopBackend) {
+        void this.embeddedPlayer?.flushCurrentProgress?.(this.movie?.id);
+      }
       const exitedFullscreen =
         this.isFullscreen ||
         document.body.classList.contains('fullscreen-player-active') ||
@@ -419,6 +422,7 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       invoke('set_main_window_fullscreen', { fullscreen: false }).catch(console.warn);
     }
     if (this.isPlayingEmbedded) {
+      void this.embeddedPlayer?.flushCurrentProgress?.(this.movie?.id);
       invoke('stop_embedded_poc').catch(console.error);
       this.isPlayingEmbedded = false;
     }
@@ -1261,7 +1265,13 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         }
       }
 
-      invoke('add_last_watched', { id: playChannel.id }).catch(console.error);
+      if (playChannel.id != null) {
+        if (typeof this.embeddedPlayer?.markLastWatched === 'function') {
+          void this.embeddedPlayer.markLastWatched(playChannel.id);
+        } else {
+          invoke('add_last_watched', { id: playChannel.id }).catch(console.error);
+        }
+      }
 
       // Persist this played version preference
       if (this.movie && this.selectedVersion) {
@@ -1300,6 +1310,7 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         ...playChannel,
         name: displayTitle,
       };
+      this.embeddedPlayer?.registerExternalPlaybackChannel?.(playerChannel, 'movie');
 
       await invoke('start_embedded_player', {
         channel: playerChannel,
@@ -1358,6 +1369,9 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       document.body.classList.contains('fullscreen-player-active') ||
       Date.now() - this.lastFullscreenExitAt < 250;
     try {
+      if (typeof this.embeddedPlayer?.flushCurrentProgress === 'function') {
+        await this.embeddedPlayer.flushCurrentProgress(this.movie?.id);
+      }
       this.cleanupVideoResizeObserver();
       try {
         await invoke('stop_embedded_poc');

@@ -165,6 +165,7 @@ export class EmbeddedPlayerService implements OnDestroy {
   private isFullscreenSubject = new BehaviorSubject<boolean>(false);
   public isFullscreen$: Observable<boolean> = this.isFullscreenSubject.asObservable();
   public lastWatchedUpdated$ = new Subject<number>();
+  public watchProgressPersisted$ = new Subject<number>();
 
   public playbackProgress$ = new BehaviorSubject<{
     channelId?: number;
@@ -296,9 +297,10 @@ export class EmbeddedPlayerService implements OnDestroy {
       });
   }
 
-  private async markLastWatched(channelId: number): Promise<void> {
+  public async markLastWatched(channelId: number): Promise<void> {
     try {
       await invoke('add_last_watched', { id: channelId });
+      this.homeDiscoveryState?.markContinueWatchingDirty?.();
       this.lastWatchedUpdated$.next(channelId);
     } catch (err) {
       console.warn('Failed to record playback history:', err);
@@ -478,12 +480,17 @@ export class EmbeddedPlayerService implements OnDestroy {
       this.ngZone.run(() => {
         const stream = event?.payload;
         if (!this.isPlayingEmbedded && stream?.channel_id && stream?.url) {
+          const existing =
+            this.activeFallbackChannel?.id === stream.channel_id
+              ? this.activeFallbackChannel
+              : undefined;
           this.activeFallbackChannel = {
+            ...(existing || {}),
             id: stream.channel_id,
-            name: stream.name,
+            name: existing?.name || stream.name,
             url: stream.url,
             source_id: stream.source_id,
-            media_type: MediaType.movie,
+            media_type: existing?.media_type ?? MediaType.movie,
           };
           this.currentChannel = this.activeFallbackChannel;
           this.currentMode = 'movie';
@@ -1303,6 +1310,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     const exitedFullscreen = this.wasRecentlyFullscreen();
     this.cancelPendingReconnect(false);
     this.hasHandledLiveFailureStop = false;
+    void this.flushCurrentProgress();
     this.cleanupVideoResizeObserver();
     this.removeKeyHandler();
     this.cleanupTauriListeners();
@@ -1325,6 +1333,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     this.clearActiveChannelEpgTimers();
     this.emitActiveChannelEpg(undefined, null, null);
     try {
+      await this.flushCurrentProgress();
       this.cleanupVideoResizeObserver();
       this.removeKeyHandler();
       this.cleanupTauriListeners();
@@ -1369,6 +1378,10 @@ export class EmbeddedPlayerService implements OnDestroy {
       options?.mode || (wasAlreadyPlaying ? this.currentMode : 'movie');
     const isLive = this.isLiveContent(channel, resolvedMode);
     const canWarmSwitch = wasAlreadyPlaying && prevIsLive === isLive;
+
+    if (wasAlreadyPlaying && !options?.isReconnect && this.currentChannel?.id != null && this.currentChannel.id !== channel?.id) {
+      void this.flushCurrentProgress(this.currentChannel.id);
+    }
 
     let resolvedPlayback: ResolvedPlaybackState | undefined;
     if (
@@ -3195,7 +3208,15 @@ export class EmbeddedPlayerService implements OnDestroy {
         const savedPos = cached?.position_sec || 0;
         const savedDur = cached?.duration_sec || this.getSavedDuration(channelId, targetChannel);
         const tmdbId = this.tmdbEnrichment.getEnrichmentSync(targetChannel)?.tmdbId;
-        void this.invokeIpc('upsert_watch_progress', {
+        this.homeDiscoveryState?.applyOptimisticContinueWatchingUpdate?.(targetChannel, {
+          positionSec: savedPos,
+          durationSec: savedDur,
+          progressPercent: 100,
+          completed: true,
+          isEpisode: true,
+          nextEpisode: nextEp,
+        });
+        await this.invokeIpc('upsert_watch_progress', {
           payload: {
             channel_id: channelId,
             position_sec: savedPos,
@@ -3207,6 +3228,9 @@ export class EmbeddedPlayerService implements OnDestroy {
             next_ep_season_number: nextSeasonNum > 0 ? nextSeasonNum : null,
             next_ep_episode_number: nextEpisodeNum > 0 ? nextEpisodeNum : null,
           },
+        }).then(() => {
+          this.homeDiscoveryState?.markContinueWatchingDirty?.();
+          this.watchProgressPersisted$.next(channelId);
         }).catch(() => {});
       }
       return nextEp;
@@ -3216,7 +3240,53 @@ export class EmbeddedPlayerService implements OnDestroy {
     }
   }
 
+  public registerExternalPlaybackChannel(channel: Channel, mode: ContentMode = 'movie'): void {
+    if (!channel) return;
+    this.activeFallbackChannel = { ...channel };
+    if (!this.isPlayingEmbedded) {
+      this.currentChannel = this.activeFallbackChannel;
+      this.currentMode = mode;
+    }
+  }
+
+  public async flushCurrentProgress(channelId?: number): Promise<void> {
+    if (this.currentMode === 'live') return;
+    const prog = this.playbackProgress$.value;
+    const targetId = channelId ?? prog?.channelId ?? this.currentChannel?.id;
+    if (targetId == null) return;
+    if (this.currentChannel?.id === targetId && this.currentChannel.media_type === MediaType.livestream) {
+      return;
+    }
+    if (!prog || prog.channelId !== targetId || prog.time <= 5) {
+      return;
+    }
+    const duration =
+      prog.duration > 0
+        ? prog.duration
+        : this.getSavedDuration(
+            targetId,
+            this.currentChannel?.id === targetId ? this.currentChannel : undefined,
+          );
+    await this.saveWatchProgressInternal(
+      targetId,
+      Math.round(prog.time),
+      Math.round(duration),
+      undefined,
+      true,
+    );
+  }
+
   public saveWatchProgress(channelId: number, time: number, duration: number, forceCompleted?: boolean): void {
+    void this.saveWatchProgressInternal(channelId, time, duration, forceCompleted, false);
+  }
+
+  private async saveWatchProgressInternal(
+    channelId: number,
+    time: number,
+    duration: number,
+    forceCompleted?: boolean,
+    forceDbSync: boolean = false,
+  ): Promise<void> {
     if (!channelId || time <= 0) return;
     if (this.currentMode === 'live') return;
     if (this.currentChannel?.id === channelId && this.currentChannel.media_type === MediaType.livestream) {
@@ -3277,12 +3347,32 @@ export class EmbeddedPlayerService implements OnDestroy {
         percent: finalPercent,
       });
 
-      this.syncProgressToWatchHistory(
+      if (finalTime > 5 || isCompleted) {
+        this.homeDiscoveryState?.markContinueWatchingDirty?.();
+        const targetCh =
+          this.currentChannel?.id === channelId
+            ? this.currentChannel
+            : this.activeFallbackChannel?.id === channelId
+              ? this.activeFallbackChannel
+              : undefined;
+        if (targetCh) {
+          this.homeDiscoveryState?.applyOptimisticContinueWatchingUpdate?.(targetCh, {
+            positionSec: finalTime,
+            durationSec: finalDuration,
+            progressPercent: finalPercent,
+            completed: isCompleted,
+            isEpisode,
+          });
+        }
+      }
+
+      const dbSyncPromise = this.syncProgressToWatchHistory(
         channelId,
         finalTime,
         finalDuration,
         finalPercent,
         isCompleted,
+        forceDbSync,
       );
 
       const prevCached = this.authoritativeProgressCache.get(channelId);
@@ -3311,18 +3401,23 @@ export class EmbeddedPlayerService implements OnDestroy {
           this.clearPersistedNextEpisode(seriesKey);
         }
       }
+
+      if (forceDbSync) {
+        await dbSyncPromise;
+      }
     } catch (e) {
       console.warn('Failed to save watch progress:', e);
     }
   }
 
-  private syncProgressToWatchHistory(
+  private async syncProgressToWatchHistory(
     channelId: number,
     time: number,
     duration: number,
     percent: number,
     completed: boolean,
-  ): void {
+    forceSync: boolean = false,
+  ): Promise<void> {
     if (this.currentMode === 'live') return;
     if (this.currentChannel?.id === channelId && this.currentChannel.media_type === MediaType.livestream) {
       return;
@@ -3335,7 +3430,11 @@ export class EmbeddedPlayerService implements OnDestroy {
       const deltaTime = Math.abs(time - prev.time);
       const deltaDur = Math.abs(duration - prev.duration);
       const elapsed = now - prev.syncedAt;
-      if (
+      if (forceSync) {
+        if (!completionJustTriggered && deltaTime === 0 && deltaDur === 0) {
+          return;
+        }
+      } else if (
         !completionJustTriggered &&
         deltaTime < 10 &&
         deltaDur < 5 &&
@@ -3357,21 +3456,25 @@ export class EmbeddedPlayerService implements OnDestroy {
       ? this.tmdbEnrichment.getEnrichmentSync(targetCh)?.tmdbId
       : undefined;
 
-    void this.invokeIpc('upsert_watch_progress', {
-      payload: {
-        channel_id: channelId,
-        position_sec: Number.isFinite(time) && time >= 0 ? time : 0,
-        duration_sec: Number.isFinite(duration) && duration > 0 ? duration : 0,
-        progress_percent: Number.isFinite(percent) ? percent : 0,
-        completed,
-        tmdb_id: tmdbId ?? null,
-      },
-    }).catch((err) => {
+    try {
+      await this.invokeIpc('upsert_watch_progress', {
+        payload: {
+          channel_id: channelId,
+          position_sec: Number.isFinite(time) && time >= 0 ? time : 0,
+          duration_sec: Number.isFinite(duration) && duration > 0 ? duration : 0,
+          progress_percent: Number.isFinite(percent) ? percent : 0,
+          completed,
+          tmdb_id: tmdbId ?? null,
+        },
+      });
+      this.homeDiscoveryState?.markContinueWatchingDirty?.();
+      this.watchProgressPersisted$.next(channelId);
+    } catch (err) {
       if (!this.dbProgressErrorLogged.has(channelId)) {
         this.dbProgressErrorLogged.add(channelId);
         console.warn('watch_history dual-write failed:', err);
       }
-    });
+    }
   }
 
   public scheduleLegacyWatchHistoryMigration(): void {
