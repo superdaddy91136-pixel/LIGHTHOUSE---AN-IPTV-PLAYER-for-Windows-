@@ -1005,7 +1005,7 @@
       <div class="settings-category" [hidden]="activeCategory !== 'appearance'">
         <div class="category-header">
           <h2 class="category-title">Appearance &amp; Glass</h2>
-          <p class="category-subtitle">Accent theme colors, app background, and player overlay frosted glass tuning</p>
+          <p class="category-subtitle">Accent theme colors, app background, card surfaces, and player overlay frosted glass tuning</p>
         </div>
 
         <div class="settings-section" [hidden]="!matchesSearch('appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker')">
@@ -1227,6 +1227,82 @@
                     (ngModelChange)="onAmbientLightingChange()" />
                   <span class="toggle-slider"></span>
                 </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section" [hidden]="!matchesSearch('appearance cards menus surface neutral glass obsidian warm charcoal midnight slate match background custom opacity')">
+          <div class="section-header-row">
+            <h3 class="section-title">Cards &amp; Menus</h3>
+            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('appearance-surface')">
+              Reset section to default
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item accent-setting-item">
+              <div class="setting-meta">
+                <span class="setting-title">Surface Tint</span>
+                <p class="setting-hint">Controls the tone of Settings panels, Live TV cards, pop-up menus, and dropdowns</p>
+              </div>
+              <div class="setting-control">
+                <div class="accent-swatch-row">
+                  <button
+                    *ngFor="let surfPreset of surfacePresets"
+                    type="button"
+                    class="accent-swatch-btn"
+                    [class.active]="settings.surface_color === surfPreset.id"
+                    (click)="onSelectSurfaceColor(surfPreset.id)">
+                    <span
+                      *ngIf="surfPreset.id !== 'match-bg'"
+                      class="accent-swatch-dot bg-swatch-dot"
+                      [style.background]="surfPreset.color"></span>
+                    <span
+                      *ngIf="surfPreset.id === 'match-bg'"
+                      class="accent-swatch-dot bg-swatch-dot"
+                      [style.background]="'var(--lh-bg-base, #141417)'"></span>
+                    <span>{{ surfPreset.label }}</span>
+                  </button>
+                  <label
+                    class="accent-swatch-btn accent-custom-btn"
+                    [class.active]="isCustomSurfaceColorActive"
+                    title="Pick a custom card and menu surface tint">
+                    <input
+                      type="color"
+                      class="accent-custom-color-input"
+                      [value]="customSurfaceColorHex"
+                      (input)="onCustomSurfaceColorInput($event)"
+                      (change)="onCustomSurfaceColorCommit($event)"
+                      aria-label="Custom surface color" />
+                    <span
+                      class="accent-swatch-dot accent-custom-dot"
+                      [class.has-custom]="isCustomSurfaceColorActive"
+                      [style.background]="isCustomSurfaceColorActive ? customSurfaceColorHex : null"></span>
+                    <span>Custom</span>
+                    <span class="accent-custom-hex" *ngIf="isCustomSurfaceColorActive">{{ customSurfaceColorHex }}</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-item">
+              <div class="setting-meta">
+                <label class="setting-title" for="surfaceOpacitySlider">Card Opacity</label>
+                <p class="setting-hint">Adjusts how much of your app background or wallpaper shows through frosted panels</p>
+              </div>
+              <div class="setting-control">
+                <div class="modern-slider-wrapper">
+                  <input
+                    id="surfaceOpacitySlider"
+                    type="range"
+                    class="modern-range"
+                    min="45"
+                    max="95"
+                    step="5"
+                    [(ngModel)]="settings.surface_opacity"
+                    (ngModelChange)="onBackgroundTuningChange()" />
+                  <span class="slider-badge">{{ settings.surface_opacity }}%</span>
+                </div>
               </div>
             </div>
           </div>

@@ -330,6 +330,87 @@ export function resolveBackgroundColorTheme(value?: string): {
   return BACKGROUND_COLOR_PRESETS[0];
 }
 
+export type SurfacePresetId =
+  | 'neutral-glass'
+  | 'obsidian'
+  | 'warm-charcoal'
+  | 'midnight-slate'
+  | 'match-bg';
+
+export interface SurfacePreset {
+  id: SurfacePresetId;
+  label: string;
+  color: string;
+}
+
+export const SURFACE_PRESETS: SurfacePreset[] = [
+  { id: 'neutral-glass', label: 'Neutral Glass', color: '#141417' },
+  { id: 'obsidian', label: 'Obsidian', color: '#0b0b0d' },
+  { id: 'warm-charcoal', label: 'Warm Charcoal', color: '#181412' },
+  { id: 'midnight-slate', label: 'Midnight Slate', color: '#14171f' },
+  { id: 'match-bg', label: 'Match Background', color: '#141417' },
+];
+
+function shiftRgbString(rgbStr: string, delta: number): string {
+  return rgbStr
+    .split(',')
+    .map((v) => Math.max(0, Math.min(255, Number(v.trim()) + delta)))
+    .join(', ');
+}
+
+export function resolveSurfaceTheme(settings?: Settings): {
+  id: string;
+  rgb: string;
+  deepRgb: string;
+  elevatedRgb: string;
+  opacity: number;
+  popupOpacity: number;
+} {
+  const surfaceVal = settings?.surface_color;
+  let baseRgb: string;
+  let id: string;
+
+  if (surfaceVal === 'match-bg') {
+    id = 'match-bg';
+    const bgHex =
+      settings?.background_mode === 'image'
+        ? '#141417'
+        : resolveBackgroundColorTheme(settings?.background_color).color;
+    baseRgb = shiftRgbString(hexToRgbString(bgHex), 10);
+  } else {
+    const preset = SURFACE_PRESETS.find((p) => p.id === surfaceVal);
+    if (preset) {
+      id = preset.id;
+      baseRgb = hexToRgbString(preset.color);
+    } else {
+      const customHex = normalizeHexColor(surfaceVal);
+      if (customHex) {
+        id = customHex;
+        baseRgb = hexToRgbString(customHex);
+      } else {
+        id = SURFACE_PRESETS[0].id;
+        baseRgb = hexToRgbString(SURFACE_PRESETS[0].color);
+      }
+    }
+  }
+
+  const opacityPct =
+    typeof settings?.surface_opacity === 'number'
+      ? Math.max(45, Math.min(95, settings.surface_opacity))
+      : 78;
+  const opacity = opacityPct / 100;
+  const popupOpacity = Math.min(0.98, Math.max(0.88, opacity + 0.16));
+
+  return {
+    id,
+    rgb: baseRgb,
+    deepRgb: shiftRgbString(baseRgb, -6),
+    elevatedRgb: shiftRgbString(baseRgb, 8),
+    opacity,
+    popupOpacity,
+  };
+}
+
 export type ShortcutActionId =
   | 'togglePlay'
   | 'seekBack'
@@ -455,6 +536,17 @@ export class AppPreferencesService {
     root.setProperty('--lh-accent-contrast', getContrastTextColor(preset.color));
 
     this.applyBackgroundState(settings);
+    this.applySurfaceTheme(settings);
+  }
+
+  private applySurfaceTheme(settings: Settings): void {
+    const surface = resolveSurfaceTheme(settings);
+    const root = document.documentElement.style;
+    root.setProperty('--lh-surface-rgb', surface.rgb);
+    root.setProperty('--lh-surface-deep-rgb', surface.deepRgb);
+    root.setProperty('--lh-surface-elevated-rgb', surface.elevatedRgb);
+    root.setProperty('--lh-surface-opacity', surface.opacity.toFixed(2));
+    root.setProperty('--lh-surface-popup-opacity', surface.popupOpacity.toFixed(2));
   }
 
   public setCustomBackgroundDataUrl(dataUrl: string | null): void {

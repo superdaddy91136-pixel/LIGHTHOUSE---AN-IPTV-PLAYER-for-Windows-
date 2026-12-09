@@ -29,6 +29,7 @@ import {
   normalizeHexColor,
   SHORTCUT_DEFINITIONS,
   ShortcutActionId,
+  SURFACE_PRESETS,
 } from "../services/app-preferences.service";
 
 export type SettingsCategoryId =
@@ -59,6 +60,7 @@ export type ResettableSectionId =
   | "network-proxy"
   | "appearance-theme"
   | "appearance-background"
+  | "appearance-surface"
   | "appearance-glass"
   | "shortcuts-keys"
   | "system-integration";
@@ -88,10 +90,22 @@ export class SettingsComponent {
       icon: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z",
     },
     {
+      id: "appearance",
+      label: "Appearance",
+      description: "Accent colors and overlay frosted glass controls",
+      icon: "M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A1.5,1.5 0 0,0 13.5,19.5C13.5,19.11 13.35,18.76 13.11,18.5C12.88,18.23 12.73,17.88 12.73,17.5A1.5,1.5 0 0,1 14.23,16H16A5,5 0 0,0 21,11C21,6.58 16.97,3 12,3M6.5,12A1.5,1.5 0 0,1 5,10.5A1.5,1.5 0 0,1 6.5,9A1.5,1.5 0 0,1 8,10.5A1.5,1.5 0 0,1 6.5,12M9.5,8A1.5,1.5 0 0,1 8,6.5A1.5,1.5 0 0,1 9.5,5A1.5,1.5 0 0,1 11,6.5A1.5,1.5 0 0,1 9.5,8M14.5,8A1.5,1.5 0 0,1 13,6.5A1.5,1.5 0 0,1 14.5,5A1.5,1.5 0 0,1 16,6.5A1.5,1.5 0 0,1 14.5,8M17.5,12A1.5,1.5 0 0,1 16,10.5A1.5,1.5 0 0,1 17.5,9A1.5,1.5 0 0,1 19,10.5A1.5,1.5 0 0,1 17.5,12Z",
+    },
+    {
       id: "playback",
       label: "Playback",
       description: "Audio volume, languages, buffer, and GPU decoding",
       icon: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z",
+    },
+    {
+      id: "shortcuts",
+      label: "Shortcuts",
+      description: "Player keyboard cheat sheet and custom bindings",
+      icon: "M19,10H17V8H19M19,13H17V11H19M16,10H14V8H16M16,13H14V11H16M16,17H8V15H16M7,10H5V8H7M7,13H5V11H7M8,11H10V13H8M8,8H10V10H8M11,11H13V13H11M11,8H13V10H11M20,5H4A2,2 0 0,0 2,7V17A2,2 0 0,0 4,19H20A2,2 0 0,0 22,17V7A2,2 0 0,0 20,5Z",
     },
     {
       id: "livetv",
@@ -122,18 +136,6 @@ export class SettingsComponent {
       label: "Network",
       description: "Local re-streaming port and HTTP proxy settings",
       icon: "M12 21l3.6-4.8A7.95 7.95 0 0 0 12 15c-1.35 0-2.6.45-3.6 1.2L12 21zm0-18C7.95 3 4.21 4.34 1.2 6.6L3 9c2.5-1.88 5.62-3 9-3s6.5 1.12 9 3l1.8-2.4C19.79 4.34 16.05 3 12 3zm0 6c-2.7 0-5.19.89-7.2 2.4L6.6 13.8A7.93 7.93 0 0 1 12 12c2.03 0 3.9.67 5.4 1.8l1.8-2.4A11.95 11.95 0 0 0 12 9z",
-    },
-    {
-      id: "appearance",
-      label: "Appearance",
-      description: "Accent colors and overlay frosted glass controls",
-      icon: "M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A1.5,1.5 0 0,0 13.5,19.5C13.5,19.11 13.35,18.76 13.11,18.5C12.88,18.23 12.73,17.88 12.73,17.5A1.5,1.5 0 0,1 14.23,16H16A5,5 0 0,0 21,11C21,6.58 16.97,3 12,3M6.5,12A1.5,1.5 0 0,1 5,10.5A1.5,1.5 0 0,1 6.5,9A1.5,1.5 0 0,1 8,10.5A1.5,1.5 0 0,1 6.5,12M9.5,8A1.5,1.5 0 0,1 8,6.5A1.5,1.5 0 0,1 9.5,5A1.5,1.5 0 0,1 11,6.5A1.5,1.5 0 0,1 9.5,8M14.5,8A1.5,1.5 0 0,1 13,6.5A1.5,1.5 0 0,1 14.5,5A1.5,1.5 0 0,1 16,6.5A1.5,1.5 0 0,1 14.5,8M17.5,12A1.5,1.5 0 0,1 16,10.5A1.5,1.5 0 0,1 17.5,9A1.5,1.5 0 0,1 19,10.5A1.5,1.5 0 0,1 17.5,12Z",
-    },
-    {
-      id: "shortcuts",
-      label: "Shortcuts",
-      description: "Player keyboard cheat sheet and custom bindings",
-      icon: "M19,10H17V8H19M19,13H17V11H19M16,10H14V8H16M16,13H14V11H16M16,17H8V15H16M7,10H5V8H7M7,13H5V11H7M8,11H10V13H8M8,8H10V10H8M11,11H13V13H11M11,8H13V10H11M20,5H4A2,2 0 0,0 2,7V17A2,2 0 0,0 4,19H20A2,2 0 0,0 22,17V7A2,2 0 0,0 20,5Z",
     },
     {
       id: "system",
@@ -170,7 +172,7 @@ export class SettingsComponent {
     network:
       "network sharing local re-streaming http streaming port tcp lan http proxy server",
     appearance:
-      "appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker background wallpaper image ambient obsidian pure black charcoal midnight navy warm espresso forest night deep plum dim blur player overlay glass opacity frosted preview",
+      "appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker background wallpaper image ambient obsidian pure black charcoal midnight navy warm espresso forest night deep plum dim blur cards menus surface neutral glass slate match opacity player overlay frosted preview",
     shortcuts:
       "shortcuts keyboard cheat sheet keybindings rebind play pause seek volume mute speed playback faster slower fullscreen stats channels next previous recall screenshot",
     system:
@@ -223,9 +225,11 @@ export class SettingsComponent {
   readonly accentPresets = ACCENT_PRESETS;
   readonly backgroundColorPresets = BACKGROUND_COLOR_PRESETS;
   readonly backgroundImagePresets = BACKGROUND_IMAGE_PRESETS;
+  readonly surfacePresets = SURFACE_PRESETS;
   readonly shortcutDefs = SHORTCUT_DEFINITIONS;
   customAccentHex = "#5279a3";
   customBackgroundColorHex = "#09090b";
+  customSurfaceColorHex = "#141417";
   customBackgroundPreviewUrl: string | null = null;
 
   // TMDB configuration state
@@ -264,6 +268,8 @@ export class SettingsComponent {
     background_image: "obsidian-waves",
     background_dim: 55,
     background_blur: 8,
+    surface_color: "neutral-glass",
+    surface_opacity: 78,
     refresh_on_start: false,
     restream_port: 3000,
     zoom: 100,
@@ -604,6 +610,12 @@ export class SettingsComponent {
         void invoke("clear_background_image").catch(() => {});
         await this.updateSettings();
         break;
+      case "appearance-surface":
+        this.pendingDebouncedSave = false;
+        this.settings.surface_color = "neutral-glass";
+        this.settings.surface_opacity = 78;
+        await this.updateSettings();
+        break;
       case "appearance-glass":
         this.pendingDebouncedSave = false;
         this.settings.overlay_glass_blur = 64;
@@ -787,6 +799,17 @@ export class SettingsComponent {
     }
     if (this.settings.background_dim === undefined) this.settings.background_dim = 55;
     if (this.settings.background_blur === undefined) this.settings.background_blur = 8;
+    const normalizedSurfaceCustom = normalizeHexColor(this.settings.surface_color);
+    if (normalizedSurfaceCustom) {
+      this.settings.surface_color = normalizedSurfaceCustom;
+      this.customSurfaceColorHex = normalizedSurfaceCustom;
+    } else if (
+      !this.settings.surface_color ||
+      !SURFACE_PRESETS.some((p) => p.id === this.settings.surface_color)
+    ) {
+      this.settings.surface_color = "neutral-glass";
+    }
+    if (this.settings.surface_opacity === undefined) this.settings.surface_opacity = 78;
     void this.appPreferences.ensureCustomBackgroundLoaded().then((dataUrl) => {
       this.customBackgroundPreviewUrl = dataUrl;
       if (!dataUrl && this.settings.background_image === "custom") {
@@ -1170,6 +1193,31 @@ export class SettingsComponent {
     this.pendingDebouncedSave = false;
     this.appPreferences.applySettings(this.settings, false);
     void this.updateSettings();
+  }
+
+  get isCustomSurfaceColorActive(): boolean {
+    return !!normalizeHexColor(this.settings.surface_color);
+  }
+
+  onSelectSurfaceColor(surfaceId: string) {
+    this.pendingDebouncedSave = false;
+    this.settings.surface_color = surfaceId;
+    this.appPreferences.applySettings(this.settings, false);
+    void this.updateSettings();
+  }
+
+  onCustomSurfaceColorInput(event: Event) {
+    this.applyColorPickerEvent(event, false, (hex) => {
+      this.customSurfaceColorHex = hex;
+      this.settings.surface_color = hex;
+    });
+  }
+
+  onCustomSurfaceColorCommit(event: Event) {
+    this.applyColorPickerEvent(event, true, (hex) => {
+      this.customSurfaceColorHex = hex;
+      this.settings.surface_color = hex;
+    });
   }
 
   private applyColorPickerEvent(

@@ -34,6 +34,8 @@ export class Settings {
   background_image?: string;
   background_dim?: number;
   background_blur?: number;
+  surface_color?: string;
+  surface_opacity?: number;
   keybindings?: string;
 }
 

@@ -20,6 +20,11 @@
   --lh-glass-vibrant-border-hover: rgba(255, 255, 255, 0.24);
   --lh-glass-vibrant-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.18) inset;
   --lh-glass-vibrant-shadow-hover: 0 18px 44px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(255, 255, 255, 0.24) inset;
+  --lh-surface-rgb: 20, 20, 23;
+  --lh-surface-deep-rgb: 14, 14, 17;
+  --lh-surface-elevated-rgb: 28, 28, 32;
+  --lh-surface-opacity: 0.78;
+  --lh-surface-popup-opacity: 0.94;
   accent-color: var(--lh-accent);
   caret-color: var(--lh-accent);
 }
@@ -166,7 +171,7 @@ body {
   padding: 0.42rem 0.65rem;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 0.5rem;
-  background: rgba(14, 18, 27, 0.78);
+  background: rgba(var(--lh-surface-deep-rgb, 14, 14, 17), 0.84);
   box-shadow: 0 0.5rem 1.25rem rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   color: rgba(255, 255, 255, 0.94);
   font-size: 0.75rem;
@@ -1229,7 +1234,7 @@ body::-webkit-scrollbar-thumb:active {
   width: 46px;
   height: 46px;
   border-radius: 50%;
-  background: rgba(20, 24, 34, 0.78);
+  background: rgba(var(--lh-surface-rgb, 20, 20, 23), 0.82);
   border: 1px solid rgba(255, 255, 255, 0.32);
   color: #ffffff;
   display: flex;
@@ -1959,7 +1964,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   min-width: 340px;
   max-width: 440px;
   max-height: min(440px, 72vh);
-  background: rgba(20, 24, 33, 0.98);
+  background: rgba(var(--lh-surface-rgb, 20, 20, 23), var(--lh-surface-popup-opacity, 0.96));
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -3517,7 +3522,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
 
 .liquid-glass-context-menu.mat-mdc-menu-panel,
 .mat-mdc-menu-panel.liquid-glass-context-menu {
-  background: rgba(22, 26, 34, 0.94) !important;
+  background: rgba(var(--lh-surface-elevated-rgb, 28, 28, 32), var(--lh-surface-popup-opacity, 0.94)) !important;
   backdrop-filter: blur(24px) saturate(180%) !important;
   -webkit-backdrop-filter: blur(24px) saturate(180%) !important;
   border: 1px solid rgba(255, 255, 255, 0.14) !important;
@@ -4244,7 +4249,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   justify-content: space-between;
   gap: 12px;
   padding: 8px 14px;
-  background: rgba(22, 26, 34, 0.65);
+  background: rgba(var(--lh-surface-rgb, 20, 20, 23), var(--lh-surface-opacity, 0.78));
   backdrop-filter: blur(20px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 16px;
@@ -4369,7 +4374,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   height: 38px;
   padding: 0 13px;
   gap: 6px;
-  background: rgba(30, 33, 40, 0.68);
+  background: rgba(var(--lh-surface-elevated-rgb, 28, 28, 32), var(--lh-surface-opacity, 0.78));
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -4475,7 +4480,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   right: 0;
   width: 360px;
   max-width: calc(100vw - 32px);
-  background: rgba(18, 22, 30, 0.94);
+  background: rgba(var(--lh-surface-rgb, 20, 20, 23), var(--lh-surface-popup-opacity, 0.94));
   backdrop-filter: blur(28px) saturate(200%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 16px;
@@ -4814,7 +4819,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
 .folder-fallback {
   width: 100%;
   height: 100%;
-  background: linear-gradient(155deg, rgba(38, 44, 58, 0.95), rgba(18, 21, 29, 0.98));
+  background: linear-gradient(155deg, rgba(var(--lh-surface-elevated-rgb, 28, 28, 32), 0.95), rgba(var(--lh-surface-deep-rgb, 14, 14, 17), 0.98));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -4827,7 +4832,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  background: rgba(30, 35, 48, 0.85);
+  background: rgba(var(--lh-surface-elevated-rgb, 28, 28, 32), 0.85);
   border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   align-items: center;

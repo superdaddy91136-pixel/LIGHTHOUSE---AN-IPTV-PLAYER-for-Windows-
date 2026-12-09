@@ -177,6 +177,10 @@ pub struct Settings {
     #[serde(default)]
     pub background_blur: Option<u8>,
     #[serde(default)]
+    pub surface_color: Option<String>,
+    #[serde(default)]
+    pub surface_opacity: Option<u8>,
+    #[serde(default)]
     pub keybindings: Option<String>,
 }
 

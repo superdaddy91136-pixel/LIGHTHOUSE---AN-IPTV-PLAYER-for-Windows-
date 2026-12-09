@@ -49,6 +49,8 @@ pub const BACKGROUND_COLOR: &str = "backgroundColor";
 pub const BACKGROUND_IMAGE: &str = "backgroundImage";
 pub const BACKGROUND_DIM: &str = "backgroundDim";
 pub const BACKGROUND_BLUR: &str = "backgroundBlur";
+pub const SURFACE_COLOR: &str = "surfaceColor";
+pub const SURFACE_OPACITY: &str = "surfaceOpacity";
 pub const KEYBINDINGS: &str = "keybindings";
 pub const MAIN_WINDOW_STATE: &str = "main_window_state";
 
@@ -123,6 +125,11 @@ pub fn get_settings() -> Result<Settings> {
             .get(BACKGROUND_BLUR)
             .and_then(|s| s.parse::<u8>().ok())
             .filter(|v| *v <= 40),
+        surface_color: map.get(SURFACE_COLOR).cloned(),
+        surface_opacity: map
+            .get(SURFACE_OPACITY)
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|v| (45..=95).contains(v)),
         keybindings: map.get(KEYBINDINGS).cloned(),
     };
     Ok(settings)
@@ -318,6 +325,19 @@ pub fn update_settings(settings: Settings) -> Result<()> {
             Some(bg_blur.min(40).to_string()),
         );
     }
+    if let Some(surface_color) = settings.surface_color {
+        let trimmed = surface_color.trim().to_string();
+        map.insert(
+            SURFACE_COLOR.to_string(),
+            if trimmed.is_empty() { None } else { Some(trimmed) },
+        );
+    }
+    if let Some(surface_opacity) = settings.surface_opacity {
+        map.insert(
+            SURFACE_OPACITY.to_string(),
+            Some(surface_opacity.clamp(45, 95).to_string()),
+        );
+    }
     if let Some(kb) = settings.keybindings {
         let trimmed = kb.trim().to_string();
         map.insert(
@@ -393,6 +413,7 @@ fn sanitize_imported_settings(mut incoming: Settings) -> Settings {
     });
     incoming.background_dim = incoming.background_dim.map(|v| v.min(90));
     incoming.background_blur = incoming.background_blur.map(|v| v.min(40));
+    incoming.surface_opacity = incoming.surface_opacity.map(|v| v.clamp(45, 95));
     // Never import/overwrite local PIN secrets from backup files
     incoming.pin_lock_enabled = None;
     incoming.app_pin_hash = None;
