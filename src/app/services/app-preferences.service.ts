@@ -237,6 +237,99 @@ export function resolveAccentTheme(accentColor?: string): Omit<AccentPreset, 'id
   return ACCENT_PRESETS[0];
 }
 
+export type BackgroundMode = 'color' | 'image';
+
+export type BackgroundColorPresetId =
+  | 'obsidian'
+  | 'pitch-black'
+  | 'charcoal'
+  | 'midnight-navy'
+  | 'warm-espresso'
+  | 'forest-night'
+  | 'burgundy-dusk'
+  | 'deep-plum';
+
+export interface BackgroundColorPreset {
+  id: BackgroundColorPresetId;
+  label: string;
+  color: string;
+  glow: string;
+}
+
+export const BACKGROUND_COLOR_PRESETS: BackgroundColorPreset[] = [
+  { id: 'obsidian', label: 'Obsidian', color: '#09090b', glow: '#141418' },
+  { id: 'pitch-black', label: 'Pure Black', color: '#000000', glow: '#000000' },
+  { id: 'charcoal', label: 'Charcoal', color: '#141518', glow: '#202227' },
+  { id: 'midnight-navy', label: 'Midnight Navy', color: '#0b111e', glow: '#162238' },
+  { id: 'warm-espresso', label: 'Warm Espresso', color: '#15100e', glow: '#261c18' },
+  { id: 'forest-night', label: 'Forest Night', color: '#0b1410', glow: '#15271f' },
+  { id: 'burgundy-dusk', label: 'Burgundy Dusk', color: '#170b10', glow: '#2b141d' },
+  { id: 'deep-plum', label: 'Deep Plum', color: '#130e1a', glow: '#231930' },
+];
+
+export type BackgroundImagePresetId =
+  | 'obsidian-waves'
+  | 'aurora-dusk'
+  | 'crimson-velvet'
+  | 'warm-horizon';
+
+export interface BackgroundImagePreset {
+  id: BackgroundImagePresetId;
+  label: string;
+  url: string;
+}
+
+export const BACKGROUND_IMAGE_PRESETS: BackgroundImagePreset[] = [
+  { id: 'obsidian-waves', label: 'Obsidian Waves', url: 'assets/backgrounds/obsidian-waves.svg' },
+  { id: 'aurora-dusk', label: 'Aurora Dusk', url: 'assets/backgrounds/aurora-dusk.svg' },
+  { id: 'crimson-velvet', label: 'Crimson Velvet', url: 'assets/backgrounds/crimson-velvet.svg' },
+  { id: 'warm-horizon', label: 'Warm Horizon', url: 'assets/backgrounds/warm-horizon.svg' },
+];
+
+export interface ResolvedBackgroundState {
+  mode: BackgroundMode;
+  ambientEnabled: boolean;
+  baseColor: string;
+  glowColor: string;
+  imageUrl: string | null;
+  dimOpacity: number;
+  blurPx: number;
+  isCustomImage: boolean;
+}
+
+export const DEFAULT_BACKGROUND_STATE: ResolvedBackgroundState = {
+  mode: 'color',
+  ambientEnabled: true,
+  baseColor: '#09090b',
+  glowColor: '#141418',
+  imageUrl: null,
+  dimOpacity: 0.55,
+  blurPx: 8,
+  isCustomImage: false,
+};
+
+export function resolveBackgroundColorTheme(value?: string): {
+  id: string;
+  label: string;
+  color: string;
+  glow: string;
+} {
+  const preset = BACKGROUND_COLOR_PRESETS.find((p) => p.id === value);
+  if (preset) return preset;
+
+  const customHex = normalizeHexColor(value);
+  if (customHex) {
+    return {
+      id: customHex,
+      label: 'Custom',
+      color: customHex,
+      glow: customHex === '#000000' ? '#000000' : getHoverHexColor(customHex),
+    };
+  }
+
+  return BACKGROUND_COLOR_PRESETS[0];
+}
+
 export type ShortcutActionId =
   | 'togglePlay'
   | 'seekBack'
@@ -296,8 +389,11 @@ export class AppPreferencesService {
   private unlistenSettingsUpdated?: UnlistenFn;
   private unlistenRequestOverlayPrefs?: UnlistenFn;
   private initPromise: Promise<void> | null = null;
+  private customBackgroundDataUrl: string | null | undefined = undefined;
+  private loadingCustomBackground = false;
 
   public isLocked$ = new BehaviorSubject<boolean>(false);
+  public backgroundState$ = new BehaviorSubject<ResolvedBackgroundState>(DEFAULT_BACKGROUND_STATE);
 
   constructor() {
     void this.init();
@@ -357,6 +453,96 @@ export class AppPreferencesService {
     root.setProperty('--lh-accent-soft', preset.soft);
     root.setProperty('--lh-accent-border', preset.border);
     root.setProperty('--lh-accent-contrast', getContrastTextColor(preset.color));
+
+    this.applyBackgroundState(settings);
+  }
+
+  public setCustomBackgroundDataUrl(dataUrl: string | null): void {
+    this.customBackgroundDataUrl = dataUrl;
+    this.applyBackgroundState(this.currentSettings);
+  }
+
+  public async ensureCustomBackgroundLoaded(): Promise<string | null> {
+    if (this.customBackgroundDataUrl !== undefined) {
+      return this.customBackgroundDataUrl;
+    }
+    if (this.loadingCustomBackground) {
+      return null;
+    }
+    this.loadingCustomBackground = true;
+    try {
+      const dataUrl = await invoke<string | null>('get_background_image_data');
+      this.customBackgroundDataUrl = dataUrl ?? null;
+      this.applyBackgroundState(this.currentSettings);
+      return this.customBackgroundDataUrl;
+    } catch {
+      this.customBackgroundDataUrl = null;
+      return null;
+    } finally {
+      this.loadingCustomBackground = false;
+    }
+  }
+
+  private applyBackgroundState(settings: Settings): void {
+    const mode: BackgroundMode = settings?.background_mode === 'image' ? 'image' : 'color';
+    const ambientEnabled =
+      typeof settings?.ambient_lighting === 'boolean' ? settings.ambient_lighting : true;
+    const bgTheme = resolveBackgroundColorTheme(settings?.background_color);
+    const dimPct =
+      typeof settings?.background_dim === 'number'
+        ? Math.max(0, Math.min(90, settings.background_dim))
+        : 55;
+    const blurPx =
+      typeof settings?.background_blur === 'number'
+        ? Math.max(0, Math.min(40, settings.background_blur))
+        : 8;
+
+    let imageUrl: string | null = null;
+    let isCustomImage = false;
+    if (mode === 'image') {
+      if (settings?.background_image === 'custom') {
+        isCustomImage = true;
+        if (this.customBackgroundDataUrl === undefined) {
+          void this.ensureCustomBackgroundLoaded();
+          imageUrl = BACKGROUND_IMAGE_PRESETS[0].url;
+        } else {
+          imageUrl = this.customBackgroundDataUrl || BACKGROUND_IMAGE_PRESETS[0].url;
+        }
+      } else {
+        const imgPreset =
+          BACKGROUND_IMAGE_PRESETS.find((p) => p.id === settings?.background_image) ||
+          BACKGROUND_IMAGE_PRESETS[0];
+        imageUrl = imgPreset.url;
+      }
+    }
+
+    const baseColor = mode === 'color' ? bgTheme.color : '#090a0d';
+    document.documentElement.style.setProperty('--lh-bg-base', baseColor);
+
+    const next: ResolvedBackgroundState = {
+      mode,
+      ambientEnabled,
+      baseColor,
+      glowColor: mode === 'color' ? bgTheme.glow : DEFAULT_BACKGROUND_STATE.glowColor,
+      imageUrl,
+      dimOpacity: dimPct / 100,
+      blurPx,
+      isCustomImage,
+    };
+
+    const prev = this.backgroundState$.value;
+    if (
+      prev.mode !== next.mode ||
+      prev.ambientEnabled !== next.ambientEnabled ||
+      prev.baseColor !== next.baseColor ||
+      prev.glowColor !== next.glowColor ||
+      prev.imageUrl !== next.imageUrl ||
+      prev.dimOpacity !== next.dimOpacity ||
+      prev.blurPx !== next.blurPx ||
+      prev.isCustomImage !== next.isCustomImage
+    ) {
+      this.backgroundState$.next(next);
+    }
   }
 
   public emitOverlayPreferences(): void {

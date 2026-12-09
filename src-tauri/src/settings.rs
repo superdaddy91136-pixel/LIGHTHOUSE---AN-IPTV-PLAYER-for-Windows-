@@ -1,8 +1,10 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use directories::UserDirs;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use directories::{ProjectDirs, UserDirs};
 
 use crate::{
     sql,
@@ -41,6 +43,12 @@ pub const HTTP_PROXY: &str = "httpProxy";
 pub const OVERLAY_GLASS_BLUR: &str = "overlayGlassBlur";
 pub const OVERLAY_GLASS_OPACITY: &str = "overlayGlassOpacity";
 pub const ACCENT_COLOR: &str = "accentColor";
+pub const BACKGROUND_MODE: &str = "backgroundMode";
+pub const AMBIENT_LIGHTING: &str = "ambientLighting";
+pub const BACKGROUND_COLOR: &str = "backgroundColor";
+pub const BACKGROUND_IMAGE: &str = "backgroundImage";
+pub const BACKGROUND_DIM: &str = "backgroundDim";
+pub const BACKGROUND_BLUR: &str = "backgroundBlur";
 pub const KEYBINDINGS: &str = "keybindings";
 pub const MAIN_WINDOW_STATE: &str = "main_window_state";
 
@@ -97,6 +105,24 @@ pub fn get_settings() -> Result<Settings> {
             .and_then(|s| s.parse::<u8>().ok())
             .filter(|v| (40..=100).contains(v)),
         accent_color: map.get(ACCENT_COLOR).cloned(),
+        background_mode: map.get(BACKGROUND_MODE).map(|v| {
+            if v == "image" {
+                "image".to_string()
+            } else {
+                "color".to_string()
+            }
+        }),
+        ambient_lighting: map.get(AMBIENT_LIGHTING).and_then(|s| s.parse().ok()),
+        background_color: map.get(BACKGROUND_COLOR).cloned(),
+        background_image: map.get(BACKGROUND_IMAGE).cloned(),
+        background_dim: map
+            .get(BACKGROUND_DIM)
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|v| *v <= 90),
+        background_blur: map
+            .get(BACKGROUND_BLUR)
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|v| *v <= 40),
         keybindings: map.get(KEYBINDINGS).cloned(),
     };
     Ok(settings)
@@ -259,6 +285,39 @@ pub fn update_settings(settings: Settings) -> Result<()> {
             if trimmed.is_empty() { None } else { Some(trimmed) },
         );
     }
+    if let Some(mode) = settings.background_mode {
+        let valid = match mode.as_str() {
+            "image" => "image".to_string(),
+            _ => "color".to_string(),
+        };
+        map.insert(BACKGROUND_MODE.to_string(), Some(valid));
+    }
+    if let Some(ambient) = settings.ambient_lighting {
+        map.insert(AMBIENT_LIGHTING.to_string(), Some(ambient.to_string()));
+    }
+    if let Some(bg_color) = settings.background_color {
+        let trimmed = bg_color.trim().to_string();
+        map.insert(
+            BACKGROUND_COLOR.to_string(),
+            if trimmed.is_empty() { None } else { Some(trimmed) },
+        );
+    }
+    if let Some(bg_image) = settings.background_image {
+        let trimmed = bg_image.trim().to_string();
+        map.insert(
+            BACKGROUND_IMAGE.to_string(),
+            if trimmed.is_empty() { None } else { Some(trimmed) },
+        );
+    }
+    if let Some(bg_dim) = settings.background_dim {
+        map.insert(BACKGROUND_DIM.to_string(), Some(bg_dim.min(90).to_string()));
+    }
+    if let Some(bg_blur) = settings.background_blur {
+        map.insert(
+            BACKGROUND_BLUR.to_string(),
+            Some(bg_blur.min(40).to_string()),
+        );
+    }
     if let Some(kb) = settings.keybindings {
         let trimmed = kb.trim().to_string();
         map.insert(
@@ -325,6 +384,15 @@ fn sanitize_imported_settings(mut incoming: Settings) -> Settings {
         .filter(|v| matches!(v, 0 | 12 | 24 | 48));
     incoming.overlay_glass_blur = incoming.overlay_glass_blur.map(|v| v.min(120));
     incoming.overlay_glass_opacity = incoming.overlay_glass_opacity.map(|v| v.clamp(40, 100));
+    incoming.background_mode = incoming.background_mode.map(|v| {
+        if v == "image" {
+            "image".to_string()
+        } else {
+            "color".to_string()
+        }
+    });
+    incoming.background_dim = incoming.background_dim.map(|v| v.min(90));
+    incoming.background_blur = incoming.background_blur.map(|v| v.min(40));
     // Never import/overwrite local PIN secrets from backup files
     incoming.pin_lock_enabled = None;
     incoming.app_pin_hash = None;
@@ -479,4 +547,118 @@ pub fn save_window_state(state: &WindowBoundsState) -> Result<()> {
 
 pub fn clear_window_state() -> Result<()> {
     sql::set_setting_value(MAIN_WINDOW_STATE, None)
+}
+
+fn get_background_dir() -> Result<PathBuf> {
+    let dirs = ProjectDirs::from("dev", "fredol", "open-tv")
+        .context("Failed to resolve application data directory")?;
+    let bg_dir = dirs.data_dir().join("backgrounds");
+    if !bg_dir.exists() {
+        std::fs::create_dir_all(&bg_dir).with_context(|| {
+            format!(
+                "Failed to create backgrounds directory '{}'",
+                bg_dir.display()
+            )
+        })?;
+    }
+    Ok(bg_dir)
+}
+
+fn image_mime_for_ext(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+fn find_custom_background_file(bg_dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(bg_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_custom = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem == "custom_bg");
+        if is_custom
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .and_then(image_mime_for_ext)
+                .is_some()
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn encode_image_as_data_url(path: &Path) -> Result<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .context("Background image has no extension")?;
+    let mime = image_mime_for_ext(ext)
+        .context("Unsupported background image format (use PNG, JPG, WEBP, GIF, BMP, or AVIF)")?;
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("Failed to read background image '{}'", path.display()))?;
+    Ok(format!("data:{};base64,{}", mime, BASE64.encode(bytes)))
+}
+
+pub fn clear_background_image() -> Result<()> {
+    let bg_dir = get_background_dir()?;
+    if let Ok(entries) = std::fs::read_dir(&bg_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|stem| stem == "custom_bg")
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn import_background_image(source_path: String) -> Result<String> {
+    const MAX_BG_BYTES: u64 = 15 * 1024 * 1024;
+    let src = PathBuf::from(source_path.trim());
+    if !src.is_file() {
+        bail!("Selected background image file does not exist");
+    }
+    let meta = std::fs::metadata(&src).context("Failed to inspect selected image file")?;
+    if meta.len() > MAX_BG_BYTES {
+        bail!("Background image must be 15 MB or smaller");
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| image_mime_for_ext(e).is_some())
+        .context("Unsupported image format (choose PNG, JPG, WEBP, GIF, BMP, or AVIF)")?;
+
+    clear_background_image()?;
+    let bg_dir = get_background_dir()?;
+    let dest = bg_dir.join(format!("custom_bg.{}", ext));
+    std::fs::copy(&src, &dest)
+        .with_context(|| format!("Failed to copy background image to '{}'", dest.display()))?;
+    encode_image_as_data_url(&dest)
+}
+
+pub fn get_background_image_data() -> Result<Option<String>> {
+    let bg_dir = get_background_dir()?;
+    let Some(path) = find_custom_background_file(&bg_dir) else {
+        return Ok(None);
+    };
+    Ok(Some(encode_image_as_data_url(&path)?))
 }

@@ -28,6 +28,12 @@ export class Settings {
   overlay_glass_blur?: number;
   overlay_glass_opacity?: number;
   accent_color?: string;
+  background_mode?: string;
+  ambient_lighting?: boolean;
+  background_color?: string;
+  background_image?: string;
+  background_dim?: number;
+  background_blur?: number;
   keybindings?: string;
 }
 

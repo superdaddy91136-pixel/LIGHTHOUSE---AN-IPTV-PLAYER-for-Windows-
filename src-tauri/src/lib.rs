@@ -57,6 +57,9 @@ pub fn run() {
             set_remembered_volume,
             export_settings_backup,
             import_settings_backup,
+            import_background_image,
+            get_background_image_data,
+            clear_background_image,
             get_storage_stats,
             get_profile_counts,
             search,
@@ -338,6 +341,21 @@ fn export_settings_backup(path: String, startup_page: Option<String>) -> Result<
 #[tauri::command(async)]
 fn import_settings_backup(path: String) -> Result<types::BackupRestoreSummary, String> {
     settings::import_settings_backup(path).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn import_background_image(path: String) -> Result<String, String> {
+    settings::import_background_image(path).map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn get_background_image_data() -> Result<Option<String>, String> {
+    settings::get_background_image_data().map_err(map_err_frontend)
+}
+
+#[tauri::command(async)]
+fn clear_background_image() -> Result<(), String> {
+    settings::clear_background_image().map_err(map_err_frontend)
 }
 
 #[tauri::command(async)]

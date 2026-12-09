@@ -1,17 +1,32 @@
-<div class="ambient-viewport" aria-hidden="true">
-  <!-- Deep obsidian base -->
-  <div class="ambient-base"></div>
+<div
+  class="ambient-viewport"
+  [class.mode-color]="bgState.mode === 'color'"
+  [class.mode-image]="bgState.mode === 'image'"
+  aria-hidden="true">
+  <!-- Base color / gradient -->
+  <div class="ambient-base" [style.background]="colorBaseBackground"></div>
 
-  <!-- Crossfading Stage A -->
-  <div #stageA class="ambient-stage" [class.active]="activeLayer === 'A'">
+  <!-- Background image layer (Image mode) -->
+  <div class="ambient-image-layer" *ngIf="bgState.mode === 'image' && bgState.imageUrl">
+    <img
+      class="ambient-image"
+      [src]="bgState.imageUrl"
+      [class.is-blurred]="bgState.blurPx > 0"
+      [style.filter]="imageFilter"
+      alt="" />
+    <div class="ambient-image-dim" [style.opacity]="bgState.dimOpacity"></div>
+  </div>
+
+  <!-- Crossfading Stage A (Dynamic Ambient Glow over active base/wallpaper) -->
+  <div #stageA class="ambient-stage" [class.active]="showAmbientGlow && activeLayer === 'A'">
     <div class="ambient-glow glow-primary"></div>
     <div class="ambient-glow glow-secondary"></div>
     <div class="ambient-glow glow-tertiary"></div>
     <div class="ambient-glow glow-center"></div>
   </div>
 
-  <!-- Crossfading Stage B -->
-  <div #stageB class="ambient-stage" [class.active]="activeLayer === 'B'">
+  <!-- Crossfading Stage B (Dynamic Ambient Glow over active base/wallpaper) -->
+  <div #stageB class="ambient-stage" [class.active]="showAmbientGlow && activeLayer === 'B'">
     <div class="ambient-glow glow-primary"></div>
     <div class="ambient-glow glow-secondary"></div>
     <div class="ambient-glow glow-tertiary"></div>

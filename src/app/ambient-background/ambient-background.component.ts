@@ -14,6 +14,11 @@ import {
   AmbientPalette,
   DEFAULT_FALLBACK_PALETTE,
 } from '../services/ambient-background.service';
+import {
+  AppPreferencesService,
+  DEFAULT_BACKGROUND_STATE,
+  ResolvedBackgroundState,
+} from '../services/app-preferences.service';
 
 @Component({
   selector: 'app-ambient-background',
@@ -26,19 +31,27 @@ export class AmbientBackgroundComponent implements OnInit, AfterViewInit, OnDest
   @ViewChild('stageB', { static: false }) stageB?: ElementRef<HTMLDivElement>;
 
   public activeLayer: 'A' | 'B' = 'A';
+  public hasArtworkPalette = false;
+  public bgState: ResolvedBackgroundState = DEFAULT_BACKGROUND_STATE;
   private isInitialized = false;
   private pendingPalette: AmbientPalette = DEFAULT_FALLBACK_PALETTE;
   private currentPaletteKey = '';
   private sub?: Subscription;
+  private bgSub?: Subscription;
 
   constructor(
     private ambientService: AmbientBackgroundService,
+    private appPreferences: AppPreferencesService,
     private cdr: ChangeDetectorRef
   ) {}
 
   ngOnInit(): void {
     this.sub = this.ambientService.currentPalette$.subscribe((palette) => {
       this.handlePaletteChange(palette);
+    });
+    this.bgSub = this.appPreferences.backgroundState$.subscribe((state) => {
+      this.bgState = state;
+      this.cdr.markForCheck();
     });
   }
 
@@ -51,13 +64,46 @@ export class AmbientBackgroundComponent implements OnInit, AfterViewInit, OnDest
 
   ngOnDestroy(): void {
     this.sub?.unsubscribe();
+    this.bgSub?.unsubscribe();
+  }
+
+  get showAmbientGlow(): boolean {
+    return this.bgState.ambientEnabled && this.hasArtworkPalette;
+  }
+
+  get colorBaseBackground(): string {
+    if (this.bgState.mode !== 'color') {
+      return 'var(--lh-bg-base, #090a0d)';
+    }
+    if (this.bgState.baseColor === this.bgState.glowColor) {
+      return this.bgState.baseColor;
+    }
+    return `radial-gradient(ellipse 90% 70% at 50% 18%, ${this.bgState.glowColor} 0%, ${this.bgState.baseColor} 78%)`;
+  }
+
+  get imageFilter(): string {
+    return this.bgState.blurPx > 0 ? `blur(${this.bgState.blurPx}px)` : 'none';
   }
 
   private handlePaletteChange(palette: AmbientPalette): void {
+    const nextHasArtwork = !palette.isDefault;
+    const artworkChanged = this.hasArtworkPalette !== nextHasArtwork;
+    this.hasArtworkPalette = nextHasArtwork;
+
+    if (!nextHasArtwork) {
+      if (artworkChanged) {
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+
     const key = `${palette.primary.r},${palette.primary.g},${palette.primary.b}_${palette.secondary.r},${palette.secondary.g},${palette.secondary.b}`;
 
     // Prevent redundant transitions
     if (this.currentPaletteKey === key && this.isInitialized) {
+      if (artworkChanged) {
+        this.cdr.markForCheck();
+      }
       return;
     }
     this.currentPaletteKey = key;

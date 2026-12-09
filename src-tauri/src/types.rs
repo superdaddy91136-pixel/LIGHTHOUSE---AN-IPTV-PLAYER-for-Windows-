@@ -165,6 +165,18 @@ pub struct Settings {
     #[serde(default)]
     pub accent_color: Option<String>,
     #[serde(default)]
+    pub background_mode: Option<String>,
+    #[serde(default)]
+    pub ambient_lighting: Option<bool>,
+    #[serde(default)]
+    pub background_color: Option<String>,
+    #[serde(default)]
+    pub background_image: Option<String>,
+    #[serde(default)]
+    pub background_dim: Option<u8>,
+    #[serde(default)]
+    pub background_blur: Option<u8>,
+    #[serde(default)]
     pub keybindings: Option<String>,
 }
 

@@ -22,6 +22,9 @@ import { SourceRefreshProgress } from "../models/sourceRefreshProgress";
 import {
   ACCENT_PRESETS,
   AppPreferencesService,
+  BACKGROUND_COLOR_PRESETS,
+  BACKGROUND_IMAGE_PRESETS,
+  BackgroundMode,
   DEFAULT_KEYBINDINGS,
   normalizeHexColor,
   SHORTCUT_DEFINITIONS,
@@ -55,6 +58,7 @@ export type ResettableSectionId =
   | "network-restream"
   | "network-proxy"
   | "appearance-theme"
+  | "appearance-background"
   | "appearance-glass"
   | "shortcuts-keys"
   | "system-integration";
@@ -166,7 +170,7 @@ export class SettingsComponent {
     network:
       "network sharing local re-streaming http streaming port tcp lan http proxy server",
     appearance:
-      "appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker player overlay glass blur opacity frosted preview",
+      "appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker background wallpaper image ambient obsidian pure black charcoal midnight navy warm espresso forest night deep plum dim blur player overlay glass opacity frosted preview",
     shortcuts:
       "shortcuts keyboard cheat sheet keybindings rebind play pause seek volume mute speed playback faster slower fullscreen stats channels next previous recall screenshot",
     system:
@@ -217,8 +221,12 @@ export class SettingsComponent {
     { value: 48, label: "Every 48 hours (Default)" },
   ];
   readonly accentPresets = ACCENT_PRESETS;
+  readonly backgroundColorPresets = BACKGROUND_COLOR_PRESETS;
+  readonly backgroundImagePresets = BACKGROUND_IMAGE_PRESETS;
   readonly shortcutDefs = SHORTCUT_DEFINITIONS;
   customAccentHex = "#5279a3";
+  customBackgroundColorHex = "#09090b";
+  customBackgroundPreviewUrl: string | null = null;
 
   // TMDB configuration state
   tmdbEnabled: boolean = false;
@@ -250,6 +258,12 @@ export class SettingsComponent {
     overlay_glass_blur: 64,
     overlay_glass_opacity: 80,
     accent_color: "crimson",
+    background_mode: "color",
+    ambient_lighting: true,
+    background_color: "obsidian",
+    background_image: "obsidian-waves",
+    background_dim: 55,
+    background_blur: 8,
     refresh_on_start: false,
     restream_port: 3000,
     zoom: 100,
@@ -577,6 +591,19 @@ export class SettingsComponent {
         this.settings.accent_color = "crimson";
         await this.updateSettings();
         break;
+      case "appearance-background":
+        this.pendingDebouncedSave = false;
+        this.settings.background_mode = "color";
+        this.settings.ambient_lighting = true;
+        this.settings.background_color = "obsidian";
+        this.settings.background_image = "obsidian-waves";
+        this.settings.background_dim = 55;
+        this.settings.background_blur = 8;
+        this.customBackgroundPreviewUrl = null;
+        this.appPreferences.setCustomBackgroundDataUrl(null);
+        void invoke("clear_background_image").catch(() => {});
+        await this.updateSettings();
+        break;
       case "appearance-glass":
         this.pendingDebouncedSave = false;
         this.settings.overlay_glass_blur = 64;
@@ -732,6 +759,41 @@ export class SettingsComponent {
     ) {
       this.settings.accent_color = "crimson";
     }
+    if (
+      this.settings.background_mode !== "color" &&
+      this.settings.background_mode !== "image"
+    ) {
+      this.settings.background_mode = "color";
+    }
+    if (this.settings.ambient_lighting === undefined) {
+      this.settings.ambient_lighting = true;
+    }
+    const normalizedBgCustom = normalizeHexColor(this.settings.background_color);
+    if (normalizedBgCustom) {
+      this.settings.background_color = normalizedBgCustom;
+      this.customBackgroundColorHex = normalizedBgCustom;
+    } else if (
+      !this.settings.background_color ||
+      !BACKGROUND_COLOR_PRESETS.some((p) => p.id === this.settings.background_color)
+    ) {
+      this.settings.background_color = "obsidian";
+    }
+    if (
+      !this.settings.background_image ||
+      (this.settings.background_image !== "custom" &&
+        !BACKGROUND_IMAGE_PRESETS.some((p) => p.id === this.settings.background_image))
+    ) {
+      this.settings.background_image = "obsidian-waves";
+    }
+    if (this.settings.background_dim === undefined) this.settings.background_dim = 55;
+    if (this.settings.background_blur === undefined) this.settings.background_blur = 8;
+    void this.appPreferences.ensureCustomBackgroundLoaded().then((dataUrl) => {
+      this.customBackgroundPreviewUrl = dataUrl;
+      if (!dataUrl && this.settings.background_image === "custom") {
+        this.settings.background_image = "obsidian-waves";
+      }
+      this.cdr.markForCheck();
+    });
     this.keybindingsMap = this.appPreferences.parseKeybindings(this.settings.keybindings);
 
     if (this.settings.refresh_on_start === undefined) this.settings.refresh_on_start = false;
@@ -1000,19 +1062,125 @@ export class SettingsComponent {
   }
 
   onCustomAccentInput(event: Event) {
-    this.applyCustomAccentEvent(event, false);
+    this.applyColorPickerEvent(event, false, (hex) => {
+      this.customAccentHex = hex;
+      this.settings.accent_color = hex;
+    });
   }
 
   onCustomAccentCommit(event: Event) {
-    this.applyCustomAccentEvent(event, true);
+    this.applyColorPickerEvent(event, true, (hex) => {
+      this.customAccentHex = hex;
+      this.settings.accent_color = hex;
+    });
   }
 
-  private applyCustomAccentEvent(event: Event, commitImmediately: boolean) {
+  get isCustomBackgroundColorActive(): boolean {
+    return !!normalizeHexColor(this.settings.background_color);
+  }
+
+  onSelectBackgroundMode(mode: BackgroundMode) {
+    this.pendingDebouncedSave = false;
+    this.settings.background_mode = mode;
+    if (!this.settings.background_color) this.settings.background_color = "obsidian";
+    if (!this.settings.background_image) this.settings.background_image = "obsidian-waves";
+    if (mode === "image" && this.settings.background_image === "custom" && !this.customBackgroundPreviewUrl) {
+      void this.appPreferences.ensureCustomBackgroundLoaded().then((dataUrl) => {
+        if (dataUrl) {
+          this.customBackgroundPreviewUrl = dataUrl;
+        } else {
+          this.settings.background_image = "obsidian-waves";
+        }
+        this.cdr.markForCheck();
+      });
+    }
+    this.appPreferences.applySettings(this.settings, false);
+    void this.updateSettings();
+  }
+
+  onSelectBackgroundColor(colorId: string) {
+    this.pendingDebouncedSave = false;
+    this.settings.background_mode = "color";
+    this.settings.background_color = colorId;
+    this.appPreferences.applySettings(this.settings, false);
+    void this.updateSettings();
+  }
+
+  onCustomBackgroundColorInput(event: Event) {
+    this.applyColorPickerEvent(event, false, (hex) => {
+      this.customBackgroundColorHex = hex;
+      this.settings.background_mode = "color";
+      this.settings.background_color = hex;
+    });
+  }
+
+  onCustomBackgroundColorCommit(event: Event) {
+    this.applyColorPickerEvent(event, true, (hex) => {
+      this.customBackgroundColorHex = hex;
+      this.settings.background_mode = "color";
+      this.settings.background_color = hex;
+    });
+  }
+
+  onSelectBackgroundImage(imageId: string) {
+    this.pendingDebouncedSave = false;
+    this.settings.background_mode = "image";
+    this.settings.background_image = imageId;
+    this.appPreferences.applySettings(this.settings, false);
+    void this.updateSettings();
+  }
+
+  async chooseCustomBackgroundImage() {
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "Choose Background Image",
+        filters: [
+          {
+            name: "Images",
+            extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"],
+          },
+        ],
+      });
+      if (!selected || typeof selected !== "string") return;
+
+      const dataUrl = await invoke<string>("import_background_image", { path: selected });
+      this.customBackgroundPreviewUrl = dataUrl;
+      this.appPreferences.setCustomBackgroundDataUrl(dataUrl);
+      this.pendingDebouncedSave = false;
+      this.settings.background_mode = "image";
+      this.settings.background_image = "custom";
+      this.appPreferences.applySettings(this.settings, false);
+      await this.updateSettings();
+      this.cdr.markForCheck();
+    } catch (err) {
+      console.error("Failed to import background image", err);
+      this.toastr.error(typeof err === "string" ? err : "Failed to load background image");
+    }
+  }
+
+  onBackgroundTuningChange() {
+    this.appPreferences.applySettings(this.settings, false);
+    this.pendingDebouncedSave = true;
+    this.saveDebounced$.next();
+  }
+
+  onAmbientLightingChange() {
+    this.pendingDebouncedSave = false;
+    this.appPreferences.applySettings(this.settings, false);
+    void this.updateSettings();
+  }
+
+  private applyColorPickerEvent(
+    event: Event,
+    commitImmediately: boolean,
+    assignValue: (hex: string) => void,
+  ) {
     const raw = (event.target as HTMLInputElement | null)?.value;
     const normalized = normalizeHexColor(raw);
     if (!normalized) return;
-    this.customAccentHex = normalized;
-    this.settings.accent_color = normalized;
+    assignValue(normalized);
     if (commitImmediately) {
       this.pendingDebouncedSave = false;
       void this.updateSettings();

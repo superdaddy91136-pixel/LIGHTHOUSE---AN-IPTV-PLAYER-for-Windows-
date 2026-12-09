@@ -44,7 +44,7 @@ app-home .live-tv-sidebar{
   max-height: 100%;
   display: flex;
   flex-direction: column;
-  background: rgba(18, 22, 30, 0.78);
+  background: rgba(14, 14, 17, 0.72);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   transform: translateZ(0);
@@ -499,7 +499,7 @@ app-home .live-tv-content{
   max-height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  background: rgba(18, 22, 30, 0.78);
+  background: rgba(14, 14, 17, 0.72);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   transform: translateZ(0);

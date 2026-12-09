@@ -1005,7 +1005,7 @@
       <div class="settings-category" [hidden]="activeCategory !== 'appearance'">
         <div class="category-header">
           <h2 class="category-title">Appearance &amp; Glass</h2>
-          <p class="category-subtitle">Accent theme colors and player overlay frosted glass tuning</p>
+          <p class="category-subtitle">Accent theme colors, app background, and player overlay frosted glass tuning</p>
         </div>
 
         <div class="settings-section" [hidden]="!matchesSearch('appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker')">
@@ -1051,6 +1051,182 @@
                     <span class="accent-custom-hex" *ngIf="isCustomAccentActive">{{ customAccentHex }}</span>
                   </label>
                 </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section" [hidden]="!matchesSearch('appearance background wallpaper image color ambient obsidian pure black charcoal midnight navy warm espresso forest night burgundy deep plum dim blur')">
+          <div class="section-header-row">
+            <h3 class="section-title">App Background</h3>
+            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('appearance-background')">
+              Reset section to default
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item accent-setting-item">
+              <div class="setting-meta">
+                <span class="setting-title">Background Style</span>
+                <p class="setting-hint">Choose a solid dark color or a wallpaper image across the app</p>
+              </div>
+              <div class="setting-control">
+                <div class="accent-swatch-row">
+                  <button
+                    type="button"
+                    class="accent-swatch-btn"
+                    [class.active]="settings.background_mode === 'color'"
+                    (click)="onSelectBackgroundMode('color')">
+                    <span>Solid Color</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="accent-swatch-btn"
+                    [class.active]="settings.background_mode === 'image'"
+                    (click)="onSelectBackgroundMode('image')">
+                    <span>Wallpaper Image</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-item accent-setting-item" *ngIf="settings.background_mode === 'color'">
+              <div class="setting-meta">
+                <span class="setting-title">Background Color</span>
+                <p class="setting-hint">Dark and neutral bases keep frosted cards and white text readable everywhere</p>
+              </div>
+              <div class="setting-control">
+                <div class="accent-swatch-row">
+                  <button
+                    *ngFor="let bgPreset of backgroundColorPresets"
+                    type="button"
+                    class="accent-swatch-btn"
+                    [class.active]="settings.background_color === bgPreset.id"
+                    (click)="onSelectBackgroundColor(bgPreset.id)">
+                    <span class="accent-swatch-dot bg-swatch-dot" [style.background]="bgPreset.color"></span>
+                    <span>{{ bgPreset.label }}</span>
+                  </button>
+                  <label
+                    class="accent-swatch-btn accent-custom-btn"
+                    [class.active]="isCustomBackgroundColorActive"
+                    title="Pick a custom background color">
+                    <input
+                      type="color"
+                      class="accent-custom-color-input"
+                      [value]="customBackgroundColorHex"
+                      (input)="onCustomBackgroundColorInput($event)"
+                      (change)="onCustomBackgroundColorCommit($event)"
+                      aria-label="Custom background color" />
+                    <span
+                      class="accent-swatch-dot accent-custom-dot"
+                      [class.has-custom]="isCustomBackgroundColorActive"
+                      [style.background]="isCustomBackgroundColorActive ? customBackgroundColorHex : null"></span>
+                    <span>Custom</span>
+                    <span class="accent-custom-hex" *ngIf="isCustomBackgroundColorActive">{{ customBackgroundColorHex }}</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <ng-container *ngIf="settings.background_mode === 'image'">
+              <div class="setting-item accent-setting-item">
+                <div class="setting-meta">
+                  <span class="setting-title">Wallpaper</span>
+                  <p class="setting-hint">Pick a built-in atmospheric wallpaper or import your own image file</p>
+                </div>
+                <div class="setting-control">
+                  <div class="bg-image-grid">
+                    <button
+                      *ngFor="let imgPreset of backgroundImagePresets"
+                      type="button"
+                      class="bg-image-card"
+                      [class.active]="settings.background_image === imgPreset.id"
+                      (click)="onSelectBackgroundImage(imgPreset.id)">
+                      <img class="bg-image-thumb" [src]="imgPreset.url" [alt]="imgPreset.label" />
+                      <span class="bg-image-label">{{ imgPreset.label }}</span>
+                    </button>
+
+                    <button
+                      *ngIf="customBackgroundPreviewUrl"
+                      type="button"
+                      class="bg-image-card"
+                      [class.active]="settings.background_image === 'custom'"
+                      (click)="onSelectBackgroundImage('custom')">
+                      <img class="bg-image-thumb" [src]="customBackgroundPreviewUrl" alt="Custom wallpaper" />
+                      <span class="bg-image-label">Custom</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="bg-image-card bg-image-upload-card"
+                      (click)="chooseCustomBackgroundImage()">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="17 8 12 3 7 8" />
+                        <line x1="12" y1="3" x2="12" y2="15" />
+                      </svg>
+                      <span class="bg-image-label">{{ customBackgroundPreviewUrl ? 'Replace Image…' : 'Choose Image…' }}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-item">
+                <div class="setting-meta">
+                  <label class="setting-title" for="bgDimSlider">Wallpaper Dimming</label>
+                  <p class="setting-hint">Darkens bright wallpapers so text, posters, and glass panels stay legible</p>
+                </div>
+                <div class="setting-control">
+                  <div class="modern-slider-wrapper">
+                    <input
+                      id="bgDimSlider"
+                      type="range"
+                      class="modern-range"
+                      min="0"
+                      max="90"
+                      step="5"
+                      [(ngModel)]="settings.background_dim"
+                      (ngModelChange)="onBackgroundTuningChange()" />
+                    <span class="slider-badge">{{ settings.background_dim }}%</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-item">
+                <div class="setting-meta">
+                  <label class="setting-title" for="bgBlurSlider">Wallpaper Blur</label>
+                  <p class="setting-hint">Softens sharp photo details behind the UI</p>
+                </div>
+                <div class="setting-control">
+                  <div class="modern-slider-wrapper">
+                    <input
+                      id="bgBlurSlider"
+                      type="range"
+                      class="modern-range"
+                      min="0"
+                      max="40"
+                      step="2"
+                      [(ngModel)]="settings.background_blur"
+                      (ngModelChange)="onBackgroundTuningChange()" />
+                    <span class="slider-badge">{{ settings.background_blur }}px</span>
+                  </div>
+                </div>
+              </div>
+            </ng-container>
+
+            <div class="setting-item">
+              <div class="setting-meta">
+                <label class="setting-title" for="ambientLightingSwitch">Dynamic Ambient Glow</label>
+                <p class="setting-hint">Blends subtle artwork colors from Home hero banners and detail pages over your background</p>
+              </div>
+              <div class="setting-control">
+                <label class="modern-toggle" for="ambientLightingSwitch">
+                  <input
+                    id="ambientLightingSwitch"
+                    type="checkbox"
+                    [(ngModel)]="settings.ambient_lighting"
+                    (ngModelChange)="onAmbientLightingChange()" />
+                  <span class="toggle-slider"></span>
+                </label>
               </div>
             </div>
           </div>

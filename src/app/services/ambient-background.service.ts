@@ -17,10 +17,10 @@ export interface AmbientPalette {
 }
 
 export const DEFAULT_FALLBACK_PALETTE: AmbientPalette = {
-  primary: { r: 24, g: 32, b: 46 },    // Elegant deep slate-navy
-  secondary: { r: 18, g: 24, b: 36 },  // Deep indigo charcoal
-  tertiary: { r: 14, g: 18, b: 26 },   // Subtle obsidian dusk
-  base: '#07080c',
+  primary: { r: 26, g: 27, b: 32 },    // Neutral dark obsidian
+  secondary: { r: 20, g: 21, b: 25 },  // Deep charcoal slate
+  tertiary: { r: 15, g: 16, b: 19 },   // Subtle neutral dusk
+  base: '#090a0d',
   isDefault: true,
 };
 
