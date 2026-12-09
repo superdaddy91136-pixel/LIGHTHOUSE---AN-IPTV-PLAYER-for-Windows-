@@ -14,7 +14,11 @@
   justify-content: center;
   padding: 18px 8px;
   box-sizing: border-box;
-  background: rgba(255, 255, 255, 0.08);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.09) 0%,
+    rgba(255, 255, 255, 0.07) 100%
+  ), rgba(10, 11, 14, var(--lh-nav-scrim, 0));
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -23,6 +27,7 @@
   z-index: 990;
   user-select: none;
   overflow: visible;
+  transition: background-color 0.4s ease;
 }
 
 .nav-tabs-group {
@@ -64,13 +69,13 @@
 
 .nav-tab-btn.active {
   color: var(--lh-accent, #ff5b7c);
-  background: transparent;
+  background: radial-gradient(circle, var(--lh-nav-active-halo, transparent) 0%, transparent 72%);
   border: none;
   box-shadow: none;
 }
 
 .nav-tab-btn.active:hover {
-  background: transparent;
+  background: radial-gradient(circle, var(--lh-nav-active-halo, transparent) 0%, transparent 72%);
 }
 
 .nav-tab-btn.active .tab-icon {
@@ -99,6 +104,7 @@
   display: block;
   flex-shrink: 0;
   color: #ffffff;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, var(--lh-nav-icon-shadow, 0.28)));
   transition: transform 0.2s ease, filter 0.2s ease;
 }
 

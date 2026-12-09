@@ -14,6 +14,10 @@ export interface AmbientPalette {
   base: string;
   sourceUrl?: string;
   isDefault?: boolean;
+  navRegion?: {
+    avgRgb: RgbColor;
+    luminance: number;
+  };
 }
 
 export const DEFAULT_FALLBACK_PALETTE: AmbientPalette = {
@@ -190,7 +194,7 @@ export class AmbientBackgroundService {
 
           ctx.drawImage(img, 0, 0, w, h);
           const imgData = ctx.getImageData(0, 0, w, h);
-          const palette = this.computePaletteFromPixels(imgData.data, url);
+          const palette = this.computePaletteFromPixels(imgData.data, url, w, h);
           resolve(palette);
         } catch {
           // CORS security error or decode failure: gracefully fallback
@@ -211,11 +215,20 @@ export class AmbientBackgroundService {
   /**
    * Processes raw RGBA pixel data to find vibrant, atmospheric primary, secondary, and tertiary colors.
    */
-  private computePaletteFromPixels(data: Uint8ClampedArray, sourceUrl: string): AmbientPalette {
+  private computePaletteFromPixels(
+    data: Uint8ClampedArray,
+    sourceUrl: string,
+    width = 48,
+    height = 27,
+  ): AmbientPalette {
     const buckets = new Map<string, ColorBucket>();
     let totalEligible = 0;
     let fallbackR = 0, fallbackG = 0, fallbackB = 0;
     let fallbackCount = 0;
+    let navR = 0, navG = 0, navB = 0, navLumSum = 0, navBrightCount = 0, navCount = 0;
+    const navMaxX = Math.max(1, Math.ceil(width * 0.18));
+    const navMinY = Math.floor(height * 0.15);
+    const navMaxY = Math.ceil(height * 0.85);
 
     const totalPixels = data.length / 4;
     for (let i = 0; i < data.length; i += 4) {
@@ -225,6 +238,19 @@ export class AmbientBackgroundService {
       const a = data[i + 3];
 
       if (a < 128) continue;
+
+      const pxIndex = i / 4;
+      const x = pxIndex % width;
+      const y = Math.floor(pxIndex / width);
+      if (x < navMaxX && y >= navMinY && y <= navMaxY) {
+        const pxLum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+        navR += r;
+        navG += g;
+        navB += b;
+        navLumSum += pxLum;
+        if (pxLum > 0.52) navBrightCount++;
+        navCount++;
+      }
 
       const [h, s, l] = this.rgbToHsl(r, g, b);
 
@@ -260,6 +286,21 @@ export class AmbientBackgroundService {
       totalEligible++;
     }
 
+    const navRegion =
+      navCount > 0
+        ? {
+            avgRgb: {
+              r: Math.round(navR / navCount),
+              g: Math.round(navG / navCount),
+              b: Math.round(navB / navCount),
+            },
+            luminance: Math.min(
+              1,
+              Math.max(navLumSum / navCount, (navBrightCount / navCount) * 0.72),
+            ),
+          }
+        : undefined;
+
     // If artwork is monochrome / black & white, buckets with s >= 0.15 might be empty
     if (totalEligible < 25 && fallbackCount > 0) {
       const avgR = Math.round(fallbackR / fallbackCount);
@@ -272,6 +313,7 @@ export class AmbientBackgroundService {
         tertiary: this.tuneColor({ r: avgR - 6, g: avgG, b: avgB + 8 }, 0.16, 0.16),
         base: '#07080c',
         sourceUrl,
+        navRegion,
       };
     }
 
@@ -341,6 +383,7 @@ export class AmbientBackgroundService {
       base: '#07080c',
       sourceUrl,
       isDefault: false,
+      navRegion,
     };
   }
 

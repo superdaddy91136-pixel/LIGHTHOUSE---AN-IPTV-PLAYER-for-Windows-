@@ -474,6 +474,7 @@ export class AppPreferencesService {
   private loadingCustomBackground = false;
 
   public isLocked$ = new BehaviorSubject<boolean>(false);
+  public accentHex$ = new BehaviorSubject<string>(ACCENT_PRESETS[0].color);
   public backgroundState$ = new BehaviorSubject<ResolvedBackgroundState>(DEFAULT_BACKGROUND_STATE);
 
   constructor() {
@@ -534,6 +535,9 @@ export class AppPreferencesService {
     root.setProperty('--lh-accent-soft', preset.soft);
     root.setProperty('--lh-accent-border', preset.border);
     root.setProperty('--lh-accent-contrast', getContrastTextColor(preset.color));
+    if (this.accentHex$.value !== preset.color) {
+      this.accentHex$.next(preset.color);
+    }
 
     this.applyBackgroundState(settings);
     this.applySurfaceTheme(settings);

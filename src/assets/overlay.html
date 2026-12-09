@@ -6865,7 +6865,7 @@
               <span class="ep-title">${escapeHtml(displayTitle)}</span>
               <div class="ep-badges">
                 ${isCurrent ? '<span class="ep-playing-badge">PLAYING</span>' : ''}
-                ${ep.isWatched ? '<span class="ep-watched-label">✓ Watched</span>' : ''}
+                ${!isCurrent && ep.isWatched ? '<span class="ep-watched-label">✓ Watched</span>' : ''}
               </div>
             </div>
           `;
