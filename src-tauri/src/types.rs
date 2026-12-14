@@ -151,6 +151,8 @@ pub struct Settings {
     #[serde(default)]
     pub remember_window_state: Option<bool>,
     #[serde(default)]
+    pub app_fullscreen: Option<bool>,
+    #[serde(default)]
     pub clear_history_on_exit: Option<bool>,
     #[serde(default)]
     pub pin_lock_enabled: Option<bool>,

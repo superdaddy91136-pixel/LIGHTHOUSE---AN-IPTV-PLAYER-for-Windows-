@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Listener, Manager, State, Window, WebviewWindow};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -150,6 +150,10 @@ impl EmbeddedPocState {
     }
 
     pub fn handle_main_window_resized(&self, window: &Window) {
+        self.sync_player_layout(window.app_handle());
+    }
+
+    pub fn sync_player_layout(&self, app: &AppHandle) {
         #[cfg(target_os = "windows")]
         {
             let mut main_hwnd = self.active_main_hwnd.load(Ordering::SeqCst);
@@ -172,13 +176,13 @@ impl EmbeddedPocState {
                 }
             }
 
-            let is_fs = window.is_fullscreen().unwrap_or(false);
+            let is_fs = is_player_fullscreen_active();
 
             if is_fs {
                 ACTIVE_IS_FULLSCREEN.store(true, Ordering::SeqCst);
                 let crop_px = get_overlay_top_crop_px(overlay_hwnd);
                 ACTIVE_TOP_CROP_PX.store(crop_px, Ordering::SeqCst);
-                let _ = window.emit("overlay-top-crop", serde_json::json!({ "crop": OVERLAY_TOP_CROP_LOGICAL_PX }));
+                let _ = app.emit("overlay-top-crop", serde_json::json!({ "crop": OVERLAY_TOP_CROP_LOGICAL_PX }));
 
                 let mut guard = None;
                 for _ in 0..10 {
@@ -229,10 +233,10 @@ impl EmbeddedPocState {
                 ACTIVE_IS_FULLSCREEN.store(false, Ordering::SeqCst);
                 let crop_px = get_overlay_top_crop_px(overlay_hwnd);
                 ACTIVE_TOP_CROP_PX.store(crop_px, Ordering::SeqCst);
-                let _ = window.emit("overlay-top-crop", serde_json::json!({ "crop": OVERLAY_TOP_CROP_LOGICAL_PX }));
+                let _ = app.emit("overlay-top-crop", serde_json::json!({ "crop": OVERLAY_TOP_CROP_LOGICAL_PX }));
                 // WINDOWED MODE: Do NOT compute an overlay size from last_bounds/windowed_bounds.
                 // Trigger the video resize path in Angular and sync overlay to current video rect.
-                let _ = window.emit("sync-video-bounds", ());
+                let _ = app.emit("sync-video-bounds", ());
                 ensure_overlay_borderless(overlay_hwnd);
                 self.sync_overlay_to_video();
             }
@@ -241,6 +245,9 @@ impl EmbeddedPocState {
 
     #[cfg(not(target_os = "windows"))]
     pub fn handle_main_window_resized(&self, _window: &Window) {}
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn sync_player_layout(&self, _app: &AppHandle) {}
 
     pub fn hide_overlay(&self) {
         #[cfg(target_os = "windows")]
@@ -776,6 +783,16 @@ pub const OVERLAY_TOP_CROP_LOGICAL_PX: i32 = 32;
 #[cfg(target_os = "windows")]
 pub static ACTIVE_TOP_CROP_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+pub static ACTIVE_PLAYER_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+
+pub fn is_player_fullscreen_active() -> bool {
+    ACTIVE_PLAYER_FULLSCREEN.load(Ordering::SeqCst)
+}
+
+pub fn set_player_fullscreen_active(val: bool) {
+    ACTIVE_PLAYER_FULLSCREEN.store(val, Ordering::SeqCst);
+}
+
 #[cfg(target_os = "windows")]
 pub static ACTIVE_IS_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1075,17 +1092,7 @@ pub fn sync_overlay_to_video(state: &EmbeddedPocState) {
             return;
         }
 
-        let is_fs = if let Ok(inner) = state.inner.try_lock() {
-            if let Some(ref app) = inner.app_handle {
-                app.get_webview_window("main")
-                    .and_then(|w| w.is_fullscreen().ok())
-                    .unwrap_or(false)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        let is_fs = is_player_fullscreen_active();
 
         ACTIVE_IS_FULLSCREEN.store(is_fs, Ordering::SeqCst);
         let crop_px = get_overlay_top_crop_px(overlay_hwnd);
@@ -1370,12 +1377,20 @@ pub fn stop_embedded_player_sync(state: &EmbeddedPocState) {
         destroy_child_window(hwnd);
     }
 
+    let was_player_fs = is_player_fullscreen_active();
+    set_player_fullscreen_active(false);
     if let Some(ref app) = app_opt {
+        let keep_app_fs = app
+            .try_state::<crate::AppFullscreenState>()
+            .map(|s| s.is_enabled())
+            .unwrap_or(false);
         if let Some(main_win) = app.get_webview_window("main") {
-            if main_win.is_fullscreen().unwrap_or(false) {
-                let _ = main_win.set_fullscreen(false);
-                let _ = app.emit("player-fullscreen-changed", false);
+            if !keep_app_fs && main_win.is_fullscreen().unwrap_or(false) {
+                let _ = crate::apply_os_fullscreen(app, &main_win, false);
             }
+        }
+        if was_player_fs {
+            let _ = app.emit("player-fullscreen-changed", false);
         }
         if let Some(overlay_win) = app.get_webview_window("player-overlay") {
             let _ = overlay_win.hide();
@@ -1751,6 +1766,7 @@ pub async fn start_embedded_player_internal(
             }
             install_overlay_subclass(overlay_hwnd);
             ensure_overlay_borderless(overlay_hwnd);
+            set_player_fullscreen_active(false);
             ACTIVE_IS_FULLSCREEN.store(false, Ordering::SeqCst);
             let crop_px = get_overlay_top_crop_px(overlay_hwnd);
             ACTIVE_TOP_CROP_PX.store(crop_px, Ordering::SeqCst);
@@ -2224,11 +2240,7 @@ pub async fn resize_embedded_poc(
     {
         let mut inner = state.inner.lock().await;
 
-        let is_fs = if let Some(ref app) = inner.app_handle {
-            app.get_webview_window("main").and_then(|w| w.is_fullscreen().ok()).unwrap_or(false)
-        } else {
-            false
-        };
+        let is_fs = is_player_fullscreen_active();
 
         // In fullscreen mode, ignore Angular measurements so we don't shrink the fullscreen video
         if is_fs {
@@ -2493,12 +2505,20 @@ pub async fn stop_embedded_poc_internal(state: &EmbeddedPocState) {
         }
     }
 
+    let was_player_fs = is_player_fullscreen_active();
+    set_player_fullscreen_active(false);
     if let Some(ref app) = app_opt {
+        let keep_app_fs = app
+            .try_state::<crate::AppFullscreenState>()
+            .map(|s| s.is_enabled())
+            .unwrap_or(false);
         if let Some(main_win) = app.get_webview_window("main") {
-            if main_win.is_fullscreen().unwrap_or(false) {
-                let _ = main_win.set_fullscreen(false);
-                let _ = app.emit("player-fullscreen-changed", false);
+            if !keep_app_fs && main_win.is_fullscreen().unwrap_or(false) {
+                let _ = crate::apply_os_fullscreen(app, &main_win, false);
             }
+        }
+        if was_player_fs {
+            let _ = app.emit("player-fullscreen-changed", false);
         }
         if let Some(overlay_win) = app.get_webview_window("player-overlay") {
             let _ = overlay_win.hide();
@@ -2522,37 +2542,49 @@ pub async fn get_embedded_player_info(
     Ok(inner.stream_info.clone())
 }
 
+async fn apply_player_fullscreen(app: &AppHandle, fullscreen: bool) -> Result<bool, String> {
+    let main_win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window not found".to_string())?;
+    let state = app.try_state::<EmbeddedPocState>();
+    if let Some(ref st) = state {
+        st.hide_overlay();
+        if fullscreen {
+            if let Ok(mut inner) = st.inner.try_lock() {
+                if inner.windowed_bounds.is_none() {
+                    inner.windowed_bounds = inner.last_bounds;
+                }
+            }
+        }
+    }
+
+    set_player_fullscreen_active(fullscreen);
+    #[cfg(target_os = "windows")]
+    ACTIVE_IS_FULLSCREEN.store(fullscreen, Ordering::SeqCst);
+
+    let app_fs = app
+        .try_state::<crate::AppFullscreenState>()
+        .map(|s| s.is_enabled())
+        .unwrap_or(false);
+    let desired_os_fs = app_fs || fullscreen;
+    let current_os_fs = main_win.is_fullscreen().unwrap_or(false);
+
+    if desired_os_fs != current_os_fs {
+        crate::apply_os_fullscreen(app, &main_win, desired_os_fs)?;
+    } else if let Some(ref st) = state {
+        st.sync_player_layout(app);
+    }
+
+    let _ = app.emit("player-fullscreen-changed", fullscreen);
+    Ok(fullscreen)
+}
+
 #[tauri::command]
 pub async fn toggle_player_fullscreen(
     app: AppHandle,
 ) -> Result<bool, String> {
-    if let Some(main_win) = app.get_webview_window("main") {
-        let current_fs = main_win.is_fullscreen().unwrap_or(false);
-        let new_fs = !current_fs;
-
-        // 1. Hide overlay before window transition so no intermediate sizing is visible
-        if let Some(state) = app.try_state::<EmbeddedPocState>() {
-            state.hide_overlay();
-            if new_fs {
-                if let Ok(mut inner) = state.inner.try_lock() {
-                    if inner.windowed_bounds.is_none() {
-                        inner.windowed_bounds = inner.last_bounds;
-                    }
-                }
-            }
-        }
-
-        // 2. Change fullscreen state
-        main_win.set_fullscreen(new_fs).map_err(|e| format!("Failed to set fullscreen: {:?}", e))?;
-        let resulting_fs = main_win.is_fullscreen().unwrap_or(new_fs);
-
-        // 3. Emit event to frontend for UI icons/classes
-        let _ = app.emit("player-fullscreen-changed", resulting_fs);
-
-        Ok(resulting_fs)
-    } else {
-        Err("Main window not found".to_string())
-    }
+    let new_fs = !is_player_fullscreen_active();
+    apply_player_fullscreen(&app, new_fs).await
 }
 
 #[tauri::command]
@@ -2560,24 +2592,7 @@ pub async fn set_main_window_fullscreen(
     fullscreen: bool,
     app: AppHandle,
 ) -> Result<bool, String> {
-    if let Some(main_win) = app.get_webview_window("main") {
-        if let Some(state) = app.try_state::<EmbeddedPocState>() {
-            state.hide_overlay();
-            if fullscreen {
-                if let Ok(mut inner) = state.inner.try_lock() {
-                    if inner.windowed_bounds.is_none() {
-                        inner.windowed_bounds = inner.last_bounds;
-                    }
-                }
-            }
-        }
-        main_win.set_fullscreen(fullscreen).map_err(|e| format!("Failed to set fullscreen: {:?}", e))?;
-        let resulting = main_win.is_fullscreen().unwrap_or(fullscreen);
-        let _ = app.emit("player-fullscreen-changed", resulting);
-        Ok(resulting)
-    } else {
-        Err("Main window not found".to_string())
-    }
+    apply_player_fullscreen(&app, fullscreen).await
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

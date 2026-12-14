@@ -36,6 +36,7 @@ pub const DEFAULT_LIVE_FOLDER: &str = "defaultLiveFolder";
 pub const AUTO_REFRESH_HOURS: &str = "autoRefreshHours";
 pub const EPG_REFRESH_HOURS: &str = "epgRefreshHours";
 pub const REMEMBER_WINDOW_STATE: &str = "rememberWindowState";
+pub const APP_FULLSCREEN: &str = "appFullscreen";
 pub const CLEAR_HISTORY_ON_EXIT: &str = "clearHistoryOnExit";
 pub const PIN_LOCK_ENABLED: &str = "pinLockEnabled";
 pub const APP_PIN_HASH: &str = "appPinHash";
@@ -94,6 +95,7 @@ pub fn get_settings() -> Result<Settings> {
             .and_then(|s| s.parse::<u16>().ok())
             .filter(|v| matches!(v, 0 | 12 | 24 | 48)),
         remember_window_state: map.get(REMEMBER_WINDOW_STATE).and_then(|s| s.parse().ok()),
+        app_fullscreen: map.get(APP_FULLSCREEN).and_then(|s| s.parse().ok()),
         clear_history_on_exit: map.get(CLEAR_HISTORY_ON_EXIT).and_then(|s| s.parse().ok()),
         pin_lock_enabled: map.get(PIN_LOCK_ENABLED).and_then(|s| s.parse().ok()),
         app_pin_hash: map.get(APP_PIN_HASH).cloned(),
@@ -247,6 +249,9 @@ pub fn update_settings(settings: Settings) -> Result<()> {
     if let Some(rem_win) = settings.remember_window_state {
         map.insert(REMEMBER_WINDOW_STATE.to_string(), Some(rem_win.to_string()));
     }
+    if let Some(app_fs) = settings.app_fullscreen {
+        map.insert(APP_FULLSCREEN.to_string(), Some(app_fs.to_string()));
+    }
     if let Some(clear_exit) = settings.clear_history_on_exit {
         map.insert(
             CLEAR_HISTORY_ON_EXIT.to_string(),
@@ -359,6 +364,13 @@ pub fn get_default_screenshot_path() -> Result<std::path::PathBuf> {
     std::fs::create_dir_all(&path)
         .with_context(|| format!("Failed to create screenshot directory '{}'", path.display()))?;
     Ok(path)
+}
+
+pub fn set_app_fullscreen_pref(enabled: bool) -> Result<()> {
+    let mut map: HashMap<String, Option<String>> = HashMap::with_capacity(1);
+    map.insert(APP_FULLSCREEN.to_string(), Some(enabled.to_string()));
+    sql::update_settings(map)?;
+    Ok(())
 }
 
 /// Persists `volume` (clamped 0..=100) to SQLite only when `remember_volume` is enabled.

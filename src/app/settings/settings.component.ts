@@ -31,6 +31,7 @@ import {
   ShortcutActionId,
   SURFACE_PRESETS,
 } from "../services/app-preferences.service";
+import { AppFullscreenService } from "../services/app-fullscreen.service";
 
 export type SettingsCategoryId =
   | "general"
@@ -176,7 +177,7 @@ export class SettingsComponent {
     shortcuts:
       "shortcuts keyboard cheat sheet keybindings rebind play pause seek volume mute speed playback faster slower fullscreen stats channels next previous recall screenshot",
     system:
-      "application system integration refresh sources on launch remember window size position clear history on exit startup pin lock security privacy",
+      "application system integration refresh sources on launch fullscreen mode display window size position clear history on exit startup pin lock security privacy",
     about:
       "about lighthouse version build tauri mpv playback engine privacy local-only",
   };
@@ -256,6 +257,7 @@ export class SettingsComponent {
     auto_refresh_hours: 48,
     epg_refresh_hours: 24,
     remember_window_state: true,
+    app_fullscreen: false,
     clear_history_on_exit: false,
     pin_lock_enabled: false,
     http_proxy: "",
@@ -327,6 +329,7 @@ export class SettingsComponent {
     public tmdbConfig: TmdbConfigService,
     public tmdbCache: TmdbCacheService,
     public appPreferences: AppPreferencesService,
+    public appFullscreen: AppFullscreenService,
     private toastr: ToastrService,
     private cdr: ChangeDetectorRef,
     private ngZone: NgZone,
@@ -336,10 +339,15 @@ export class SettingsComponent {
     return getSortTypeText(sortType);
   }
 
+  private setCapturingShortcut(actionId: ShortcutActionId | null): void {
+    this.capturingShortcutAction = actionId;
+    this.appPreferences.isCapturingShortcut = actionId !== null;
+  }
+
   selectCategory(category: SettingsCategoryId) {
     if (this.activeCategory !== category) {
       this.activeCategory = category;
-      this.capturingShortcutAction = null;
+      this.setCapturingShortcut(null);
       this.shortcutConflictError = "";
       if (category === "storage") {
         void this.loadStorageStats();
@@ -437,7 +445,7 @@ export class SettingsComponent {
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") {
-        this.capturingShortcutAction = null;
+        this.setCapturingShortcut(null);
         this.shortcutConflictError = "";
         return;
       }
@@ -454,7 +462,7 @@ export class SettingsComponent {
       }
       this.keybindingsMap[this.capturingShortcutAction] = binding;
       this.settings.keybindings = JSON.stringify(this.keybindingsMap);
-      this.capturingShortcutAction = null;
+      this.setCapturingShortcut(null);
       this.shortcutConflictError = "";
       void this.updateSettings();
       return;
@@ -488,6 +496,12 @@ export class SettingsComponent {
     this.subscriptions.push(
       this.saveDebounced$.pipe(debounceTime(350)).subscribe(() => {
         void this.flushDebouncedSave();
+      }),
+      this.appFullscreen.isAppFullscreen$.subscribe((isFs) => {
+        if (this.settings.app_fullscreen !== isFs) {
+          this.settings.app_fullscreen = isFs;
+          this.cdr.markForCheck();
+        }
       }),
     );
     this.getSettings();
@@ -623,7 +637,7 @@ export class SettingsComponent {
         await this.updateSettings();
         break;
       case "shortcuts-keys":
-        this.capturingShortcutAction = null;
+        this.setCapturingShortcut(null);
         this.shortcutConflictError = "";
         this.keybindingsMap = { ...DEFAULT_KEYBINDINGS };
         this.settings.keybindings = JSON.stringify(this.keybindingsMap);
@@ -632,7 +646,9 @@ export class SettingsComponent {
       case "system-integration":
         this.settings.refresh_on_start = false;
         this.settings.remember_window_state = true;
+        this.settings.app_fullscreen = false;
         this.settings.clear_history_on_exit = false;
+        void this.appFullscreen.setAppFullscreen(false);
         await this.updateSettings();
         break;
     }
@@ -757,6 +773,9 @@ export class SettingsComponent {
       this.settings.epg_refresh_hours = 24;
     }
     if (this.settings.remember_window_state === undefined) this.settings.remember_window_state = true;
+    if (this.settings.app_fullscreen === undefined) {
+      this.settings.app_fullscreen = this.appFullscreen.isAppFullscreen;
+    }
     if (this.settings.clear_history_on_exit === undefined) this.settings.clear_history_on_exit = false;
     if (this.settings.pin_lock_enabled === undefined) this.settings.pin_lock_enabled = false;
     if (this.settings.overlay_glass_blur === undefined) this.settings.overlay_glass_blur = 64;
@@ -1282,9 +1301,14 @@ export class SettingsComponent {
     void this.updateSettings();
   }
 
+  onAppFullscreenToggle(enabled: boolean): void {
+    this.settings.app_fullscreen = enabled;
+    void this.appFullscreen.setAppFullscreen(enabled);
+  }
+
   startShortcutCapture(actionId: ShortcutActionId) {
     this.shortcutConflictError = "";
-    this.capturingShortcutAction = this.capturingShortcutAction === actionId ? null : actionId;
+    this.setCapturingShortcut(this.capturingShortcutAction === actionId ? null : actionId);
   }
 
   async loadStorageStats(): Promise<void> {
@@ -1511,6 +1535,7 @@ export class SettingsComponent {
   }
 
   ngOnDestroy(): void {
+    this.setCapturingShortcut(null);
     this.subscriptions.forEach((x) => x.unsubscribe());
     this.unlistenSourceRefreshProgress?.();
     this.unlistenSourceDeleted?.();

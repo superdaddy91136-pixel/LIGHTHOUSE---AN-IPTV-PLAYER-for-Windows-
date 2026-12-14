@@ -9784,6 +9784,15 @@
           }
         }
 
+        if ((e.key === 'F11' || e.code === 'F11') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !isTextInput) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) {
+            tauriInvoke('toggle_app_fullscreen').catch(console.error);
+          }
+          return;
+        }
+
         if (e.key === 'Escape') {
           if (seasonDropdownMenu && seasonDropdownMenu.classList.contains('open')) {
             closeSeasonDropdown();

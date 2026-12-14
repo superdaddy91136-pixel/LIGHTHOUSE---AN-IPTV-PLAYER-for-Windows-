@@ -1,10 +1,11 @@
-import { Component, HostListener, OnInit } from "@angular/core";
+import { Component, HostListener, OnDestroy, OnInit } from "@angular/core";
 import { Router, NavigationEnd } from "@angular/router";
 import { filter } from "rxjs/operators";
 import { MemoryService } from "./memory.service";
 import { AmbientBackgroundService } from "./services/ambient-background.service";
 import { SplashScreenService } from "./services/splash-screen.service";
 import { AppPreferencesService } from "./services/app-preferences.service";
+import { AppFullscreenService } from "./services/app-fullscreen.service";
 import { EmbeddedPlayerService } from "./services/embedded-player.service";
 
 @Component({
@@ -12,7 +13,7 @@ import { EmbeddedPlayerService } from "./services/embedded-player.service";
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
 })
-export class AppComponent implements OnInit {
+export class AppComponent implements OnInit, OnDestroy {
   title = "open-tv";
   unlockPinInput = "";
   unlockPinError = "";
@@ -24,6 +25,7 @@ export class AppComponent implements OnInit {
     private ambientBackground: AmbientBackgroundService,
     public splashScreen: SplashScreenService,
     public appPreferences: AppPreferencesService,
+    private appFullscreen: AppFullscreenService,
     private embeddedPlayer: EmbeddedPlayerService,
   ) {
     this.router.events
@@ -44,7 +46,12 @@ export class AppComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    void this.appFullscreen.init();
     this.embeddedPlayer.scheduleLegacyWatchHistoryMigration();
+  }
+
+  ngOnDestroy(): void {
+    this.appFullscreen.destroy();
   }
 
   @HostListener("document:contextmenu", ["$event"])

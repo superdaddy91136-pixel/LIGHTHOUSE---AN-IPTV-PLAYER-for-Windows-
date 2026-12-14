@@ -21,6 +21,7 @@ export class Settings {
   auto_refresh_hours?: number;
   epg_refresh_hours?: number;
   remember_window_state?: boolean;
+  app_fullscreen?: boolean;
   clear_history_on_exit?: boolean;
   pin_lock_enabled?: boolean;
   app_pin_hash?: string;

@@ -474,6 +474,7 @@ export class AppPreferencesService {
   private loadingCustomBackground = false;
 
   public isLocked$ = new BehaviorSubject<boolean>(false);
+  public isCapturingShortcut = false;
   public accentHex$ = new BehaviorSubject<string>(ACCENT_PRESETS[0].color);
   public backgroundState$ = new BehaviorSubject<ResolvedBackgroundState>(DEFAULT_BACKGROUND_STATE);
 

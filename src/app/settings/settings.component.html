@@ -1427,7 +1427,7 @@
           <p class="category-subtitle">Window behavior, exit cleanup, and startup PIN lock</p>
         </div>
 
-        <div class="settings-section" [hidden]="!matchesSearch('application system integration refresh sources on launch remember window size position clear history on exit')">
+        <div class="settings-section" [hidden]="!matchesSearch('application system integration refresh sources on launch fullscreen mode display remember window size position clear history on exit')">
           <div class="section-header-row">
             <h3 class="section-title">System Integration</h3>
             <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('system-integration')">
@@ -1448,6 +1448,24 @@
                     type="checkbox"
                     [(ngModel)]="settings.refresh_on_start" 
                     (ngModelChange)="updateSettings()" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Fullscreen Mode -->
+            <div class="setting-item" [hidden]="!matchesSearch('system fullscreen mode display borderless f11 escape window')">
+              <div class="setting-meta">
+                <label class="setting-title" for="appFullscreenSwitch">Fullscreen Mode</label>
+                <p class="setting-hint">Expand the entire application to fill the screen without borders or taskbar (press F11 to toggle, Escape to exit)</p>
+              </div>
+              <div class="setting-control">
+                <label class="modern-toggle" for="appFullscreenSwitch">
+                  <input
+                    id="appFullscreenSwitch"
+                    type="checkbox"
+                    [ngModel]="settings.app_fullscreen"
+                    (ngModelChange)="onAppFullscreenToggle($event)" />
                   <span class="toggle-slider"></span>
                 </label>
               </div>

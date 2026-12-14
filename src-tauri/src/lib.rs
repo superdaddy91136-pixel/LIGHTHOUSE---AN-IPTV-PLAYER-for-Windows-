@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex as StdMutex;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use anyhow::Context;
@@ -31,6 +33,43 @@ pub mod types;
 pub mod utils;
 pub mod view_type;
 pub mod xtream;
+
+#[derive(Default)]
+pub struct AppFullscreenState {
+    enabled: AtomicBool,
+    pre_fullscreen_bounds: StdMutex<Option<types::WindowBoundsState>>,
+}
+
+impl AppFullscreenState {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
+    }
+
+    pub fn set_enabled_flag(&self, val: bool) {
+        self.enabled.store(val, Ordering::SeqCst);
+    }
+
+    pub fn capture_bounds_if_empty(&self, window: &tauri::WebviewWindow) {
+        if let Ok(mut guard) = self.pre_fullscreen_bounds.lock() {
+            if guard.is_none() {
+                *guard = capture_windowed_bounds_for_restore(window);
+            }
+        }
+    }
+
+    pub fn seed_bounds(&self, bounds: Option<types::WindowBoundsState>) {
+        if let Ok(mut guard) = self.pre_fullscreen_bounds.lock() {
+            *guard = bounds;
+        }
+    }
+
+    pub fn take_bounds(&self) -> Option<types::WindowBoundsState> {
+        self.pre_fullscreen_bounds
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -142,6 +181,9 @@ pub fn run() {
             embedded_poc::get_embedded_player_info,
             embedded_poc::toggle_player_fullscreen,
             embedded_poc::set_main_window_fullscreen,
+            get_app_fullscreen,
+            set_app_fullscreen,
+            toggle_app_fullscreen,
             embedded_poc::get_overlay_top_crop,
             embedded_poc::save_external_subtitle,
             embedded_poc::get_saved_external_subtitles,
@@ -158,18 +200,38 @@ pub fn run() {
             app.manage(Mutex::new(AppState {
                 ..Default::default()
             }));
+            app.manage(AppFullscreenState::default());
             app.manage(embedded_poc::EmbeddedPocState::new());
             let auto_refresh_coord = auto_refresh::start_auto_refresh_coordinator(app.handle().clone());
             app.manage(auto_refresh_coord);
             if let Some(window) = app.get_webview_window("main") {
-                let remember_win = settings::get_settings()
-                    .ok()
+                let loaded_settings = settings::get_settings().ok();
+                let remember_win = loaded_settings
+                    .as_ref()
                     .and_then(|s| s.remember_window_state)
                     .unwrap_or(true);
+                let start_fullscreen = loaded_settings
+                    .as_ref()
+                    .and_then(|s| s.app_fullscreen)
+                    .unwrap_or(false);
+
                 if remember_win {
-                    restore_main_window_state(&window);
+                    restore_main_window_state(&window, !start_fullscreen);
                 } else {
                     let _ = settings::clear_window_state();
+                }
+
+                if start_fullscreen {
+                    let seed_bounds = if remember_win {
+                        settings::get_window_state()
+                    } else {
+                        None
+                    }
+                    .or_else(|| capture_windowed_bounds_for_restore(&window));
+                    let fs_state = app.state::<AppFullscreenState>();
+                    fs_state.seed_bounds(seed_bounds);
+                    fs_state.set_enabled_flag(true);
+                    let _ = window.set_fullscreen(true);
                 }
                 let _ = window.show();
             }
@@ -841,15 +903,8 @@ fn get_profile_counts() -> Result<ProfileCounts, String> {
     sql::get_profile_counts().map_err(map_err_frontend)
 }
 
-fn restore_main_window_state(window: &tauri::WebviewWindow) {
-    let Some(saved) = settings::get_window_state() else {
-        return;
-    };
-    if saved.width < 600 || saved.height < 400 || saved.width > 7680 || saved.height > 4320 {
-        return;
-    }
-
-    let is_on_monitor = window
+fn is_bounds_on_monitor(window: &tauri::WebviewWindow, saved: &types::WindowBoundsState) -> bool {
+    window
         .available_monitors()
         .ok()
         .map(|monitors| {
@@ -864,15 +919,165 @@ fn restore_main_window_state(window: &tauri::WebviewWindow) {
                     && saved.y < bottom - 40
             })
         })
-        .unwrap_or(false);
+        .unwrap_or(false)
+}
 
+fn apply_saved_window_bounds(
+    window: &tauri::WebviewWindow,
+    saved: &types::WindowBoundsState,
+    apply_maximize: bool,
+) {
+    if saved.width < 600 || saved.height < 400 || saved.width > 7680 || saved.height > 4320 {
+        return;
+    }
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
     let _ = window.set_size(tauri::PhysicalSize::new(saved.width, saved.height));
-    if is_on_monitor {
+    if is_bounds_on_monitor(window, saved) {
         let _ = window.set_position(tauri::PhysicalPosition::new(saved.x, saved.y));
     }
-    if saved.maximized {
+    if apply_maximize && saved.maximized {
         let _ = window.maximize();
     }
+}
+
+fn capture_windowed_bounds_for_restore(window: &tauri::WebviewWindow) -> Option<types::WindowBoundsState> {
+    if window.is_fullscreen().unwrap_or(false) {
+        return settings::get_window_state();
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    if maximized {
+        if let Some(mut saved) = settings::get_window_state() {
+            if saved.width >= 600 && saved.height >= 400 {
+                saved.maximized = true;
+                return Some(saved);
+            }
+        }
+    }
+    let (pos, size) = (window.outer_position().ok()?, window.outer_size().ok()?);
+    if size.width < 600 || size.height < 400 {
+        return None;
+    }
+    Some(types::WindowBoundsState {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized,
+    })
+}
+
+pub fn apply_os_fullscreen(
+    app: &AppHandle,
+    main_win: &tauri::WebviewWindow,
+    fullscreen: bool,
+) -> Result<bool, String> {
+    let fs_state = app.try_state::<AppFullscreenState>();
+    if fullscreen {
+        if !main_win.is_fullscreen().unwrap_or(false) {
+            if let Some(ref st) = fs_state {
+                st.capture_bounds_if_empty(main_win);
+            }
+            let remember_win = settings::get_settings()
+                .ok()
+                .and_then(|s| s.remember_window_state)
+                .unwrap_or(true);
+            if remember_win && !main_win.is_maximized().unwrap_or(false) {
+                if let Some(bounds) = capture_windowed_bounds_for_restore(main_win) {
+                    let _ = settings::save_window_state(&bounds);
+                }
+            }
+        }
+        main_win
+            .set_fullscreen(true)
+            .map_err(|e| format!("Failed to enter fullscreen: {:?}", e))?;
+        Ok(main_win.is_fullscreen().unwrap_or(true))
+    } else {
+        main_win
+            .set_fullscreen(false)
+            .map_err(|e| format!("Failed to exit fullscreen: {:?}", e))?;
+        let remember_win = settings::get_settings()
+            .ok()
+            .and_then(|s| s.remember_window_state)
+            .unwrap_or(true);
+        let bounds = fs_state
+            .as_ref()
+            .and_then(|st| st.take_bounds())
+            .or_else(|| {
+                if remember_win {
+                    settings::get_window_state()
+                } else {
+                    None
+                }
+            });
+        if let Some(saved) = bounds {
+            apply_saved_window_bounds(main_win, &saved, true);
+        }
+        Ok(main_win.is_fullscreen().unwrap_or(false))
+    }
+}
+
+#[tauri::command]
+fn get_app_fullscreen(state: State<'_, AppFullscreenState>) -> bool {
+    state.is_enabled()
+}
+
+async fn set_app_fullscreen_internal(app: &AppHandle, fullscreen: bool) -> Result<bool, String> {
+    let main_win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window not found".to_string())?;
+    let poc_state = app.try_state::<embedded_poc::EmbeddedPocState>();
+    if let Some(ref st) = poc_state {
+        st.hide_overlay();
+    }
+
+    let fs_state = app.state::<AppFullscreenState>();
+    fs_state.set_enabled_flag(fullscreen);
+    let _ = settings::set_app_fullscreen_pref(fullscreen);
+
+    let mut player_fs = embedded_poc::is_player_fullscreen_active();
+    if !fullscreen && player_fs {
+        embedded_poc::set_player_fullscreen_active(false);
+        #[cfg(target_os = "windows")]
+        embedded_poc::ACTIVE_IS_FULLSCREEN.store(false, Ordering::SeqCst);
+        player_fs = false;
+        let _ = app.emit("player-fullscreen-changed", false);
+    }
+
+    let desired_os_fs = fullscreen || player_fs;
+    let current_os_fs = main_win.is_fullscreen().unwrap_or(false);
+    if desired_os_fs != current_os_fs {
+        apply_os_fullscreen(app, &main_win, desired_os_fs)?;
+    } else if let Some(ref st) = poc_state {
+        st.sync_player_layout(app);
+    }
+
+    let _ = app.emit("app-fullscreen-changed", fullscreen);
+    Ok(fullscreen)
+}
+
+#[tauri::command]
+async fn set_app_fullscreen(fullscreen: bool, app: AppHandle) -> Result<bool, String> {
+    set_app_fullscreen_internal(&app, fullscreen).await
+}
+
+#[tauri::command]
+async fn toggle_app_fullscreen(app: AppHandle) -> Result<bool, String> {
+    let is_app_fs = app.state::<AppFullscreenState>().is_enabled();
+    let is_os_fs = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_fullscreen().ok())
+        .unwrap_or(false);
+    let target = !(is_app_fs || is_os_fs);
+    set_app_fullscreen_internal(&app, target).await
+}
+
+fn restore_main_window_state(window: &tauri::WebviewWindow, apply_maximize: bool) {
+    let Some(saved) = settings::get_window_state() else {
+        return;
+    };
+    apply_saved_window_bounds(window, &saved, apply_maximize);
 }
 
 fn persist_and_cleanup_on_exit(app: &AppHandle) {
