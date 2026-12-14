@@ -2,7 +2,7 @@ import { Injectable } from '@angular/core';
 import { Subject } from 'rxjs';
 import { Channel } from '../models/channel';
 import { MediaType } from '../models/mediaType';
-import { TmdbMediaEnrichment, TmdbSeasonDetail } from '../models/tmdb';
+import { TmdbEpisodeDetail, TmdbMediaEnrichment, TmdbSeasonDetail } from '../models/tmdb';
 import { cleanMediaTitle } from '../utils/media-presentation';
 import {
   extractImdbId,
@@ -569,6 +569,15 @@ export class TmdbEnrichmentService {
     return parsed;
   }
 
+  private findSeasonEpisodeSync(
+    tmdbId: number,
+    seasonNumber: number,
+    episodeNumber: number,
+  ): TmdbEpisodeDetail | undefined {
+    const season = this.cacheService.getSeasonDetailSync(tmdbId, seasonNumber);
+    return season?.episodes?.find((e) => e.episodeNumber === episodeNumber);
+  }
+
   /**
    * Fast synchronous lookup of a raw TMDB episode still path from hot memory cache.
    */
@@ -577,9 +586,19 @@ export class TmdbEnrichmentService {
     seasonNumber: number,
     episodeNumber: number,
   ): string | undefined {
-    const season = this.cacheService.getSeasonDetailSync(tmdbId, seasonNumber);
-    if (!season?.episodes) return undefined;
-    return season.episodes.find((e) => e.episodeNumber === episodeNumber)?.stillPath;
+    return this.findSeasonEpisodeSync(tmdbId, seasonNumber, episodeNumber)?.stillPath;
+  }
+
+  /**
+   * Fast synchronous lookup of a TMDB episode name from hot memory cache.
+   */
+  getEpisodeNameSync(
+    tmdbId: number,
+    seasonNumber: number,
+    episodeNumber: number,
+  ): string | undefined {
+    const name = this.findSeasonEpisodeSync(tmdbId, seasonNumber, episodeNumber)?.name?.trim();
+    return name || undefined;
   }
 
   /**

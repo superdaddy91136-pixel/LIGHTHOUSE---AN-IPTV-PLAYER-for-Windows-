@@ -385,12 +385,12 @@ export function sanitizeEpisodeTitle(
     const cleanShow = sanitizeShowTitle(showTitle);
     if (cleanShow) {
       const escapedShow = cleanShow.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&');
-      const showRegex = new RegExp(`^\\s*${escapedShow}\\s*[-:|–—/]?\\s*`, 'i');
+      const showRegex = new RegExp(`^\\s*${escapedShow}\\s*(?:[\\(\\[]\\s*(?:19\\d\\d|20\\d\\d|[A-Za-z]{2,3})\\s*[\\)\\]])?\\s*[-:|–—/]?\\s*`, 'i');
       title = title.replace(showRegex, '');
     }
     if (showTitle) {
       const escapedRawShow = showTitle.trim().replace(/[.*+?^$${}()|[\]\\]/g, '\\$&');
-      const rawShowRegex = new RegExp(`^\\s*${escapedRawShow}\\s*[-:|–—/]?\\s*`, 'i');
+      const rawShowRegex = new RegExp(`^\\s*${escapedRawShow}\\s*(?:[\\(\\[]\\s*(?:19\\d\\d|20\\d\\d|[A-Za-z]{2,3})\\s*[\\)\\]])?\\s*[-:|–—/]?\\s*`, 'i');
       title = title.replace(rawShowRegex, '');
     }
 
@@ -408,7 +408,8 @@ export function sanitizeEpisodeTitle(
     if (title === prev) break;
   }
 
-  // 4. Strip technical tags at end of episode title
+  // 4. Strip trailing season/episode markers and technical tags at end of episode title
+  title = title.replace(/\s*(?:[-:|–—/]\s*)?(?:\(\s*)?\b(?:S\d{1,2}\s*[-–—.]?\s*E\d{1,3}|\d{1,2}x\d{1,3})\b(?:\s*\))?\s*$/i, '');
   title = title.replace(TECHNICAL_TAGS_BRACKETS, ' ');
   title = title.replace(TECHNICAL_TAGS_PARENS, ' ');
   title = title.replace(TRAILING_SCENE_TAGS, '');

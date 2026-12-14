@@ -31,6 +31,7 @@ import {
   cleanMediaTitle,
   extractQuality,
   extractYear,
+  sanitizeEpisodeTitle,
   selectSynopsis,
 } from "../../utils/media-presentation";
 import {
@@ -4793,6 +4794,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           this.seriesLookupMap.set(`${s.id}`, s);
         }
       }
+      if (this.seriesNameMap.size > 0) {
+        this.cwTitleCache.clear();
+        this.invalidateRowCardViews();
+      }
     }
     const activeHeroId = this.discoveryState.getActiveHero();
     const eligible = snapshot.masterHeroItems.filter(
@@ -5601,6 +5606,18 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
                 }
               }
               this.cwTitleCache.clear();
+              const itemKey = item.id != null ? item.id : (item.url || item.name);
+              if (itemKey != null && this.seasonNumCache.has(item.season_id!)) {
+                this.cwArtworkCache.delete(itemKey);
+                this.episodeStillMap.delete(itemKey);
+                this.failedStillFetches.delete(itemKey);
+                if (item.id != null) {
+                  this.cwArtworkCache.delete(item.id);
+                  this.episodeStillMap.delete(item.id);
+                  this.failedStillFetches.delete(item.id);
+                }
+                void this.resolveEpisodeStill(item);
+              }
               this.invalidateRowCardViews();
               this.cdr.markForCheck();
             }
@@ -5835,49 +5852,34 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     } else {
       const rawName = channel.name || "";
       const seriesTitle = this.getSeriesTitle(channel);
-      let episodeTitle = cleanMediaTitle(rawName);
+      const { seasonNum, episodeNum } = this.resolveRawEpisodeCoordinates(channel);
 
-      if (seriesTitle && episodeTitle.toLowerCase().startsWith(seriesTitle.toLowerCase())) {
-        episodeTitle = episodeTitle.slice(seriesTitle.length);
+      // Prefer TMDB episode name (matching TV Detail) from hot memory cache,
+      // falling back to sanitized provider episode title.
+      let episodeTitle = "";
+      const syncTmdbId = this.getTmdbIdSync(channel);
+      const tmdbSeasonNum = seasonNum > 0 ? seasonNum : (episodeNum > 0 ? 1 : 0);
+      if (syncTmdbId && tmdbSeasonNum > 0 && episodeNum > 0) {
+        episodeTitle =
+          this.tmdbEnrichment.getEpisodeNameSync?.(
+            syncTmdbId,
+            tmdbSeasonNum,
+            episodeNum
+          ) || "";
       }
 
-      episodeTitle = episodeTitle
-        .replace(/^\s*[-:|]\s*/, "")
-        .replace(/^\b(?:s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|season\s*\d+\s*(?:ep(?:isode)?\s*\d+)?|e\d{1,3}|ep(?:isode)?\s*\d{1,3})\b\s*[-:|]?\s*/i, "")
-        .replace(/^\s*[-:|·]\s*/, "")
-        .trim();
+      const isGenericEpTitle = (title: string): boolean =>
+        !title ||
+        (Boolean(seriesTitle) && title.toLowerCase() === seriesTitle.toLowerCase()) ||
+        /^(?:season\s*\d+|s\d+|episode\s*\d+|ep\.?\s*\d+|e\d+)$/i.test(title);
 
-      // Resolve season number: prefer database seasons mapping, fallback to title extraction
-      let seasonNum = 0;
-      const chAny = channel as any;
-      if (channel.season_id != null && this.seasonNumCache.has(channel.season_id)) {
-        seasonNum = this.seasonNumCache.get(channel.season_id)!;
-      }
-
-      if (!seasonNum) {
-        seasonNum = this.extractSeasonNumber(rawName, 0);
-      }
-
-      if (!seasonNum) {
-        if (chAny?.seasonNum != null && chAny.seasonNum > 0 && chAny.seasonNum !== channel.season_id) {
-          seasonNum = Number(chAny.seasonNum);
-        } else if (chAny?.season_number != null && chAny.season_number > 0 && chAny.season_number !== channel.season_id) {
-          seasonNum = Number(chAny.season_number);
-        } else if (chAny?.season != null && !isNaN(Number(chAny.season)) && Number(chAny.season) > 0 && Number(chAny.season) !== channel.season_id) {
-          seasonNum = Number(chAny.season);
-        }
-      }
-
-      // Resolve episode number: prefer reliable metadata, fallback to title extraction
-      let episodeNum = 0;
-      if (channel.episode_num != null && channel.episode_num > 0) {
-        episodeNum = channel.episode_num;
-      } else if (chAny?.episodeNum != null && chAny.episodeNum > 0) {
-        episodeNum = Number(chAny.episodeNum);
-      } else if (chAny?.episode_number != null && chAny.episode_number > 0) {
-        episodeNum = Number(chAny.episode_number);
-      } else {
-        episodeNum = this.extractEpisodeNumber(rawName, 0);
+      if (isGenericEpTitle(episodeTitle)) {
+        episodeTitle = sanitizeEpisodeTitle(
+          rawName,
+          seriesTitle,
+          episodeNum > 0 ? episodeNum : undefined,
+          seasonNum > 0 ? seasonNum : undefined
+        );
       }
 
       // Format episode code with uppercase S and uppercase E (e.g., "S1 E5")
@@ -5890,13 +5892,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         episodeCode = `E${episodeNum}`;
       }
 
-      // Filter out redundant or generic episode titles (e.g., "Episode 5", "S1 E5", or repeating series title)
-      const isGenericEp =
-        !episodeTitle ||
-        (Boolean(seriesTitle) && episodeTitle.toLowerCase() === seriesTitle.toLowerCase()) ||
-        /^(?:season\s*\d+|s\d+|episode\s*\d+|ep\s*\d+|e\d+)$/i.test(episodeTitle);
-
-      const validEpTitle = isGenericEp ? "" : episodeTitle;
+      const validEpTitle = isGenericEpTitle(episodeTitle) ? "" : episodeTitle;
 
       let epPart = "";
       if (episodeCode && validEpTitle) {
@@ -6909,7 +6905,11 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         if (!matchesSeries) continue;
 
         this.cwArtworkCache.delete(cwKey);
-        if (cwItem.id != null) this.cwArtworkCache.delete(cwItem.id);
+        this.cwTitleCache.delete(cwKey);
+        if (cwItem.id != null) {
+          this.cwArtworkCache.delete(cwItem.id);
+          this.cwTitleCache.delete(cwItem.id);
+        }
         if (this.episodeStillMap.get(cwKey) === '' || this.failedStillFetches.has(cwKey)) {
           this.episodeStillMap.delete(cwKey);
           this.failedStillFetches.delete(cwKey);
@@ -7303,23 +7303,20 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     return undefined;
   }
 
-  getEpisodeCoordinates(channel: Channel): { seasonNum: number; episodeNum: number } {
-    let seasonNum: number | undefined;
+  private resolveRawEpisodeCoordinates(channel: Channel): { seasonNum: number; episodeNum: number } {
+    let seasonNum = 0;
     const rawName = channel.name || "";
     const chAny = channel as any;
 
     if (channel.season_id != null && this.seasonNumCache.has(channel.season_id)) {
-      seasonNum = this.seasonNumCache.get(channel.season_id);
+      seasonNum = this.seasonNumCache.get(channel.season_id)!;
     }
 
-    if (seasonNum === undefined || seasonNum <= 0) {
-      const extracted = this.extractSeasonNumber(rawName, 0);
-      if (extracted > 0) {
-        seasonNum = extracted;
-      }
+    if (seasonNum <= 0) {
+      seasonNum = this.extractSeasonNumber(rawName, 0);
     }
 
-    if (seasonNum === undefined || seasonNum <= 0) {
+    if (seasonNum <= 0) {
       if (chAny?.seasonNum != null && chAny.seasonNum > 0 && chAny.seasonNum !== channel.season_id) {
         seasonNum = Number(chAny.seasonNum);
       } else if (chAny?.season_number != null && chAny.season_number > 0 && chAny.season_number !== channel.season_id) {
@@ -7340,11 +7337,20 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       episodeNum = this.extractEpisodeNumber(rawName, 0);
     }
 
-    if ((seasonNum === undefined || seasonNum <= 0) && episodeNum > 0) {
-      seasonNum = 1;
-    }
+    return { seasonNum, episodeNum };
+  }
 
-    return { seasonNum: seasonNum !== undefined && seasonNum > 0 ? seasonNum : 1, episodeNum };
+  getEpisodeCoordinates(channel: Channel): { seasonNum: number; episodeNum: number } {
+    const { seasonNum, episodeNum } = this.resolveRawEpisodeCoordinates(channel);
+    return { seasonNum: seasonNum > 0 ? seasonNum : 1, episodeNum };
+  }
+
+  private invalidateCwTitleAfterMetadata(key: number | string, channelId?: number): void {
+    this.cwTitleCache.delete(key);
+    if (channelId != null) {
+      this.cwTitleCache.delete(channelId);
+    }
+    this.invalidateRowCardViews();
   }
 
   async resolveEpisodeStill(channel: Channel): Promise<void> {
@@ -7419,6 +7425,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           : undefined;
         if (stillPath) {
           this.resolveContinueWatchingStillFromPath(key, channel.id, stillPath);
+          this.invalidateCwTitleAfterMetadata(key, channel.id);
           this.cdr.markForCheck();
           return;
         }
@@ -7437,7 +7444,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           if (channel.id != null) {
             this.cwArtworkCache.set(channel.id, stillUrl);
           }
-          this.invalidateRowCardViews();
+          this.invalidateCwTitleAfterMetadata(key, channel.id);
           this.cdr.markForCheck();
           return;
         }
@@ -7448,7 +7455,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.episodeStillMap.set(key, '');
       const fallbackArt = this.getContinueWatchingTvFallbackArtwork(channel);
       this.cwArtworkCache.set(key, fallbackArt);
-      this.invalidateRowCardViews();
+      this.invalidateCwTitleAfterMetadata(key, channel.id);
       this.cdr.markForCheck();
     } catch (e) {
       console.warn("Failed to resolve episode still for CW card:", e);

@@ -8,6 +8,7 @@ import {
   stripProviderPrefixes,
   parseMediaTitle,
   formatPlayerEpisodeLabel,
+  sanitizeEpisodeTitle,
 } from './media-presentation';
 
 describe('MediaPresentationUtils', () => {
@@ -199,6 +200,14 @@ describe('MediaPresentationUtils', () => {
       expect(result.primary).toBe('Spider-Man');
       expect(result.secondary).toBe('');
       expect(result.full).toBe('Spider-Man');
+    });
+  });
+
+  describe('sanitizeEpisodeTitle', () => {
+    it('should preserve episode names after show tags and season/episode markers', () => {
+      expect(sanitizeEpisodeTitle('D+ - Moving (KR) - S01E08 - Black', 'Moving', 8, 1)).toBe('Black');
+      expect(sanitizeEpisodeTitle('Breaking Bad (2008) - S01E01 - Pilot', 'Breaking Bad', 1, 1)).toBe('Pilot');
+      expect(sanitizeEpisodeTitle('Breaking Bad - Pilot - S01E01', 'Breaking Bad', 1, 1)).toBe('Pilot');
     });
   });
 });

@@ -383,4 +383,67 @@ describe('HomeDiscoveryComponent (Phase 4B Continue Watching DB Reads)', () => {
     expect(tvDetailSpy).toHaveBeenCalledWith(realSeries);
     expect(movieDetailSpy).not.toHaveBeenCalled();
   });
+
+  it('uses TMDB episode name for Continue Watching titles when provider name is generic, and preserves provider episode titles when TMDB is unavailable', async () => {
+    const tmdbNamedEp: ContinueWatchingEntry = {
+      identity_key: 'wh:v1:fp1:ep:s900:sn1:e4',
+      channel: {
+        id: 6101,
+        name: 'Severance S01E04',
+        media_type: MediaType.serie,
+        source_id: 1,
+        series_id: 900,
+        season_id: 91,
+        episode_num: 4,
+      },
+      position_sec: 500,
+      duration_sec: 3000,
+      progress_percent: 16,
+      completed: false,
+      last_watched: 5000,
+      updated_at: 5000,
+      tmdb_id: 95396,
+      is_episode: true,
+      show_title: 'Severance',
+      season_number: 1,
+      episode_number: 4,
+    };
+
+    const providerNamedEp: ContinueWatchingEntry = {
+      identity_key: 'wh:v1:fp1:ep:s901:sn1:e8',
+      channel: {
+        id: 6102,
+        name: 'D+ - Moving (KR) - S01E08 - Black',
+        media_type: MediaType.serie,
+        source_id: 1,
+        series_id: 901,
+        season_id: 92,
+        episode_num: 8,
+      },
+      position_sec: 600,
+      duration_sec: 3000,
+      progress_percent: 20,
+      completed: false,
+      last_watched: 4000,
+      updated_at: 4000,
+      is_episode: true,
+      show_title: 'Moving',
+      season_number: 1,
+      episode_number: 8,
+    };
+
+    mockTmdbEnrichment.getEpisodeNameSync = (
+      tmdbId: number,
+      seasonNumber: number,
+      episodeNumber: number,
+    ) => (tmdbId === 95396 && seasonNumber === 1 && episodeNumber === 4 ? 'The You You Are' : undefined);
+
+    try {
+      const result = await component.deduplicateContinueWatching([tmdbNamedEp, providerNamedEp]);
+      expect(component.getContinueWatchingTitle(result[0])).toBe('Severance · S1 E4 · The You You Are');
+      expect(component.getContinueWatchingTitle(result[1])).toBe('Moving · S1 E8 · Black');
+    } finally {
+      delete mockTmdbEnrichment.getEpisodeNameSync;
+    }
+  });
 });
