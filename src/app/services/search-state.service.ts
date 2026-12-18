@@ -25,6 +25,7 @@ export interface UniversalSearchPagination {
 export interface TabSearchState {
   query: string;
   searchKeyword: string;
+  sourceIds?: number[];
   rawSearchResults: UniversalSearchResults;
   allSearchResultsList?: Channel[];
   displayedSearchResults?: Channel[];
@@ -60,11 +61,6 @@ export class SearchStateService {
 
   public clearAll(): void {
     this.tabStates.clear();
-  }
-
-  public hasSearch(tab: NavTab): boolean {
-    const state = this.tabStates.get(tab);
-    return !!(state && state.query && state.query.trim().length > 0);
   }
 
   public removeHiddenItems(channelIds: number[], groupIds: number[] = []): void {

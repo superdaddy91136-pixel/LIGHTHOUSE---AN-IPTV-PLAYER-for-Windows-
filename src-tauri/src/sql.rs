@@ -1591,10 +1591,6 @@ fn to_sql_like(query: Option<String>) -> String {
         .unwrap_or("%".to_string())
 }
 
-pub fn search_group(filters: Filters) -> Result<Vec<Channel>> {
-    search_group_scoped(filters, None)
-}
-
 pub fn get_group_names(source_ids: Vec<i64>) -> Result<Vec<GroupName>> {
     if source_ids.is_empty() {
         return Ok(Vec::new());

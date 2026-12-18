@@ -401,6 +401,11 @@
       </button>
 
       <div class="search-results-container" [@fade]="channelsVisible ? 'visible' : 'hidden'">
+        <div *ngIf="searchError" class="alert alert-warning d-flex align-items-center justify-content-between gap-3 mb-4" role="alert">
+          <span>{{ searchError }}</span>
+          <button type="button" class="btn btn-sm btn-outline-dark" (click)="retrySearch()">Retry</button>
+        </div>
+
         <!-- Search Toolbar: Content Type Filter and Sorting Controls -->
         <div class="search-toolbar mb-4" *ngIf="totalSearchResultsCount > 0">
           <!-- Content Type Filter -->
@@ -529,7 +534,7 @@
         </div>
 
         <!-- Empty state when no matches in any group -->
-        <div *ngIf="!loading && displayedSearchResults.length === 0" class="text-center py-5 text-muted">
+        <div *ngIf="!loading && !searchError && displayedSearchResults.length === 0" class="text-center py-5 text-muted">
           <p class="fs-5">No items found for "{{ searchKeyword }}"</p>
           <button 
             *ngIf="isHomeSearchTab && totalSearchResultsCount > 0 && searchTypeFilter !== 'all'" 
@@ -1237,7 +1242,12 @@
             </div>
 
             <!-- Empty State -->
-            <div *ngIf="!loading && displayedSearchResults.length === 0" class="text-center py-5 text-muted">
+            <div *ngIf="searchError" class="alert alert-warning d-flex align-items-center justify-content-between gap-3 mb-4" role="alert">
+              <span>{{ searchError }}</span>
+              <button type="button" class="btn btn-sm btn-outline-dark" (click)="retrySearch()">Retry</button>
+            </div>
+
+            <div *ngIf="!loading && !searchError && displayedSearchResults.length === 0" class="text-center py-5 text-muted">
               <p class="fs-5">No channels found for &ldquo;{{ searchKeyword }}&rdquo;</p>
               <button 
                 *ngIf="liveSearchSourceId !== 'all'" 

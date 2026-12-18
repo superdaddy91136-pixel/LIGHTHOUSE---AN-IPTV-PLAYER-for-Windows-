@@ -211,6 +211,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   searchSortOrder: 'asc' | 'desc' = 'asc';
   allSearchResultsList: Channel[] = [];
   displayedSearchResults: Channel[] = [];
+  searchError = '';
   private searchRequestId = 0;
   private lastLoadedQuery = "";
   searchPagination: UniversalSearchPagination = this.createInitialSearchPagination();
@@ -420,6 +421,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       this.searchStateService.setSearchState(tab, {
         query: this.filters?.query || "",
         searchKeyword: this.searchKeyword,
+        sourceIds: [...(this.filters?.source_ids || [])],
         rawSearchResults: this.rawSearchResults,
         allSearchResultsList: this.allSearchResultsList,
         displayedSearchResults: this.displayedSearchResults,
@@ -600,13 +602,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   get isHomeSearchTab(): boolean {
     return this.memory.activeNavTab.value === NavTab.Home;
-  }
-
-  get isLiveTvSearch(): boolean {
-    return (
-      this.memory.activeNavTab.value === NavTab.LiveTV ||
-      this.memory.activeNavTab.value === NavTab.Home
-    );
   }
 
   get isLiveTvTab(): boolean {
@@ -1648,6 +1643,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const expectedSourceId = this.liveSearchSourceId;
     const expectedTab = this.memory.activeNavTab.value;
     this.loading = true;
+    this.searchError = '';
     const nextPage = this.liveSearchPage + 1;
     const sourceIds = expectedSourceId === 'all'
       ? Array.from(this.memory.Sources.keys())
@@ -1688,6 +1684,13 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       this.saveCurrentTabSearchState();
     } catch (e) {
       console.error("Failed to load more live search channels:", e);
+      if (
+        expectedSearchId === this.searchRequestId &&
+        expectedSourceId === this.liveSearchSourceId &&
+        expectedTab === this.memory.activeNavTab.value
+      ) {
+        this.searchError = 'Could not load more channels. Please try again.';
+      }
     } finally {
       if (
         expectedSearchId === this.searchRequestId &&
@@ -2577,7 +2580,12 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const currentTab = this.memory.activeNavTab.value;
     const savedSearch = this.searchStateService.getSearchState(currentTab);
     if (savedSearch && savedSearch.query && savedSearch.query.trim().length > 0) {
-      const sourceIds = this.memory.Sources ? Array.from(this.memory.Sources.keys()) : [];
+      const enabledSourceIds = this.memory.Sources ? Array.from(this.memory.Sources.keys()) : [];
+      const sourceIds = savedSearch.sourceIds?.length
+        ? (enabledSourceIds.length
+          ? savedSearch.sourceIds.filter((id) => enabledSourceIds.includes(id))
+          : [...savedSearch.sourceIds])
+        : enabledSourceIds;
       let mediaTypes = [MediaType.movie, MediaType.serie, MediaType.livestream];
       if (currentTab === NavTab.Movies) {
         mediaTypes = [MediaType.movie];
@@ -2605,6 +2613,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.saveTabFilterState();
       }
       this.searchKeyword = savedSearch.searchKeyword;
+      this.searchError = '';
       this.lastLoadedQuery = savedSearch.query.trim();
       const keepVisible = (c: Channel) => !this.versionMatching.isHiddenTitleOrGroup(c);
       this.rawSearchResults = {
@@ -2720,7 +2729,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
               this.restoreSearchStateIfPresent();
             }
             if (this.filters) {
-              this.filters.source_ids = Array.from(this.memory.Sources.keys());
+              const enabledSourceIds = Array.from(this.memory.Sources.keys());
+              this.filters.source_ids = savedSearch.sourceIds?.length
+                ? savedSearch.sourceIds.filter((id) => enabledSourceIds.includes(id))
+                : enabledSourceIds;
             }
             if (this.search?.nativeElement) {
               this.search.nativeElement.value = savedSearch.query;
@@ -3168,6 +3180,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
     this.allSearchResultsList = [];
     this.displayedSearchResults = [];
+    this.searchError = '';
     this.searchKeyword = "";
     this.searchPagination = this.createInitialSearchPagination();
     this.liveSearchPage = 1;
@@ -3181,6 +3194,14 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   clearSearch() {
     this.resetSearchResultsState(true);
+  }
+
+  retrySearch(): void {
+    const query = (this.searchKeyword || this.filters?.query || '').trim();
+    if (this.loading || query.length < 2 || !this.filters) return;
+    this.lastLoadedQuery = '';
+    this.filters.query = query;
+    void this.performUniversalSearch(query);
   }
 
   async loadMore() {
@@ -3246,8 +3267,14 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     const currentTab = this.memory.activeNavTab.value;
     const searchId = ++this.searchRequestId;
     this.loading = true;
+    this.searchError = '';
     try {
       const query = rawQuery.trim();
+      const handleSearchFailure = (error: unknown): void => {
+        if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+        console.error('Search failed:', error);
+        this.searchError = 'Some search results could not be loaded. Please try again.';
+      };
       this.searchKeyword = query;
       this.searchPagination = this.createInitialSearchPagination();
       if (!query || query.length < 2) {
@@ -3307,10 +3334,22 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           media_types: [MediaType.movie, MediaType.serie, MediaType.livestream],
         };
 
-        const fetchMovies = (invoke("search", { filters: movieFilters, scope: "home" }) as Promise<Channel[]>).catch(() => [] as Channel[]);
-        const fetchSeries = (invoke("search", { filters: seriesFilters, scope: "home" }) as Promise<Channel[]>).catch(() => [] as Channel[]);
-        const fetchLive = (invoke("search", { filters: liveFilters, scope: "home" }) as Promise<Channel[]>).catch(() => [] as Channel[]);
-        const fetchCategories = (invoke("search", { filters: categoryFilters, scope: "home" }) as Promise<Channel[]>).catch(() => [] as Channel[]);
+        const fetchMovies = (invoke("search", { filters: movieFilters, scope: "home" }) as Promise<Channel[]>).catch((error) => {
+          handleSearchFailure(error);
+          return [] as Channel[];
+        });
+        const fetchSeries = (invoke("search", { filters: seriesFilters, scope: "home" }) as Promise<Channel[]>).catch((error) => {
+          handleSearchFailure(error);
+          return [] as Channel[];
+        });
+        const fetchLive = (invoke("search", { filters: liveFilters, scope: "home" }) as Promise<Channel[]>).catch((error) => {
+          handleSearchFailure(error);
+          return [] as Channel[];
+        });
+        const fetchCategories = (invoke("search", { filters: categoryFilters, scope: "home" }) as Promise<Channel[]>).catch((error) => {
+          handleSearchFailure(error);
+          return [] as Channel[];
+        });
 
         // Progressive streaming: update results as each content type resolves
         fetchMovies.then((movies) => {
@@ -3395,7 +3434,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         };
         const p2: Filters = { ...p1, page: 2 };
 
-        const r1 = (await invoke("search", { filters: p1, scope: "home" }).catch(() => [])) as Channel[];
+        const r1 = (await invoke("search", { filters: p1, scope: "home" }).catch((error) => {
+          handleSearchFailure(error);
+          return [];
+        })) as Channel[];
         let channelResults: Channel[] = r1 || [];
         if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
 
@@ -3403,7 +3445,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           if (channelResults.length < this.PAGE_SIZE) {
             this.liveSearchReachedMax = true;
           } else {
-            const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch(() => [])) as Channel[];
+            const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch((error) => {
+              handleSearchFailure(error);
+              return [];
+            })) as Channel[];
             if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
             if (r2 && r2.length > 0) {
               channelResults = [...channelResults, ...r2];
@@ -3422,7 +3467,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
             targetPagination.page = 1;
             targetPagination.reachedMax = true;
           } else {
-            const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch(() => [])) as Channel[];
+            const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch((error) => {
+              handleSearchFailure(error);
+              return [];
+            })) as Channel[];
             if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
             const rawPage2 = r2 || [];
             targetPagination.page = 2;
@@ -3458,6 +3506,11 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.channelsVisible = true;
         this.saveCurrentTabSearchState();
       }
+    } catch (error) {
+      if (searchId === this.searchRequestId && currentTab === this.memory.activeNavTab.value) {
+        console.error('Search failed:', error);
+        this.searchError = 'Search could not be completed. Please try again.';
+      }
     } finally {
       if (searchId === this.searchRequestId) {
         this.loading = false;
@@ -3489,6 +3542,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       expectedCategoryId !== (this.selectedCategoryId ?? this.filters?.group_id);
 
     this.loading = true;
+    this.searchError = '';
     this.cdr.markForCheck();
     try {
       const seenKeys = new Set<string>(
@@ -3573,17 +3627,23 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
         if (specs.length === 0) return;
 
+        let hadBucketError = false;
         const responses = await Promise.all(
           specs.map((spec) =>
             (invoke("search", { filters: spec.filters, scope: "home" }) as Promise<Channel[]>).catch(
-              () => [] as Channel[]
+              (error) => {
+                console.error("Failed to load more search results:", error);
+                hadBucketError = true;
+                return null;
+              }
             )
           )
         );
         if (isStale()) return;
 
         specs.forEach((spec, idx) => {
-          const raw = responses[idx] || [];
+          const raw = responses[idx];
+          if (raw === null) return;
           this.searchPagination[spec.key] = {
             page: spec.filters.page,
             reachedMax: raw.length < this.PAGE_SIZE,
@@ -3596,6 +3656,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
             newlyAdded.push(...deduped);
           }
         });
+        if (hadBucketError) {
+          this.searchError = 'Could not load more results. Please try again.';
+        }
       } else {
         const isMovies = currentTab === NavTab.Movies;
         const targetState = isMovies ? this.searchPagination.movies : this.searchPagination.tvShows;
@@ -3613,7 +3676,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           ...(expectedCategoryId != null ? { group_id: expectedCategoryId } : {}),
         };
 
-        const raw = (await invoke("search", { filters, scope: "home" }).catch(() => [])) as Channel[];
+        const raw = (await invoke("search", { filters, scope: "home" })) as Channel[];
         if (isStale()) return;
 
         const rawRows = raw || [];
@@ -3638,14 +3701,16 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
       if (newlyAdded.length > 0) {
         this.allSearchResultsList = [...this.allSearchResultsList, ...newlyAdded];
-        const sortedBatch = this.filterAndSortSearchItems(newlyAdded, query);
-        if (sortedBatch.length > 0) {
-          this.displayedSearchResults = [...this.displayedSearchResults, ...sortedBatch];
-        }
+        // A later page can contain a stronger relevance match or an earlier
+        // alphabetical item, so re-apply the selected ordering to every result.
+        this.applySearchSortAndFilter();
       }
       this.saveCurrentTabSearchState();
     } catch (e) {
       console.error("Failed to load more search results:", e);
+      if (!isStale()) {
+        this.searchError = 'Could not load more results. Please try again.';
+      }
     } finally {
       if (!isStale()) {
         this.loading = false;

@@ -4040,8 +4040,6 @@
         isOpen: false,
         sourceIds: [],
         folders: [],
-        foldersPage: 1,
-        foldersHasMore: true,
         foldersLoading: false,
         foldersSourceKey: '',
         foldersLoaded: false,
@@ -4049,7 +4047,6 @@
         selectedFolderName: 'All Channels',
         hasUserSelectedFolder: false,
         channels: [],
-        channelsPage: 1,
         channelsTopPage: 1,
         channelsBottomPage: 1,
         channelsHasMore: true,
@@ -7980,7 +7977,6 @@
         }
 
         channelSwitcherState.foldersLoading = true;
-        channelSwitcherState.foldersPage = 1;
 
         try {
           let allFolders = [];
@@ -8004,7 +8000,7 @@
           if (hasMore) {
             renderFoldersList();
           }
-          while (hasMore && page <= 50) {
+          while (hasMore) {
             const nextFilters = {
               source_ids: sourceIds,
               media_types: [0],
@@ -8023,7 +8019,6 @@
             page++;
           }
           channelSwitcherState.folders = allFolders;
-          channelSwitcherState.foldersHasMore = false;
           channelSwitcherState.foldersLoaded = true;
           channelSwitcherState.foldersSourceKey = sourceKey;
           if (epoch === channelSwitcherState.openEpoch && channelSwitcherState.isOpen) {
@@ -8192,7 +8187,6 @@
         const loadMode = mode === true ? 'append' : (mode === false ? 'replace' : mode);
         if (channelSwitcherState.channelsLoading) return false;
         channelSwitcherState.channelsLoading = true;
-        channelSwitcherState.channelsPage = page;
         const sourceIds = await ensureSourceIds();
         if (!sourceIds || sourceIds.length === 0) {
           channelSwitcherState.channelsLoading = false;
@@ -8936,13 +8930,17 @@
         if (channelSwitcherState.searchLoading && append) return;
         channelSwitcherState.searchLoading = true;
         channelSwitcherState.searchPage = page;
+        const isCurrentSearch = () =>
+          reqSeq === channelSwitcherState.searchSeq &&
+          channelSwitcherState.isOpen &&
+          channelSwitcherState.isSearching &&
+          channelSwitcherState.searchQuery === val;
         const sourceIds = await ensureSourceIds();
         if (!sourceIds || sourceIds.length === 0) {
-          channelSwitcherState.searchLoading = false;
+          if (isCurrentSearch()) channelSwitcherState.searchLoading = false;
           return;
         }
-        if (reqSeq !== channelSwitcherState.searchSeq || !channelSwitcherState.isOpen || !channelSwitcherState.isSearching) {
-          channelSwitcherState.searchLoading = false;
+        if (!isCurrentSearch()) {
           return;
         }
 
@@ -8988,7 +8986,7 @@
             });
           }
 
-          if (reqSeq !== channelSwitcherState.searchSeq || !channelSwitcherState.isOpen || !channelSwitcherState.isSearching) {
+          if (!isCurrentSearch()) {
             return;
           }
 
@@ -9002,6 +9000,40 @@
             channelSwitcherState.matchingChannels = newChannels;
             renderFoldersList();
             renderChannelsList(false);
+
+            // Folder search is not scroll-paginated, so collect every matching
+            // category page rather than exposing only the first 36 folders.
+            let folderPage = 2;
+            let previousFolderPage = folderResults || [];
+            let addedMoreFolders = false;
+            while (previousFolderPage.length >= 36) {
+              const nextFolderResults = (await tauriInvoke('search', {
+                filters: {
+                  source_ids: sourceIds,
+                  media_types: [0],
+                  view_type: 2,
+                  query: val,
+                  page: folderPage,
+                  use_keywords: true,
+                  sort: 0,
+                },
+              })) || [];
+
+              if (!isCurrentSearch()) {
+                return;
+              }
+
+              const nextFolders = nextFolderResults.filter((g) => g.id != null && g.name);
+              if (nextFolders.length > 0) {
+                channelSwitcherState.matchingFolders = channelSwitcherState.matchingFolders.concat(nextFolders);
+                addedMoreFolders = true;
+              }
+              previousFolderPage = nextFolderResults;
+              folderPage++;
+            }
+            if (addedMoreFolders) {
+              renderFoldersList();
+            }
           } else if (newChannels.length > 0) {
             channelSwitcherState.matchingChannels = channelSwitcherState.matchingChannels.concat(newChannels);
             renderChannelsList(true, newChannels);
@@ -9009,7 +9041,8 @@
         } catch (err) {
           console.warn('Channel switcher search error:', err);
         } finally {
-          channelSwitcherState.searchLoading = false;
+          // An older request must never clear the loading state of a newer query.
+          if (isCurrentSearch()) channelSwitcherState.searchLoading = false;
         }
       }
 
@@ -9022,6 +9055,9 @@
 
           clearTimeout(channelSwitcherState.searchDebounceTimer);
           const reqSeq = ++channelSwitcherState.searchSeq;
+          // Prevent the previous query from paging while this input is debounced.
+          channelSwitcherState.searchLoading = false;
+          channelSwitcherState.searchHasMore = false;
           channelSwitcherState.searchDebounceTimer = setTimeout(() => {
             if (!val) {
               channelSwitcherState.isSearching = false;
