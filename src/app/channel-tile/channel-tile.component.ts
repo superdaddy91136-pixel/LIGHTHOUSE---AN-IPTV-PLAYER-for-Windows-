@@ -8,6 +8,7 @@ import {
   OnChanges,
   OnDestroy,
   OnInit,
+  Optional,
   Output,
   SimpleChanges,
   ViewChild,
@@ -42,8 +43,9 @@ import { HomeDiscoveryStateService } from "../services/home-discovery-state.serv
 import { SearchStateService } from "../services/search-state.service";
 import { VersionMatchingService } from "../services/version-matching.service";
 import { NavTab } from "../models/navTab";
-import { cleanMediaTitle } from "../utils/media-presentation";
+import { cleanMediaTitle, extractYear } from "../utils/media-presentation";
 import { EpgQueueManager } from "../services/epg-queue-manager";
+import { TmdbEnrichmentService } from "../services/tmdb-enrichment.service";
 
 @Component({
   selector: "app-channel-tile",
@@ -67,6 +69,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
     private versionMatching: VersionMatchingService,
     private cdr: ChangeDetectorRef,
     private ngZone: NgZone,
+    @Optional() private tmdbEnrichment?: TmdbEnrichmentService,
   ) { }
   @Input() channel?: Channel;
   @Input() id!: number;
@@ -96,6 +99,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
 
   // Precomputed properties to avoid thousands of template method calls per second
   cleanTitle: string = '';
+  releaseYear: string = '';
   sourceName: string = '';
   epgTimeDisplay: string = '';
   epgProgress: number = 0;
@@ -121,6 +125,24 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
         }
       }),
     );
+    if (this.tmdbEnrichment?.enrichmentUpdated$) {
+      this.subscriptions.push(
+        this.tmdbEnrichment.enrichmentUpdated$.subscribe((updated) => {
+          if (
+            this.channel &&
+            !this.releaseYear &&
+            !this.isGroupTile &&
+            !this.isLivestreamChannel &&
+            !this.isLiveTvMode &&
+            Number(updated.providerItemId) === Number(this.channel.id) &&
+            updated.releaseYear
+          ) {
+            this.releaseYear = updated.releaseYear;
+            this.cdr.markForCheck();
+          }
+        }),
+      );
+    }
     this.syncEpgTickSubscription();
     if (this.isEpgEligible()) {
       this.loadNowPlayingEPG();
@@ -137,7 +159,25 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
 
       // If channel ID is identical, keep existing EPG and image state intact (prevents layout shifts & flickering)
       if (prev && curr && prev.id === curr.id) {
-        this.syncEpgTickSubscription();
+        if (this.tmdbEnrichment?.enrichmentUpdated$) {
+      this.subscriptions.push(
+        this.tmdbEnrichment.enrichmentUpdated$.subscribe((updated) => {
+          if (
+            this.channel &&
+            !this.releaseYear &&
+            !this.isGroupTile &&
+            !this.isLivestreamChannel &&
+            !this.isLiveTvMode &&
+            Number(updated.providerItemId) === Number(this.channel.id) &&
+            updated.releaseYear
+          ) {
+            this.releaseYear = updated.releaseYear;
+            this.cdr.markForCheck();
+          }
+        }),
+      );
+    }
+    this.syncEpgTickSubscription();
         this.cdr.markForCheck();
         return;
       }
@@ -162,6 +202,24 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
         this.epgProgress = 0;
       }
     }
+    if (this.tmdbEnrichment?.enrichmentUpdated$) {
+      this.subscriptions.push(
+        this.tmdbEnrichment.enrichmentUpdated$.subscribe((updated) => {
+          if (
+            this.channel &&
+            !this.releaseYear &&
+            !this.isGroupTile &&
+            !this.isLivestreamChannel &&
+            !this.isLiveTvMode &&
+            Number(updated.providerItemId) === Number(this.channel.id) &&
+            updated.releaseYear
+          ) {
+            this.releaseYear = updated.releaseYear;
+            this.cdr.markForCheck();
+          }
+        }),
+      );
+    }
     this.syncEpgTickSubscription();
     this.cdr.markForCheck();
   }
@@ -169,6 +227,7 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
   private updateChannelState(): void {
     if (!this.channel) {
       this.cleanTitle = '';
+      this.releaseYear = '';
       this.sourceName = '';
       this.isCard = true;
       this.isLivestreamChannel = false;
@@ -187,6 +246,12 @@ export class ChannelTileComponent implements OnInit, OnDestroy, OnChanges {
     this.isGroupTile = this.channel.media_type === MediaType.group;
     this.isSeriesTile = this.channel.media_type === MediaType.serie;
     this.isMovieTile = this.channel.media_type === MediaType.movie;
+    this.releaseYear =
+      !this.isGroupTile && !this.isLivestreamChannel && !this.isLiveTvMode
+        ? extractYear(this.channel.name) ||
+          this.tmdbEnrichment?.getEnrichmentSync(this.channel)?.releaseYear ||
+          ''
+        : '';
 
     if (this.channel.image && ChannelTileComponent.brokenImages.has(this.channel.image)) {
       this.showImage = false;

@@ -446,4 +446,76 @@ describe('HomeDiscoveryComponent (Phase 4B Continue Watching DB Reads)', () => {
       delete mockTmdbEnrichment.getEpisodeNameSync;
     }
   });
+
+  it('populates card releaseYear from title, TMDB cache, and parent series on Home discovery rows', () => {
+    const parentSeries: Channel = {
+      id: 901,
+      name: 'Severance (2022)',
+      media_type: MediaType.serie,
+      source_id: 1,
+      url: '901',
+    };
+    const movieWithTitleYear: Channel = {
+      id: 101,
+      name: 'Inception (2010)',
+      media_type: MediaType.movie,
+      source_id: 1,
+      stream_id: 101,
+    };
+    const movieWithTmdbYear: Channel = {
+      id: 102,
+      name: 'Interstellar',
+      media_type: MediaType.movie,
+      source_id: 1,
+      stream_id: 102,
+    };
+    const cwEpisode: Channel = {
+      id: 6101,
+      name: 'S01E04 - The You You Are',
+      media_type: MediaType.serie,
+      source_id: 1,
+      series_id: 901,
+      season_id: 91,
+      episode_num: 4,
+    };
+
+    component.loadedSeries = [parentSeries];
+    let tmdbYearMap = new Map<number, string>([[102, '2014']]);
+    spyOn(mockTmdbEnrichment, 'getEnrichmentSync').and.callFake((ch?: Channel) =>
+      ch?.id != null && tmdbYearMap.has(ch.id) ? { releaseYear: tmdbYearMap.get(ch.id) } : undefined,
+    );
+    const markForCheckSpy = spyOn(mockCdr, 'markForCheck');
+
+    const movieRow = {
+      id: 'row-popular-movies',
+      title: 'Popular Movies',
+      items: [movieWithTitleYear, movieWithTmdbYear],
+    };
+    const cwRow = {
+      id: 'row-continue-watching',
+      title: 'Continue Watching',
+      items: [cwEpisode],
+    };
+    component.discoveryRows = [cwRow, movieRow];
+
+    const cwCards = component.getRowCards(cwRow);
+    expect(cwCards[0].cleanTitle).toBe('Severance · S1 E4 · The You You Are');
+    expect(cwCards[0].releaseYear).toBe('2022');
+
+    const movieCards = component.getRowCards(movieRow);
+    expect(movieCards[0].releaseYear).toBe('2010');
+    expect(movieCards[1].releaseYear).toBe('2014');
+
+    // Enrichment update invalidates cached row cards and refreshes releaseYear
+    tmdbYearMap.set(102, '2015');
+    component.applyEnrichmentUpdate({
+      providerItemId: 102,
+      mediaType: 'movie',
+      normalizedTitle: 'interstellar',
+      releaseYear: '2015',
+    } as any);
+
+    expect(markForCheckSpy).toHaveBeenCalled();
+    expect(component.getRowCards(movieRow)[1].releaseYear).toBe('2015');
+  });
 });

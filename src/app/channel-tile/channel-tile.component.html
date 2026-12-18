@@ -143,8 +143,12 @@
     <!-- Card Info -->
     <div class="card-info">
       <h5 class="card-title text-truncate" [title]="channel?.name || ''">{{ cleanTitle }}</h5>
-      <div class="card-meta-line d-flex align-items-center justify-content-between">
-        <span class="meta-source text-truncate" *ngIf="sourceName">{{ sourceName }}</span>
+      <div class="card-meta-line d-flex align-items-center justify-content-between gap-2">
+        <div class="card-meta-primary d-flex align-items-center gap-1">
+          <span class="meta-year" *ngIf="releaseYear">{{ releaseYear }}</span>
+          <span class="meta-dot" *ngIf="releaseYear && sourceName" aria-hidden="true">·</span>
+          <span class="meta-source text-truncate" *ngIf="sourceName">{{ sourceName }}</span>
+        </div>
         <span class="meta-type-tag" *ngIf="isGroupTile">Category</span>
         <span class="meta-type-tag" *ngIf="!isGroupTile && isSeriesTile">Series</span>
         <span class="meta-type-tag" *ngIf="!isGroupTile && isMovieTile">Movie</span>

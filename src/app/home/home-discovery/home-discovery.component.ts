@@ -79,6 +79,7 @@ export interface DiscoveryCardView {
   artworkUrl: string | undefined;
   isBroken: boolean;
   cleanTitle: string;
+  releaseYear?: string;
   watchProgress: number;
 }
 export type HeroCategory = "english" | "hindi" | "korean" | "uk" | "anime" | "international";
@@ -246,6 +247,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       artworkUrl: isCw ? this.getContinueWatchingArtwork(item) : this.getCardArtwork(item),
       isBroken: this.isImageBroken(item.id),
       cleanTitle: isCw ? this.getContinueWatchingTitle(item) : this.getCleanTitle(item),
+      releaseYear: this.getCardYear(item),
       watchProgress: isCw ? this.getWatchProgress(item) : 0,
     }));
 
@@ -6888,6 +6890,14 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.cwArtworkCache.delete(enrichment.providerItemId);
     this.invalidateRowCardViews();
 
+    if (
+      this.discoveryRows.some((row) =>
+        row.items.some((item) => item.id === enrichment.providerItemId),
+      )
+    ) {
+      this.cdr.markForCheck();
+    }
+
     const cwRow = this.masterDiscoveryRows.find((r) => r.id === "row-continue-watching");
     if (cwRow && cwRow.items.length > 0 && enrichment.mediaType === "tv") {
       let cwUpdated = false;
@@ -7852,8 +7862,20 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   }
 
   getCardYear(channel: Channel): string | undefined {
-    const cached = this.tmdbEnrichment.getEnrichmentSync(channel);
-    return cached?.releaseYear || extractYear(channel.name);
+    if (!channel) return undefined;
+    const parentSeries =
+      this.isTvShow(channel) && channel.series_id != null
+        ? this.findSeriesChannelSync(channel)
+        : undefined;
+    const target = parentSeries || channel;
+    const cached =
+      this.tmdbEnrichment.getEnrichmentSync(target) ||
+      (target !== channel ? this.tmdbEnrichment.getEnrichmentSync(channel) : undefined);
+    return (
+      extractYear(channel.name) ||
+      (target !== channel ? extractYear(target.name) : undefined) ||
+      cached?.releaseYear
+    );
   }
 
   enqueueVisibleCardsEnrichment(): void {
