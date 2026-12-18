@@ -3477,6 +3477,51 @@ export class EmbeddedPlayerService implements OnDestroy {
     }
   }
 
+  public async markItemWatched(
+    channel: Channel,
+    tmdbId?: number | null,
+  ): Promise<WatchProgressRecord | null> {
+    if (!channel?.id || channel.media_type === MediaType.livestream) {
+      return null;
+    }
+    const channelId = channel.id;
+    const existing = this.getCachedProgressRecord(channelId);
+    const durationSec =
+      existing?.duration_sec && existing.duration_sec > 0 ? existing.duration_sec : 0;
+    const positionSec = durationSec > 0 ? durationSec : (existing?.position_sec ?? 0);
+    const resolvedTmdbId =
+      tmdbId ?? existing?.tmdb_id ?? this.tmdbEnrichment.getEnrichmentSync(channel)?.tmdbId ?? null;
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    await this.invokeIpc('upsert_watch_progress', {
+      payload: {
+        channel_id: channelId,
+        position_sec: positionSec,
+        duration_sec: durationSec,
+        progress_percent: 100,
+        completed: true,
+        tmdb_id: resolvedTmdbId,
+      },
+    });
+
+    const record: WatchProgressRecord = {
+      identity_key: existing?.identity_key || `manual:${channelId}`,
+      channel_id: channelId,
+      position_sec: positionSec,
+      duration_sec: durationSec,
+      progress_percent: 100,
+      completed: true,
+      updated_at: nowSec,
+      last_watched: nowSec,
+      tmdb_id: resolvedTmdbId,
+    };
+    this.seedCachedProgressRecords([record]);
+    this.homeDiscoveryState?.markContinueWatchingDirty?.();
+    this.watchProgressPersisted$.next(channelId);
+    this.lastWatchedUpdated$.next(channelId);
+    return record;
+  }
+
   public scheduleLegacyWatchHistoryMigration(): void {
     if (typeof localStorage === 'undefined') return;
     if (localStorage.getItem('lh_watch_history_migrated_v1') === '1') return;

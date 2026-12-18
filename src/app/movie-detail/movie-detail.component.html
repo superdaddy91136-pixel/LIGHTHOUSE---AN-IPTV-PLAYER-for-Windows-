@@ -9,10 +9,10 @@
   </button>
 
   <!-- EMBEDDED VIDEO HOST (THEATER & FULLSCREEN IN-APP PLAYER) -->
-  <div class="movie-embedded-host-wrapper"
-       [class.fullscreen-player]="isFullscreen"
-       *ngIf="isPlayingEmbedded">
-    <div id="movie-video-canvas" class="movie-video-canvas"></div>
+  <div class="movie-embedded-host-wrapper embedded-player-host-wrapper"
+       [class.fullscreen-player]="embeddedPlayer.isFullscreen"
+       *ngIf="embeddedPlayer.isPlayingEmbedded">
+    <div id="movie-video-canvas" class="movie-video-canvas embedded-video-canvas"></div>
   </div>
 
   <!-- ========================================== -->
@@ -143,10 +143,10 @@
               (click)="watchNow()" 
               [disabled]="isStartingPlayback">
               <svg viewBox="0 0 24 24" fill="currentColor">
-                <path *ngIf="!isPlayingEmbedded" d="M8,5.14V19.14L19,12.14L8,5.14Z" />
-                <path *ngIf="isPlayingEmbedded" d="M18,18H6V6H18V18Z" />
+                <path *ngIf="!embeddedPlayer.isPlayingEmbedded" d="M8,5.14V19.14L19,12.14L8,5.14Z" />
+                <path *ngIf="embeddedPlayer.isPlayingEmbedded" d="M18,18H6V6H18V18Z" />
               </svg>
-              <span>{{ isStartingPlayback ? 'Starting...' : (isPlayingEmbedded ? 'Stop' : (hasWatchProgress ? 'Resume' : 'Watch Now')) }}</span>
+              <span>{{ isStartingPlayback ? 'Starting...' : (embeddedPlayer.isPlayingEmbedded ? 'Stop' : (hasWatchProgress ? (resumeRemainingText ? 'Resume · ' + resumeRemainingText : 'Resume') : 'Watch Now')) }}</span>
             </button>
 
             <!-- VERSIONS DROPDOWN (Watch Now | Versions (N) ▾) -->
@@ -172,7 +172,7 @@
 
                 <div class="versions-menu-list">
                   <button 
-                    *ngFor="let ver of versions" 
+                    *ngFor="let ver of versions; trackBy: trackByVersionId"
                     class="version-menu-item" 
                     [class.selected]="ver.isSelected"
                     (click)="selectVersion(ver)">
@@ -220,6 +220,19 @@
             </button>
 
             <button 
+              type="button"
+              class="btn-detail-secondary btn-detail-favorite btn-detail-watched"
+              [class.watched]="isMovieWatched"
+              [disabled]="markingWatched || isMovieWatched"
+              (click)="markAsWatched($event)"
+              [attr.aria-label]="isMovieWatched ? 'Watched' : 'Mark as watched'">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z" />
+              </svg>
+              <span class="detail-btn-tooltip">{{ isMovieWatched ? 'Watched' : 'Mark as watched' }}</span>
+            </button>
+
+            <button
               *ngIf="trailer" 
               class="btn-detail-secondary btn-trailer progressive-fade-in" 
               (click)="openTrailer()">
@@ -294,7 +307,7 @@
       <div class="similar-carousel" *ngIf="similarMovies.length > 0">
         <div #similarTrack class="row-track progressive-fade-in" appDragScroll (scroll)="onSimilarScroll()">
         <div 
-          *ngFor="let item of similarMovies" 
+          *ngFor="let item of similarMovies; trackBy: trackByChannelId"
           class="media-card" 
           (click)="selectSimilarMovie(item)" 
           [title]="getSimilarTitle(item.name)">

@@ -37,7 +37,6 @@ import { TmdbEnrichmentService } from '../services/tmdb-enrichment.service';
 import { TvDetailService } from '../services/tv-detail.service';
 import { VersionMatchingService } from '../services/version-matching.service';
 import { FavoritesService } from '../services/favorites.service';
-import { EpisodeSwitcherComponent } from '../episode-switcher/episode-switcher.component';
 import { EmbeddedPlayerService } from '../services/embedded-player.service';
 import { ContinueWatchingEntry } from '../services/home-discovery-state.service';
 import { AmbientBackgroundService } from '../services/ambient-background.service';
@@ -51,6 +50,14 @@ import {
   sanitizeEpisodeTitle,
   formatPlayerEpisodeLabel,
 } from '../utils/media-presentation';
+import {
+  formatDetailRuntime,
+  formatRemainingDuration,
+  pickRotatedBackdropPath,
+  querySimilarCatalogItems,
+  resetDetailScrollPosition,
+  resolveFallbackBackdropUrl,
+} from '../utils/detail-page-helpers';
 import {
   getTmdbBackdropUrl,
   getTmdbPosterUrl,
@@ -119,14 +126,9 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   qualityBadge?: string;
   rating?: number;
   contentRating?: string;
-  voteCount?: number;
   numberOfSeasons?: number;
-  numberOfEpisodes?: number;
   status?: string;
   creator?: string;
-  firstAirDate?: string;
-  lastAirDate?: string;
-  originalLanguage?: string;
   castAndCrew: TmdbCreditCard[] = [];
   trailer?: TmdbVideo;
   safeTrailerUrl?: SafeResourceUrl;
@@ -147,10 +149,12 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   enrichedEpisodes: EnrichedEpisode[] = [];
   upcomingEpisodes: UpcomingEpisode[] = [];
   continueEpisode?: EnrichedEpisode;
+  continueRemainingText?: string;
   lastWatchedEpisode?: Channel;
   highlightedEpisodeId?: number;
   loadingSeasons: boolean = false;
   loadingEpisodes: boolean = false;
+  private markingEpisodeIds = new Set<number>();
 
   // Similar Shows
   similarShows: Channel[] = [];
@@ -176,11 +180,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   private similarLoadRequestId = 0;
   private episodeCache = new Map<string, Channel[]>();
   private episodeRequests = new Map<string, Promise<Channel[]>>();
-  private episodeTitleCache = new Map<string, string>();
   @ViewChild('similarTrack') similarTrack?: ElementRef<HTMLDivElement>;
-  @ViewChild('seasonSelectorTrack') seasonSelectorTrack?: ElementRef<HTMLDivElement>;
-  @ViewChild(EpisodeSwitcherComponent) episodeSwitcher?: EpisodeSwitcherComponent;
-  activePlayingEpisode?: Channel;
   private livePlaybackProgress: Record<number, number> = {};
   private seriesProgressByChannelId = new Map<number, ContinueWatchingEntry>();
   private seriesProgressByCoord = new Map<string, ContinueWatchingEntry>();
@@ -188,6 +188,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   private seriesProgressLoaded: boolean = false;
   private cachedLegacyProgressStore: Record<string, any> | null = null;
   private lastLegacyProgressReadAt: number = 0;
+  private versionLoadPromise?: Promise<void>;
 
   protected invokeIpc<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     return invoke<T>(cmd, args);
@@ -214,21 +215,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
 
   private resetScrollPosition(): void {
-    try {
-      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
-    } catch {
-      window.scrollTo(0, 0);
-    }
-    if (document.documentElement) {
-      document.documentElement.scrollTop = 0;
-    }
-    if (document.body) {
-      document.body.scrollTop = 0;
-    }
-    const main = document.querySelector('.app-main');
-    if (main) {
-      main.scrollTop = 0;
-    }
+    resetDetailScrollPosition();
   }
 
   ngOnInit(): void {
@@ -415,6 +402,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.releaseYear = extractYear(show.name);
     this.qualityBadge = extractQuality(show.name);
     this.synopsis = selectSynopsis(show);
+    this.isSynopsisExpanded = false;
     this.posterUrl = show.image;
     this.enrichment = undefined;
     this.versions = [];
@@ -425,14 +413,10 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.loadingVersions = true;
     this.genres = [];
     this.rating = undefined;
-    this.voteCount = undefined;
+    this.contentRating = undefined;
     this.numberOfSeasons = undefined;
-    this.numberOfEpisodes = undefined;
     this.status = undefined;
     this.creator = undefined;
-    this.firstAirDate = undefined;
-    this.lastAirDate = undefined;
-    this.originalLanguage = undefined;
     this.castAndCrew = [];
     this.trailer = undefined;
     this.safeTrailerUrl = undefined;
@@ -447,32 +431,53 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.episodeImageErrors.clear();
     this.episodeCache.clear();
     this.episodeRequests.clear();
-    this.episodeTitleCache.clear();
     this.seasons = [];
     this.selectedSeason = undefined;
+    this.selectedSeasonNumber = 1;
     this.episodes = [];
     this.enrichedEpisodes = [];
     this.upcomingEpisodes = [];
     this.loadingSeasons = false;
     this.loadingEpisodes = false;
+    this.markingEpisodeIds.clear();
     this.continueEpisode = undefined;
+    this.continueRemainingText = undefined;
     this.lastWatchedEpisode = undefined;
     this.highlightedEpisodeId = undefined;
 
-    // 1. Synchronous cache read: check show ID, or cached versions for THIS show
-    let cached = this.tmdbEnrichment.getEnrichmentSync(show);
-    if (!cached) {
-      const cachedVersions = this.versionMatching.getCachedVersions(show, this.releaseYear);
-      if (cachedVersions?.length) {
-        for (const v of cachedVersions) {
-          cached = this.tmdbEnrichment.getEnrichmentSync(v.channel);
-          if (cached?.backdropPath && cached.backdropVersion === 1) break;
+    // 1. Synchronous cache read: check cached versions and TMDB enrichment
+    const cachedVersions = this.versionMatching.getCachedVersions(show, this.releaseYear);
+    let activeShow = show;
+    if (cachedVersions?.length) {
+      const cachedTarget = this.resolveTargetVersion(show, cachedVersions);
+      if (cachedTarget) {
+        this.versions = cachedVersions;
+        this.selectedVersion = cachedTarget;
+        this.versions.forEach((v) => (v.isSelected = v.channel.id === cachedTarget.channel.id));
+        if (cachedTarget.channel.id !== show.id) {
+          activeShow = cachedTarget.channel;
+          this.show = activeShow;
+          if (this.show.media_type == null || Number(this.show.media_type) !== MediaType.serie) {
+            this.show.media_type = MediaType.serie;
+          }
+          this.qualityBadge = cachedTarget.qualityBadge || extractQuality(cachedTarget.channel.name);
         }
       }
     }
 
+    let cached = this.tmdbEnrichment.getEnrichmentSync(activeShow);
+    if (!cached && activeShow !== show) {
+      cached = this.tmdbEnrichment.getEnrichmentSync(show);
+    }
+    if (!cached && cachedVersions?.length) {
+      for (const v of cachedVersions) {
+        cached = this.tmdbEnrichment.getEnrichmentSync(v.channel);
+        if (cached?.backdropPath && cached.backdropVersion === 1) break;
+      }
+    }
+
     if (cached) {
-      this.applyEnrichment(cached, show.id);
+      this.applyEnrichment(cached, activeShow.id);
       // Keep skeleton shimmer active while async enrichment retrieves backdrops if cache lacks one
       this.loadingEnrichment = !this.backdropUrl;
     } else {
@@ -494,11 +499,15 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     // 2. Cache-first async retrieval / background enrichment
-    this.tmdbEnrichment.getEnrichment(show, true, 'high')
+    this.tmdbEnrichment.getEnrichment(activeShow, true, 'high')
       .then((res) => {
         if (enrichmentReqId !== this.enrichmentLoadRequestId) return;
         if (res) {
+          const hadGenres = this.genres.length > 0;
           this.applyEnrichment(res);
+          if (!hadGenres && this.genres.length > 0) {
+            void this.loadSimilarShows(this.show || activeShow);
+          }
           if (this.selectedSeason) {
             this.reEnrichEpisodes();
           }
@@ -514,15 +523,37 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         }
       });
 
-    // 3. Both paths are local-cache first and independent. Do not make the
-    // version selector wait for episode/history work or a provider refresh.
-    void this.loadSeasonsAndEpisodes(show);
-    void this.loadVersions(show);
+    // 3. Load seasons/episodes and versions in parallel; versionLoadPromise avoids
+    // triggering a redundant Xtream get_episodes request before version selection settles.
+    let trackedPromise: Promise<void> | undefined;
+    trackedPromise = this.loadVersions(activeShow).finally(() => {
+      if (this.versionLoadPromise === trackedPromise) {
+        this.versionLoadPromise = undefined;
+      }
+    });
+    this.versionLoadPromise = trackedPromise;
+    void this.loadSeasonsAndEpisodes(activeShow);
 
     // 4. Load Similar Shows
-    this.loadSimilarShows(show);
+    this.loadSimilarShows(activeShow);
 
     this.checkSynopsisLength();
+  }
+
+  private resolveTargetVersion(show: Channel, versions: MediaVersion[]): MediaVersion | undefined {
+    const preferred = this.versionMatching.getPreferredVersion(
+      show,
+      versions,
+      this.enrichment?.releaseYear,
+    );
+    const isManual = this.versionMatching.isUserSelectedVersion(show, this.enrichment?.releaseYear);
+    if (preferred && isManual) {
+      return preferred;
+    }
+    if (preferred && this.versionMatching.isEnglishVersion(preferred)) {
+      return preferred;
+    }
+    return this.versionMatching.getDefaultVersion(versions, show) || preferred;
   }
 
   async loadVersions(show: Channel): Promise<void> {
@@ -536,26 +567,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       if (requestId !== this.versionLoadRequestId) return;
       this.versions = vers;
 
-      // Check for previously saved version preference or playback history
-      const preferred = this.versionMatching.getPreferredVersion(
-        show,
-        this.versions,
-        this.enrichment?.releaseYear,
-      );
-
-      const isManual = this.versionMatching.isUserSelectedVersion(show, this.enrichment?.releaseYear);
-      let targetVersion: MediaVersion | undefined;
-
-      if (preferred && isManual) {
-        // User explicitly picked this version in the UI - never override it
-        targetVersion = preferred;
-      } else if (preferred && this.versionMatching.isEnglishVersion(preferred)) {
-        // Preferred version is already an English version
-        targetVersion = preferred;
-      } else {
-        // Automatically prefer English whenever available, otherwise fall back to preferred/default
-        targetVersion = this.versionMatching.getDefaultVersion(this.versions, show) || preferred;
-      }
+      const targetVersion = this.resolveTargetVersion(show, this.versions);
 
       if (targetVersion) {
         this.selectedVersion = targetVersion;
@@ -591,6 +603,9 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
           this.enrichedEpisodes = [];
           this.upcomingEpisodes = [];
           this.continueEpisode = undefined;
+          // Clear versionLoadPromise before awaiting loadSeasonsAndEpisodes so the
+          // target-version load cannot wait on the outer loadVersions promise.
+          this.versionLoadPromise = undefined;
           await this.loadSeasonsAndEpisodes(this.show);
         }
       } else {
@@ -701,88 +716,15 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   /** Tracks whether backdrop rotation index has been chosen for the current visit */
   private backdropRotationApplied: boolean = false;
 
-  /**
-   * Picks a rotated backdrop path for this detail-screen visit.
-   * Only uses eligible backdrop images starting from index 1 (never index 0).
-   * Rotates through eligible backdrops on each reopening of the detail screen.
-   * Persists the chosen index and path in localStorage.
-   */
   private pickRotatedBackdrop(enr: TmdbMediaEnrichment): string | undefined {
-    // Only accept backdrops verified by the new selection logic (backdropVersion === 1)
-    if (enr.backdropVersion !== 1 || !enr.backdropPath) {
-      return undefined;
-    }
-
-    const paths = (enr.backdropPaths && enr.backdropPaths.length > 0
-      ? enr.backdropPaths
-      : [enr.backdropPath]
-    ).filter(
-      (p) =>
-        p &&
-        p.trim() !== '' &&
-        (!enr.posterPath ||
-          p.trim().replace(/^\//, '') !== enr.posterPath.trim().replace(/^\//, '')),
-    );
-
-    if (paths.length === 0) {
-      this.currentBackdropPath = undefined;
-      return undefined;
-    }
-
-    // If only one eligible backdrop exists, display it without rotation.
-    if (paths.length === 1) {
-      this.currentBackdropPath = paths[0];
-      return paths[0];
-    }
-
-    const storageKey = `lh_backdrop_idx_${enr.tmdbId}`;
-    const pathKey = `lh_backdrop_path_${enr.tmdbId}`;
-
-    if (!this.backdropRotationApplied) {
-      this.backdropRotationApplied = true;
-      try {
-        const persistedPath = localStorage.getItem(pathKey);
-        const prev = localStorage.getItem(storageKey);
-        const prevIdx = prev != null ? parseInt(prev, 10) : -1;
-
-        // If persisted path is not in eligible paths (e.g. was the old index 0 or invalid), start fresh at 0
-        const isPersistedValid = !!(persistedPath && paths.includes(persistedPath));
-        const nextIdx =
-          !isPersistedValid || isNaN(prevIdx) || prevIdx < 0 || prevIdx >= paths.length
-            ? 0
-            : (prevIdx + 1) % paths.length;
-
-        const chosen = paths[nextIdx] || paths[0];
-        localStorage.setItem(storageKey, String(nextIdx));
-        localStorage.setItem(pathKey, chosen);
-        this.currentBackdropPath = chosen;
-        return chosen;
-      } catch {
-        this.currentBackdropPath = paths[0];
-        return paths[0];
-      }
-    }
-
-    if (this.currentBackdropPath && paths.includes(this.currentBackdropPath)) {
-      return this.currentBackdropPath;
-    }
-
-    try {
-      const persistedPath = localStorage.getItem(pathKey);
-      if (persistedPath && paths.includes(persistedPath)) {
-        this.currentBackdropPath = persistedPath;
-        return persistedPath;
-      }
-      const idx = parseInt(localStorage.getItem(storageKey) || '0', 10);
-      const chosen =
-        paths[isNaN(idx) || idx < 0 || idx >= paths.length ? 0 : idx % paths.length] ||
-        paths[0];
-      this.currentBackdropPath = chosen;
-      return chosen;
-    } catch {
-      this.currentBackdropPath = paths[0];
-      return paths[0];
-    }
+    const state = {
+      backdropRotationApplied: this.backdropRotationApplied,
+      currentBackdropPath: this.currentBackdropPath,
+    };
+    const chosen = pickRotatedBackdropPath(enr, state);
+    this.backdropRotationApplied = state.backdropRotationApplied;
+    this.currentBackdropPath = state.currentBackdropPath;
+    return chosen;
   }
 
   applyEnrichment(enr: TmdbMediaEnrichment, forShowId?: number): void {
@@ -827,14 +769,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.releaseYear = enr.releaseYear;
     }
 
-    if (enr.releaseDate) {
-      this.firstAirDate = enr.releaseDate;
-    }
-
-    if (enr.lastAirDate) {
-      this.lastAirDate = enr.lastAirDate;
-    }
-
     if (enr.status) {
       this.status = enr.status;
     }
@@ -845,16 +779,8 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.creator = enr.creator;
     }
 
-    if (enr.originalLanguage) {
-      this.originalLanguage = enr.originalLanguage;
-    }
-
     if (enr.numberOfSeasons) {
       this.numberOfSeasons = enr.numberOfSeasons;
-    }
-
-    if (enr.numberOfEpisodes) {
-      this.numberOfEpisodes = enr.numberOfEpisodes;
     }
 
     if (enr.genres && enr.genres.length > 0) {
@@ -863,7 +789,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
     if (enr.rating) {
       this.rating = enr.rating;
-      this.voteCount = enr.voteCount;
     }
 
     const credits = buildCastAndCrewCards(enr.cast, enr.crew);
@@ -894,12 +819,23 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   formatRuntime(mins?: number): string | undefined {
-    if (!mins || mins <= 0) return undefined;
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    if (h > 0 && m > 0) return `${h}h ${m}m`;
-    if (h > 0) return `${h}h`;
-    return `${m}m`;
+    return formatDetailRuntime(mins);
+  }
+
+  trackByVersionId(index: number, ver: MediaVersion): number | string {
+    return ver.channel?.id ?? ver.rawName ?? index;
+  }
+
+  trackByChannelId(index: number, item: Channel): number | string {
+    return item.id ?? item.name ?? index;
+  }
+
+  trackByEpisodeId(index: number, ep: EnrichedEpisode): number | string {
+    return ep.channel?.id ?? `${ep.seasonNum}:${ep.episodeNum}:${index}`;
+  }
+
+  trackByUpcomingId(_index: number, up: UpcomingEpisode): number {
+    return up.tmdbEpisodeId;
   }
 
   getActorPhoto(path?: string): string | undefined {
@@ -1016,7 +952,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       const cleanSeriesTitle = this.cleanTitle || sanitizeShowTitle(show.name || '');
 
       const [cachedSeasons, seriesProgress] = await Promise.all([
-        this.invokeIpc<Channel[]>('search', { filters: seasonFilters }),
+        this.fetchAllSearchPages(seasonFilters),
         this.invokeIpc<ContinueWatchingEntry[]>('get_series_watch_progress', {
           sourceIds: progressSourceIds,
           seriesId,
@@ -1030,13 +966,17 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
       let effectiveSeriesProgress = seriesProgress || [];
       let seasonChannels = cachedSeasons || [];
+      if (seasonChannels.length === 0 && this.versionLoadPromise) {
+        await this.versionLoadPromise;
+        if (this.show !== show || requestId !== this.seasonLoadRequestId) return;
+      }
       if (seasonChannels.length === 0 && !this.memory.SeriesRefreshed.has(show.id!)) {
         this.memory.SeriesRefreshed.set(show.id!, true);
         try {
           await this.invokeIpc('get_episodes', { channel: show });
           if (this.show !== show || requestId !== this.seasonLoadRequestId) return;
           const [refetchedSeasons, refetchedProgress] = await Promise.all([
-            this.invokeIpc<Channel[]>('search', { filters: seasonFilters }),
+            this.fetchAllSearchPages(seasonFilters),
             this.invokeIpc<ContinueWatchingEntry[]>('get_series_watch_progress', {
               sourceIds: progressSourceIds,
               seriesId,
@@ -1053,7 +993,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       }
 
       if (this.show !== show || requestId !== this.seasonLoadRequestId) return;
-      this.seasons = seasonChannels || [];
+      this.seasons = this.sortSeasonsNumerically(seasonChannels || []);
       this.applySeriesProgressEntries(effectiveSeriesProgress);
 
       const latestEntry = effectiveSeriesProgress?.[0];
@@ -1195,6 +1135,43 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     return this.show?.id;
   }
 
+  private async fetchAllSearchPages(
+    baseFilters: Filters,
+    maxPages: number = 50,
+  ): Promise<Channel[]> {
+    const all: Channel[] = [];
+    const seenIds = new Set<number>();
+    let page = 1;
+    while (page <= maxPages) {
+      const batch =
+        (await this.invokeIpc<Channel[]>('search', {
+          filters: { ...baseFilters, page },
+        })) || [];
+      if (batch.length === 0) break;
+      let addedInBatch = 0;
+      for (const item of batch) {
+        if (item?.id != null) {
+          if (seenIds.has(item.id)) continue;
+          seenIds.add(item.id);
+        }
+        all.push(item);
+        addedInBatch++;
+      }
+      if (batch.length < 36 || addedInBatch === 0) break;
+      page++;
+    }
+    return all;
+  }
+
+  private sortSeasonsNumerically(seasons: Channel[]): Channel[] {
+    return [...seasons].sort((a, b) => {
+      const numA = this.getSeasonNumber(a, Number.MAX_SAFE_INTEGER);
+      const numB = this.getSeasonNumber(b, Number.MAX_SAFE_INTEGER);
+      if (numA !== numB) return numA - numB;
+      return (a.name || '').localeCompare(b.name || '', undefined, { numeric: true });
+    });
+  }
+
   private getCachedEpisodes(cacheKey: string, filters: Filters): Promise<Channel[]> {
     const cached = this.episodeCache.get(cacheKey);
     if (cached) return Promise.resolve(cached);
@@ -1202,7 +1179,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     const inFlight = this.episodeRequests.get(cacheKey);
     if (inFlight) return inFlight;
 
-    const request = this.invokeIpc<Channel[]>('search', { filters })
+    const request = this.fetchAllSearchPages(filters)
       .then((episodes) => {
         const result = episodes || [];
         this.episodeCache.set(cacheKey, result);
@@ -1266,7 +1243,58 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       };
     });
 
+    this.enrichedEpisodes.sort((a, b) => {
+      if (a.episodeNum !== b.episodeNum) return a.episodeNum - b.episodeNum;
+      return a.title.localeCompare(b.title, undefined, { numeric: true });
+    });
+
     this.upcomingEpisodes = this.buildUpcomingEpisodes(tmdbSeason);
+  }
+
+  isMarkingEpisodeWatched(ep: EnrichedEpisode): boolean {
+    return ep.channel?.id != null && this.markingEpisodeIds.has(ep.channel.id);
+  }
+
+  async markEpisodeWatched(ep: EnrichedEpisode, event: MouseEvent): Promise<void> {
+    event.stopPropagation();
+    const chId = ep.channel?.id;
+    if (!chId || ep.isWatched || this.markingEpisodeIds.has(chId)) return;
+    this.markingEpisodeIds.add(chId);
+    this.cdr.markForCheck();
+    try {
+      const rec = await this.embeddedPlayer.markItemWatched(
+        ep.channel,
+        this.enrichment?.tmdbId ?? null,
+      );
+      ep.isWatched = true;
+      (ep.channel as any).last_watched = Date.now();
+      if (rec) {
+        const entry: ContinueWatchingEntry = {
+          identity_key: rec.identity_key,
+          channel: ep.channel,
+          position_sec: rec.position_sec,
+          duration_sec: rec.duration_sec,
+          progress_percent: 100,
+          completed: true,
+          last_watched: rec.last_watched,
+          updated_at: rec.updated_at,
+          is_episode: true,
+          tmdb_id: rec.tmdb_id,
+          season_number: ep.seasonNum,
+          episode_number: ep.episodeNum,
+        };
+        this.seriesProgressByChannelId.set(chId, entry);
+        this.seriesProgressByCoord.set(`${ep.seasonNum}:${ep.episodeNum}`, entry);
+      }
+      this.updateContinueEpisode();
+      this.cdr.markForCheck();
+    } catch (err) {
+      console.warn('Failed to mark episode as watched:', err);
+      this.toastr.error('Could not mark episode as watched');
+    } finally {
+      this.markingEpisodeIds.delete(chId);
+      this.cdr.markForCheck();
+    }
   }
 
   private getTodayIsoDate(): string {
@@ -1354,28 +1382,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       return parseInt(match[2] || match[1], 10);
     }
     return fallback;
-  }
-
-  cleanEpisodeTitle(rawName?: string): string {
-    if (!rawName) return '';
-    const cached = this.episodeTitleCache.get(rawName);
-    if (cached != null) return cached;
-    let clean = cleanMediaTitle(rawName);
-
-    // Strip series name prefix if present
-    if (this.cleanTitle && clean.toLowerCase().startsWith(this.cleanTitle.toLowerCase())) {
-      clean = clean.substring(this.cleanTitle.length).trim();
-    }
-
-    // Strip season/episode markers like "S01E02 -", "S1 E2 :", "1x02 -"
-    clean = clean.replace(/^[-\s]*\bS\d{1,2}\s*E\d{1,2}\b[-\s:]*/i, '');
-    clean = clean.replace(/^[-\s]*\b\d{1,2}x\d{1,2}\b[-\s:]*/i, '');
-    clean = clean.replace(/^[-\s]*\bEpisode\s*\d{1,3}\b[-\s:]*/i, '');
-    clean = clean.replace(/^[-*#~_+=|:–—\s]+/, '');
-
-    const result = clean.trim() || cleanMediaTitle(rawName);
-    this.episodeTitleCache.set(rawName, result);
-    return result;
   }
 
   public applySeriesProgressEntries(entries: ContinueWatchingEntry[]): void {
@@ -1494,16 +1500,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     return undefined;
   }
 
-  private hasDbEpisodeMetrics(entry?: ContinueWatchingEntry): boolean {
-    return Boolean(
-      entry &&
-        (entry.completed ||
-          entry.position_sec > 0 ||
-          entry.duration_sec > 0 ||
-          entry.progress_percent > 0),
-    );
-  }
-
   private isTvEpisodeCompleted(
     channel?: Channel,
     seasonNum?: number,
@@ -1574,6 +1570,26 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private updateContinueEpisode(targetEpisode?: Channel): void {
+    this.resolveContinueEpisode(targetEpisode);
+    this.updateContinueRemainingText();
+  }
+
+  private updateContinueRemainingText(): void {
+    const ep = this.continueEpisode;
+    if (!ep || this.isTvEpisodeCompleted(ep.channel, ep.seasonNum, ep.episodeNum)) {
+      this.continueRemainingText = undefined;
+      return;
+    }
+    const chId = ep.channel?.id;
+    const cached = chId != null ? this.embeddedPlayer.getCachedProgressRecord?.(chId) : undefined;
+    const db = this.findDbProgressForEpisode(ep.channel, ep.seasonNum, ep.episodeNum);
+    const active = cached && (!db || cached.updated_at >= db.updated_at) ? cached : db;
+    this.continueRemainingText = active
+      ? formatRemainingDuration(active.position_sec, active.duration_sec)
+      : undefined;
+  }
+
+  private resolveContinueEpisode(targetEpisode?: Channel): void {
     if (this.enrichedEpisodes.length === 0) {
       if (!this.continueEpisode) {
         this.continueEpisode = undefined;
@@ -1782,13 +1798,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.lastWatchedEpisode = playChannel;
       this.highlightedEpisodeId = playChannel.id;
       this.continueEpisode = enrichedEp;
-
-      this.activePlayingEpisode = playChannel;
-
-      // Close episode switcher if open (do not open during embedded playback)
-      if (this.episodeSwitcher?.isOpen) {
-        this.episodeSwitcher.closePanel();
-      }
+      this.updateContinueRemainingText();
 
       // Format overlay title: "<Series> - S<season>E<episode>: <Episode title>"
       const seriesName = sanitizeShowTitle(this.show?.name || this.cleanTitle);
@@ -1799,9 +1809,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       if (this.selectedSeasonNumber !== enrichedEp.seasonNum && this.seasons.length > 0) {
         const targetSeason = this.seasons.find((s, idx) => {
           if (enrichedEp.channel.season_id != null && s.id === enrichedEp.channel.season_id) return true;
-          const sMatch = s.name?.match(/(\d+)/);
-          const sNum = sMatch ? parseInt(sMatch[1], 10) : idx + 1;
-          return sNum === enrichedEp.seasonNum;
+          return this.getSeasonNumber(s, idx) === enrichedEp.seasonNum;
         });
         if (targetSeason) {
           await this.selectSeason(targetSeason);
@@ -1816,14 +1824,11 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         skipHistory: this.embeddedPlayer.isPlayingEmbedded,
         seriesChannel: this.show,
         seriesTitle: seriesName,
-        seasons: this.seasons.map((s, idx) => {
-          const sMatch = s.name?.match(/(\d+)/);
-          return {
-            id: s.id!,
-            seasonNum: sMatch ? parseInt(sMatch[1], 10) : idx + 1,
-            name: s.name || `Season ${idx + 1}`,
-          };
-        }),
+        seasons: this.seasons.map((s, idx) => ({
+          id: s.id!,
+          seasonNum: this.getSeasonNumber(s, idx),
+          name: s.name || `Season ${idx + 1}`,
+        })),
         currentSeasonNum: enrichedEp.seasonNum,
         currentEpisodeNum: enrichedEp.episodeNum,
         episodes: this.enrichedEpisodes.map((e) => ({
@@ -1844,7 +1849,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.error.handleError(e, 'Failed to start episode playback');
     } finally {
       this.isStartingPlayback = false;
-      this.activePlayingEpisode = undefined;
       this.cdr.detectChanges();
     }
   }
@@ -1865,10 +1869,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     await this.playEpisode(targetEnriched);
-  }
-
-  onEpisodeSwitcherClose(): void {
-    // No-op, panel closes itself
   }
 
   resumeEpisode(): void {
@@ -1924,44 +1924,17 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     const requestId = ++this.similarLoadRequestId;
     this.loadingSimilar = true;
     try {
-      const sourceIds = show.source_id
-        ? [show.source_id]
-        : Array.from(this.memory.Sources.keys());
-
-      // Query local SQLite for series in same category
-      const filters: Filters = {
-        source_ids: sourceIds,
-        group_id: show.group_id,
-        media_types: [MediaType.serie],
-        view_type: ViewMode.All,
-        use_keywords: false,
-        page: 1,
-        sort: SortType.alphabeticalAscending,
-      };
-
-      let results = (await invoke('search', { filters })) as Channel[];
-      if (requestId !== this.similarLoadRequestId) return;
-      let filtered = (results || []).filter((s) => s.id !== show.id);
-
-      // If category has few items, fallback to general series
-      if (filtered.length < 4) {
-        const fallbackFilters: Filters = {
-          source_ids: sourceIds,
-          media_types: [MediaType.serie],
-          view_type: ViewMode.All,
-          use_keywords: false,
-          page: 1,
-          sort: SortType.provider,
-        };
-        const fallbackRes = (await invoke('search', { filters: fallbackFilters })) as Channel[];
-        if (requestId !== this.similarLoadRequestId) return;
-        const extra = (fallbackRes || []).filter(
-          (s) => s.id !== show.id && !filtered.some((f) => f.id === s.id),
-        );
-        filtered = filtered.concat(extra);
-      }
-
-      this.similarShows = filtered.slice(0, 18);
+      this.similarShows = await querySimilarCatalogItems(
+        show,
+        MediaType.serie,
+        Array.from(this.memory.Sources.keys()),
+        () => requestId !== this.similarLoadRequestId,
+        {
+          currentGenres: this.genres,
+          currentYear: this.releaseYear,
+          getEnrichmentSync: (ch) => this.tmdbEnrichment.getEnrichmentSync(ch),
+        },
+      );
     } catch (e) {
       if (requestId !== this.similarLoadRequestId) return;
       console.warn('Failed to load similar shows', e);
@@ -2034,18 +2007,17 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   onBackdropError(): void {
-    if (this.backdropUrl && !this.isBackdropFallback) {
-      const path = this.currentBackdropPath || this.enrichment?.backdropPath;
-      if (path && this.backdropUrl.includes('/w1280/')) {
-        const orig = getTmdbBackdropUrl(path, 'original');
-        if (orig && orig !== this.backdropUrl) {
-          this.backdropUrl = orig;
-          this.isBackdropFallback = true;
-          this.backdropError = false;
-          this.updateAmbientBackground();
-          return;
-        }
-      }
+    const orig = resolveFallbackBackdropUrl(
+      this.backdropUrl,
+      this.isBackdropFallback,
+      this.currentBackdropPath || this.enrichment?.backdropPath,
+    );
+    if (orig) {
+      this.backdropUrl = orig;
+      this.isBackdropFallback = true;
+      this.backdropError = false;
+      this.updateAmbientBackground();
+      return;
     }
     this.backdropError = true;
     this.backdropUrl = undefined;

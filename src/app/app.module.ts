@@ -39,7 +39,6 @@ import { MovieDetailComponent } from './movie-detail/movie-detail.component';
 import { TvDetailComponent } from './tv-detail/tv-detail.component';
 import { DragScrollDirective } from './directives/drag-scroll.directive';
 
-import { EpisodeSwitcherComponent } from './episode-switcher/episode-switcher.component';
 import { SplashScreenComponent } from './splash-screen/splash-screen.component';
 
 import { TimeAgoPipe } from "./pipes/time-ago.pipe";
@@ -56,7 +55,7 @@ import { TimeUntilPipe } from './pipes/time-until.pipe';
     TvDetailComponent,
     DragScrollDirective,
 
-    EpisodeSwitcherComponent,
+
     TimeAgoPipe,
     TimeUntilPipe,
     SetupComponent,

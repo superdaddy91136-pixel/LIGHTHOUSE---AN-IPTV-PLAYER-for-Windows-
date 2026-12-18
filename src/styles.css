@@ -1908,6 +1908,16 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   color: #f06292;
   fill: #f06292;
 }
+.btn-detail-secondary.btn-detail-watched.watched {
+  color: #4ade80;
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.22);
+  cursor: default;
+}
+.btn-detail-secondary.btn-detail-watched.watched svg {
+  color: #4ade80;
+  fill: #4ade80;
+}
 
 /* ── Versions Selector Dropdown ── */
 .versions-dropdown-container {
@@ -3137,6 +3147,32 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   color: #fcd34d;
   background: rgba(245, 158, 11, 0.1);
   border-color: rgba(245, 158, 11, 0.22);
+}
+
+.ep-mark-watched-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ep-mark-watched-btn:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #4ade80;
+}
+
+.ep-mark-watched-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .episode-overview {
@@ -5206,7 +5242,10 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   padding: 44px 14px 14px;
   background: linear-gradient(to top, rgba(0, 0, 0, 0.94) 0%, rgba(0, 0, 0, 0.65) 55%, transparent 100%);
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 2px;
   pointer-events: none;
   opacity: 0;
   transform: translateY(6px);
@@ -5222,8 +5261,8 @@ body:has(app-tv-detail)::-webkit-scrollbar {
 }
 
 .media-card.cw-card .card-title-overlay {
-  padding-bottom: 16px;
-  padding-top: 36px;
+  padding-bottom: 12px;
+  padding-top: 32px;
 }
 
 .overlay-title-wrap {
@@ -5242,6 +5281,16 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   letter-spacing: -0.01em;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 2px 8px rgba(0, 0, 0, 0.7);
   line-height: 1.25;
+}
+
+.overlay-card-year {
+  display: block;
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.74);
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  line-height: 1.2;
 }
 
 .overlay-title-wrap.is-overflowing .overlay-title-text {

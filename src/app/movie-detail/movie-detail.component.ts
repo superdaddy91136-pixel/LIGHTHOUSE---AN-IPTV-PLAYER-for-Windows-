@@ -14,14 +14,11 @@ import {
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { Router } from '@angular/router';
 import { invoke } from '@tauri-apps/api/core';
-import { emit, listen, UnlistenFn } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ToastrService } from 'ngx-toastr';
 import { Subscription } from 'rxjs';
 import { ErrorService } from '../error.service';
 import { MemoryService } from '../memory.service';
 import { Channel } from '../models/channel';
-import { Filters } from '../models/filters';
 import { MediaType } from '../models/mediaType';
 import { SortType } from '../models/sortType';
 import { ViewMode } from '../models/viewMode';
@@ -46,6 +43,14 @@ import {
   extractYear,
   selectSynopsis,
 } from '../utils/media-presentation';
+import {
+  formatDetailRuntime,
+  formatRemainingDuration,
+  pickRotatedBackdropPath,
+  querySimilarCatalogItems,
+  resetDetailScrollPosition,
+  resolveFallbackBackdropUrl,
+} from '../utils/detail-page-helpers';
 import {
   getTmdbBackdropUrl,
   getTmdbPosterUrl,
@@ -87,7 +92,6 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   qualityBadge?: string;
   rating?: number;
   contentRating?: string;
-  voteCount?: number;
   director?: string;
   castAndCrew: TmdbCreditCard[] = [];
   trailer?: TmdbVideo;
@@ -100,6 +104,9 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   showVersionsMenu: boolean = false;
   loadingVersions: boolean = false;
   hasWatchProgress: boolean = false;
+  isMovieWatched: boolean = false;
+  resumeRemainingText?: string;
+  markingWatched: boolean = false;
 
   similarMovies: Channel[] = [];
   loadingSimilar: boolean = false;
@@ -113,17 +120,6 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   backdropError: boolean = false;
   isBackdropFallback: boolean = false;
   castImageErrors: Set<number> = new Set();
-
-  // Embedded player state (Step 2 POC & Step 4 Controls)
-  isPlayingEmbedded: boolean = false;
-  isFullscreen: boolean = false;
-  private unlistenStopped?: UnlistenFn;
-  private unlistenFullscreen?: UnlistenFn;
-  private unlistenSyncBounds?: UnlistenFn;
-  private unlistenAspect?: UnlistenFn;
-  private videoResizeObserver: ResizeObserver | null = null;
-  private syncScheduled: boolean = false;
-  private boundScrollHandler = () => this.syncVideoBounds();
 
   private subs: Subscription[] = [];
   private enrichmentLoadRequestId = 0;
@@ -158,123 +154,7 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   ) {}
 
   private resetScrollPosition(): void {
-    try {
-      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
-    } catch {
-      window.scrollTo(0, 0);
-    }
-    if (document.documentElement) {
-      document.documentElement.scrollTop = 0;
-    }
-    if (document.body) {
-      document.body.scrollTop = 0;
-    }
-    const main = document.querySelector('.app-main');
-    if (main) {
-      main.scrollTop = 0;
-    }
-  }
-
-  private savedScrollTop: number = 0;
-  private savedMainScrollTop: number = 0;
-  private lastFullscreenExitAt: number = 0;
-  private revealGeneration: number = 0;
-  private isWaitingForReveal: boolean = false;
-  private cancelPendingReveal?: () => void;
-
-  private saveScrollPosition(): void {
-    try {
-      this.savedScrollTop = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
-    } catch {
-      this.savedScrollTop = 0;
-    }
-    const main = document.querySelector('.app-main');
-    this.savedMainScrollTop = main ? main.scrollTop : 0;
-  }
-
-  private applySavedScrollPosition(): void {
-    try {
-      window.scrollTo({ top: this.savedScrollTop, behavior: 'instant' as ScrollBehavior });
-    } catch {
-      window.scrollTo(0, this.savedScrollTop);
-    }
-    const main = document.querySelector('.app-main');
-    if (main) {
-      main.scrollTop = this.savedMainScrollTop;
-    }
-  }
-
-  private restoreScrollPosition(): void {
-    this.applySavedScrollPosition();
-    requestAnimationFrame(() => {
-      this.applySavedScrollPosition();
-    });
-  }
-
-  private cancelReveal(): void {
-    this.revealGeneration++;
-    this.isWaitingForReveal = false;
-    if (this.cancelPendingReveal) {
-      this.cancelPendingReveal();
-      this.cancelPendingReveal = undefined;
-    }
-  }
-
-  private finishEmbeddedReveal(refreshProgress: boolean): void {
-    this.cancelPendingReveal = undefined;
-    this.isWaitingForReveal = false;
-    this.isFullscreen = false;
-    document.body.classList.remove('theater-mode-active');
-    document.body.classList.remove('fullscreen-player-active');
-    this.isPlayingEmbedded = false;
-    this.restoreScrollPosition();
-    this.cdr.detectChanges();
-    if (refreshProgress) {
-      void this.refreshAuthoritativeWatchProgress(true);
-    }
-  }
-
-  private waitForFullscreenResizeThenReveal(exitedFullscreen: boolean, refreshProgress: boolean): void {
-    this.cancelReveal();
-    if (!exitedFullscreen) {
-      this.finishEmbeddedReveal(refreshProgress);
-      return;
-    }
-
-    this.isWaitingForReveal = true;
-    const gen = this.revealGeneration;
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let rafId: number | null = null;
-
-    const cleanup = () => {
-      window.removeEventListener('resize', onResize);
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-    };
-
-    const complete = () => {
-      if (settled || gen !== this.revealGeneration) return;
-      settled = true;
-      cleanup();
-      this.finishEmbeddedReveal(refreshProgress);
-    };
-
-    const onResize = () => {
-      if (settled || gen !== this.revealGeneration) return;
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => complete());
-    };
-
-    window.addEventListener('resize', onResize, { passive: true });
-    timer = setTimeout(() => complete(), 160);
-    this.cancelPendingReveal = cleanup;
+    resetDetailScrollPosition();
   }
 
   ngOnInit(): void {
@@ -334,45 +214,16 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       }),
     );
 
-    // Listen for embedded player stopped event (from overlay or MPV EOF)
-    listen('embedded-poc-stopped', () => {
-      if (this.isStoppingEmbedded || this.isWaitingForReveal) return;
-      const shouldStopBackend = this.isPlayingEmbedded;
-      if (shouldStopBackend) {
-        void this.embeddedPlayer?.flushCurrentProgress?.(this.movie?.id);
-      }
-      const exitedFullscreen =
-        this.isFullscreen ||
-        document.body.classList.contains('fullscreen-player-active') ||
-        Date.now() - this.lastFullscreenExitAt < 250;
-      this.cleanupVideoResizeObserver();
-      if (this.isFullscreen) {
-        this.isFullscreen = false;
-        invoke('set_main_window_fullscreen', { fullscreen: false }).catch(console.warn);
-      }
-      if (shouldStopBackend) {
-        invoke('stop_embedded_poc').catch((e) => console.warn('stop_embedded_poc error', e));
-      }
-      this.waitForFullscreenResizeThenReveal(exitedFullscreen, true);
-    }).then((un) => (this.unlistenStopped = un));
-
-    // Listen for fullscreen state changes from the Rust backend
-    listen('player-fullscreen-changed', (event: any) => {
-      this.applyFullscreenState(!!event.payload);
-    }).then((un) => (this.unlistenFullscreen = un));
-
-    // Listen for video bounds sync triggers from backend (e.g. window resize/restore)
-    listen('sync-video-bounds', () => {
-      this.syncVideoBounds();
-    }).then((un) => (this.unlistenSyncBounds = un));
-
-    // Listen for video display aspect ratio changes from MPV backend
-    listen('video-aspect-changed', (event: any) => {
-      const aspect = typeof event.payload === 'number' ? event.payload : parseFloat(event.payload);
-      if (aspect && !isNaN(aspect) && isFinite(aspect) && aspect > 0) {
-        this.updateVideoAspect(aspect);
-      }
-    }).then((un) => (this.unlistenAspect = un));
+    let wasPlayingEmbedded = false;
+    this.subs.push(
+      this.embeddedPlayer.isPlayingEmbedded$.subscribe((isPlaying) => {
+        if (wasPlayingEmbedded && !isPlaying && this.movie) {
+          void this.refreshAuthoritativeWatchProgress(true);
+        }
+        wasPlayingEmbedded = isPlaying;
+        this.cdr.detectChanges();
+      }),
+    );
   }
 
   ngAfterViewInit(): void {
@@ -397,114 +248,16 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       clearTimeout(this.enrichmentTimeout);
       this.enrichmentTimeout = undefined;
     }
-    if (this.unlistenStopped) {
-      this.unlistenStopped();
-      this.unlistenStopped = undefined;
-    }
-    if (this.unlistenFullscreen) {
-      this.unlistenFullscreen();
-      this.unlistenFullscreen = undefined;
-    }
-    if (this.unlistenSyncBounds) {
-      this.unlistenSyncBounds();
-      this.unlistenSyncBounds = undefined;
-    }
-    if (this.unlistenAspect) {
-      this.unlistenAspect();
-      this.unlistenAspect = undefined;
-    }
-    this.cancelReveal();
-    this.cleanupVideoResizeObserver();
-    document.body.classList.remove('theater-mode-active');
-    document.body.classList.remove('fullscreen-player-active');
-    if (this.isFullscreen) {
-      this.isFullscreen = false;
-      invoke('set_main_window_fullscreen', { fullscreen: false }).catch(console.warn);
-    }
-    if (this.isPlayingEmbedded) {
-      void this.embeddedPlayer?.flushCurrentProgress?.(this.movie?.id);
-      invoke('stop_embedded_poc').catch(console.error);
-      this.isPlayingEmbedded = false;
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      this.embeddedPlayer.stopPlayer().catch(console.warn);
     }
   }
 
   @HostListener('document:keydown', ['$event'])
   onKeyDown(event: KeyboardEvent): void {
-    if (this.isPlayingEmbedded) {
-      if (
-        event.key === 'Escape' ||
-        event.key === 'BrowserBack' ||
-        (event.key === 'Backspace' && !isInputFocused())
-      ) {
-        if (this.isFullscreen) {
-          invoke('toggle_player_fullscreen').catch(console.error);
-        } else {
-          this.stopEmbedded();
-        }
-        event.preventDefault();
-        return;
-      }
-      if (event.key === ' ' || event.code === 'Space') {
-        invoke('send_embedded_poc_ipc', {
-          command: JSON.stringify({ command: ['cycle', 'pause'] }),
-        }).catch(console.warn);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === 'ArrowLeft') {
-        emit('player-seek-left').catch(console.warn);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === 'ArrowRight') {
-        emit('player-seek-right').catch(console.warn);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === 'ArrowUp' || event.key === 'AudioVolumeUp') {
-        emit('player-volume-up').catch(console.warn);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === 'ArrowDown' || event.key === 'AudioVolumeDown') {
-        emit('player-volume-down').catch(console.warn);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === 'f' || event.key === 'F') {
-        invoke('toggle_player_fullscreen').catch(console.error);
-        event.preventDefault();
-        return;
-      }
-      if (event.key === 'm' || event.key === 'M') {
-        invoke('send_embedded_poc_ipc', {
-          command: JSON.stringify({ command: ['cycle', 'mute'] }),
-        }).catch(console.warn);
-        event.preventDefault();
-        return;
-      }
-      if (
-        (event.key === '+' || event.key === '=' || event.code === 'NumpadAdd') &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.metaKey &&
-        !isInputFocused()
-      ) {
-        emit('player-sub-delay-up').catch(console.warn);
-        event.preventDefault();
-        return;
-      }
-      if (
-        (event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract') &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.metaKey &&
-        !isInputFocused()
-      ) {
-        emit('player-sub-delay-down').catch(console.warn);
-        event.preventDefault();
-        return;
-      }
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      // Key events during embedded playback are handled directly by EmbeddedPlayerService
+      return;
     }
 
     if (
@@ -548,6 +301,7 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.releaseYear = extractYear(movie.name);
     this.qualityBadge = extractQuality(movie.name);
     this.synopsis = selectSynopsis(movie);
+    this.isSynopsisExpanded = false;
     this.posterUrl = movie.image;
     this.enrichment = undefined;
     this.versions = [];
@@ -556,9 +310,10 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.canScrollSimilarLeft = false;
     this.loadingSimilar = true;
     this.loadingVersions = true;
+    this.runtimeText = undefined;
     this.genres = [];
     this.rating = undefined;
-    this.voteCount = undefined;
+    this.contentRating = undefined;
     this.director = undefined;
     this.castAndCrew = [];
     this.trailer = undefined;
@@ -572,6 +327,9 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.backdropRotationApplied = false;
     this.castImageErrors.clear();
     this.hasWatchProgress = false;
+    this.isMovieWatched = false;
+    this.resumeRemainingText = undefined;
+    this.markingWatched = false;
     this.dbProgressByChannelId.clear();
     this.dbFetchedChannelIds.clear();
     this.watchProgressRefreshSeq++;
@@ -615,7 +373,11 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       .then((res) => {
         if (enrichmentReqId !== this.enrichmentLoadRequestId) return;
         if (res) {
+          const hadGenres = this.genres.length > 0;
           this.applyEnrichment(res);
+          if (!hadGenres && this.genres.length > 0) {
+            void this.loadSimilarMovies(this.movie || movie);
+          }
         }
       })
       .catch((err) => {
@@ -758,8 +520,8 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   selectVersion(ver: MediaVersion): void {
     if (!ver) return;
-    if (this.isPlayingEmbedded) {
-      this.stopEmbedded();
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      this.embeddedPlayer.stopPlayer().catch(console.warn);
     }
     this.showVersionsMenu = false;
 
@@ -801,88 +563,15 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   /** Tracks whether backdrop rotation index has been chosen for the current visit */
   private backdropRotationApplied: boolean = false;
 
-  /**
-   * Picks a rotated backdrop path for this detail-screen visit.
-   * Only uses eligible backdrop images starting from index 1 (never index 0).
-   * Rotates through eligible backdrops on each reopening of the detail screen.
-   * Persists the chosen index and path in localStorage.
-   */
   private pickRotatedBackdrop(enr: TmdbMediaEnrichment): string | undefined {
-    // Only accept backdrops verified by the new selection logic (backdropVersion === 1)
-    if (enr.backdropVersion !== 1 || !enr.backdropPath) {
-      return undefined;
-    }
-
-    const paths = (enr.backdropPaths && enr.backdropPaths.length > 0
-      ? enr.backdropPaths
-      : [enr.backdropPath]
-    ).filter(
-      (p) =>
-        p &&
-        p.trim() !== '' &&
-        (!enr.posterPath ||
-          p.trim().replace(/^\//, '') !== enr.posterPath.trim().replace(/^\//, '')),
-    );
-
-    if (paths.length === 0) {
-      this.currentBackdropPath = undefined;
-      return undefined;
-    }
-
-    // If only one eligible backdrop exists, display it without rotation.
-    if (paths.length === 1) {
-      this.currentBackdropPath = paths[0];
-      return paths[0];
-    }
-
-    const storageKey = `lh_backdrop_idx_${enr.tmdbId}`;
-    const pathKey = `lh_backdrop_path_${enr.tmdbId}`;
-
-    if (!this.backdropRotationApplied) {
-      this.backdropRotationApplied = true;
-      try {
-        const persistedPath = localStorage.getItem(pathKey);
-        const prev = localStorage.getItem(storageKey);
-        const prevIdx = prev != null ? parseInt(prev, 10) : -1;
-
-        // If persisted path is not in eligible paths (e.g. was the old index 0 or invalid), start fresh at 0
-        const isPersistedValid = !!(persistedPath && paths.includes(persistedPath));
-        const nextIdx =
-          !isPersistedValid || isNaN(prevIdx) || prevIdx < 0 || prevIdx >= paths.length
-            ? 0
-            : (prevIdx + 1) % paths.length;
-
-        const chosen = paths[nextIdx] || paths[0];
-        localStorage.setItem(storageKey, String(nextIdx));
-        localStorage.setItem(pathKey, chosen);
-        this.currentBackdropPath = chosen;
-        return chosen;
-      } catch {
-        this.currentBackdropPath = paths[0];
-        return paths[0];
-      }
-    }
-
-    if (this.currentBackdropPath && paths.includes(this.currentBackdropPath)) {
-      return this.currentBackdropPath;
-    }
-
-    try {
-      const persistedPath = localStorage.getItem(pathKey);
-      if (persistedPath && paths.includes(persistedPath)) {
-        this.currentBackdropPath = persistedPath;
-        return persistedPath;
-      }
-      const idx = parseInt(localStorage.getItem(storageKey) || '0', 10);
-      const chosen =
-        paths[isNaN(idx) || idx < 0 || idx >= paths.length ? 0 : idx % paths.length] ||
-        paths[0];
-      this.currentBackdropPath = chosen;
-      return chosen;
-    } catch {
-      this.currentBackdropPath = paths[0];
-      return paths[0];
-    }
+    const state = {
+      backdropRotationApplied: this.backdropRotationApplied,
+      currentBackdropPath: this.currentBackdropPath,
+    };
+    const chosen = pickRotatedBackdropPath(enr, state);
+    this.backdropRotationApplied = state.backdropRotationApplied;
+    this.currentBackdropPath = state.currentBackdropPath;
+    return chosen;
   }
 
   applyEnrichment(enr: TmdbMediaEnrichment, forMovieId?: number): void {
@@ -910,9 +599,12 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.updateAmbientBackground();
     }
 
-    if (enr.posterPath && !this.imageError) {
+    if (enr.posterPath) {
       const p = getTmdbPosterUrl(enr.posterPath, 'w500');
-      if (p) this.posterUrl = p;
+      if (p) {
+        this.posterUrl = p;
+        this.imageError = false;
+      }
     }
 
     if (enr.overview) {
@@ -934,7 +626,6 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
     if (enr.rating) {
       this.rating = enr.rating;
-      this.voteCount = enr.voteCount;
     }
 
     this.contentRating = enr.contentRating;
@@ -971,12 +662,15 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   formatRuntime(mins?: number): string | undefined {
-    if (!mins || mins <= 0) return undefined;
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    if (h > 0 && m > 0) return `${h}h ${m}m`;
-    if (h > 0) return `${h}h`;
-    return `${m}m`;
+    return formatDetailRuntime(mins);
+  }
+
+  trackByVersionId(index: number, ver: MediaVersion): number | string {
+    return ver.channel?.id ?? ver.rawName ?? index;
+  }
+
+  trackByChannelId(index: number, item: Channel): number | string {
+    return item.id ?? item.name ?? index;
   }
 
   getActorPhoto(path?: string): string | undefined {
@@ -1078,7 +772,66 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   updateWatchProgress(): void {
     this.hasWatchProgress = this.checkWatchProgress();
+    const { isCompleted, remainingText } = this.resolveMovieWatchSummary();
+    this.isMovieWatched = isCompleted;
+    this.resumeRemainingText = this.hasWatchProgress ? remainingText : undefined;
     this.cdr.markForCheck();
+  }
+
+  private resolveMovieWatchSummary(): { isCompleted: boolean; remainingText?: string } {
+    if (!this.movie) return { isCompleted: false };
+    const primaryId = this.selectedVersion?.channel?.id ?? this.movie.id;
+    const idsToCheck: number[] = [];
+    if (primaryId != null) idsToCheck.push(primaryId);
+    if (this.movie.id != null && !idsToCheck.includes(this.movie.id)) {
+      idsToCheck.push(this.movie.id);
+    }
+    for (const v of this.versions) {
+      if (v.channel?.id != null && !idsToCheck.includes(v.channel.id)) {
+        idsToCheck.push(v.channel.id);
+      }
+    }
+
+    let latestRec: WatchProgressRecord | undefined;
+    for (const id of idsToCheck) {
+      const rec = this.getMovieDbRecord(id);
+      if (rec && (!latestRec || rec.updated_at > latestRec.updated_at)) {
+        latestRec = rec;
+      }
+    }
+    if (!latestRec) return { isCompleted: false };
+    const state = this.computeMovieDbRecordState(latestRec);
+    return {
+      isCompleted: state.isCompleted,
+      remainingText: state.isResumable
+        ? formatRemainingDuration(latestRec.position_sec, latestRec.duration_sec)
+        : undefined,
+    };
+  }
+
+  async markAsWatched(event?: Event): Promise<void> {
+    if (event) event.stopPropagation();
+    if (!this.movie || this.markingWatched || this.isMovieWatched) return;
+    this.markingWatched = true;
+    this.cdr.markForCheck();
+    try {
+      const rec = await this.embeddedPlayer.markItemWatched(
+        this.movie,
+        this.enrichment?.tmdbId ?? null,
+      );
+      if (rec?.channel_id != null) {
+        this.dbFetchedChannelIds.add(rec.channel_id);
+        this.dbProgressByChannelId.set(rec.channel_id, rec);
+      }
+      this.updateWatchProgress();
+      this.toastr.success('Marked as watched');
+    } catch (err) {
+      console.warn('Failed to mark movie as watched:', err);
+      this.toastr.error('Could not update watch status');
+    } finally {
+      this.markingWatched = false;
+      this.cdr.markForCheck();
+    }
   }
 
   checkWatchProgress(): boolean {
@@ -1201,12 +954,13 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   async watchNow(): Promise<void> {
     if (!this.movie || this.isStartingPlayback) return;
 
-    if (this.isPlayingEmbedded) {
-      await this.stopEmbedded();
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      await this.embeddedPlayer.stopPlayer();
       return;
     }
 
     this.isStartingPlayback = true;
+    this.cdr.markForCheck();
 
     try {
       let playChannel: Channel = {
@@ -1247,32 +1001,6 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         }
       }
 
-      // Resolve authoritative playback progress via Phase 4A helper BEFORE add_last_watched
-      let startTime = 0;
-      let savedDuration = 0;
-      if (playChannel.id != null) {
-        const resolved = await this.embeddedPlayer.resolveAuthoritativeProgress(
-          playChannel.id,
-          playChannel,
-          'movie',
-        );
-        startTime = resolved.positionSec;
-        savedDuration = resolved.durationSec;
-        const freshCached = this.embeddedPlayer.getCachedProgressRecord(playChannel.id);
-        if (freshCached) {
-          this.dbFetchedChannelIds.add(playChannel.id);
-          this.dbProgressByChannelId.set(playChannel.id, freshCached);
-        }
-      }
-
-      if (playChannel.id != null) {
-        if (typeof this.embeddedPlayer?.markLastWatched === 'function') {
-          void this.embeddedPlayer.markLastWatched(playChannel.id);
-        } else {
-          invoke('add_last_watched', { id: playChannel.id }).catch(console.error);
-        }
-      }
-
       // Persist this played version preference
       if (this.movie && this.selectedVersion) {
         this.versionMatching.savePreferredVersion(
@@ -1282,205 +1010,20 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         );
       }
 
-      // Save scroll position before activating theater mode
-      this.cancelReveal();
-      this.saveScrollPosition();
-
-      // Render the embedded video canvas host in DOM in theater mode
-      this.isPlayingEmbedded = true;
-      document.body.classList.add('theater-mode-active');
+      const displayTitle = this.cleanTitle || cleanMediaTitle(playChannel.name);
       this.cdr.detectChanges();
 
-      // Wait a frame so layout/bounding rect computes
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-
-      const el = document.getElementById('movie-video-canvas');
-      let x = 0, y = 0, width = 800, height = 600;
-      if (el) {
-        const rect = el.getBoundingClientRect();
-        const dpr = window.devicePixelRatio || 1;
-        x = Math.round(rect.x * dpr);
-        y = Math.round(rect.y * dpr);
-        width = Math.round(rect.width * dpr);
-        height = Math.round(rect.height * dpr);
-      }
-
-      const displayTitle = this.cleanTitle || cleanMediaTitle(playChannel.name);
-      const playerChannel: Channel = {
-        ...playChannel,
-        name: displayTitle,
-      };
-      this.embeddedPlayer?.registerExternalPlaybackChannel?.(playerChannel, 'movie');
-
-      await invoke('start_embedded_player', {
-        channel: playerChannel,
-        x,
-        y,
-        width,
-        height,
-        zOrder: 'top',
+      await this.embeddedPlayer.startPlayer(playChannel, 'movie-video-canvas', {
+        title: displayTitle,
+        mode: 'movie',
       });
-
-      emit('embedded-player-started', {
-        name: displayTitle,
-        channel_id: playChannel.id,
-        channelId: playChannel.id,
-        url: playChannel.url,
-        source_id: playChannel.source_id,
-        startTime,
-        duration: savedDuration,
-        mode: 'movie',
-        stableMediaKey: this.embeddedPlayer.computeStableMediaKey(playerChannel, {
-          title: displayTitle,
-          mode: 'movie',
-        }),
-      }).catch(console.warn);
-
-      this.embeddedPlayer.emitPlaybackSegments(playerChannel, {
-        mode: 'movie',
-        seriesTitle: displayTitle,
-      }).catch(console.warn);
-
-      this.setupVideoResizeObserver();
-      setTimeout(() => this.syncVideoBounds(), 50);
-      setTimeout(() => this.syncVideoBounds(), 150);
     } catch (e) {
       console.error('Movie embedded playback error:', e);
-      this.cleanupVideoResizeObserver();
-      this.isPlayingEmbedded = false;
-      document.body.classList.remove('theater-mode-active');
-      document.body.classList.remove('fullscreen-player-active');
-      this.restoreScrollPosition();
       this.error.handleError(e, 'Failed to start embedded playback');
     } finally {
       this.isStartingPlayback = false;
       this.cdr.detectChanges();
     }
-  }
-
-
-
-  private isStoppingEmbedded = false;
-
-  async stopEmbedded(): Promise<void> {
-    this.isStoppingEmbedded = true;
-    const exitedFullscreen =
-      this.isFullscreen ||
-      document.body.classList.contains('fullscreen-player-active') ||
-      Date.now() - this.lastFullscreenExitAt < 250;
-    try {
-      if (typeof this.embeddedPlayer?.flushCurrentProgress === 'function') {
-        await this.embeddedPlayer.flushCurrentProgress(this.movie?.id);
-      }
-      this.cleanupVideoResizeObserver();
-      try {
-        await invoke('stop_embedded_poc');
-      } catch (e) {
-        console.warn('stop_embedded_poc error', e);
-      }
-      if (this.isFullscreen) {
-        this.isFullscreen = false;
-        try {
-          await invoke('set_main_window_fullscreen', { fullscreen: false });
-        } catch {}
-      }
-      this.waitForFullscreenResizeThenReveal(exitedFullscreen, true);
-    } finally {
-      this.isStoppingEmbedded = false;
-    }
-  }
-
-  updateVideoAspect(_aspect: number): void {
-    // Theater mode fills the whole content area; MPV letterboxes automatically.
-  }
-
-  applyFullscreenState(isFs: boolean): void {
-    this.isFullscreen = isFs;
-    if (isFs) {
-      document.body.classList.add('fullscreen-player-active');
-    } else {
-      this.lastFullscreenExitAt = Date.now();
-      document.body.classList.remove('fullscreen-player-active');
-      if (this.isPlayingEmbedded && !this.isStoppingEmbedded && !this.isWaitingForReveal) {
-        setTimeout(() => this.syncVideoBounds(true), 50);
-      }
-    }
-    this.cdr.detectChanges();
-  }
-
-  async toggleFullscreen(): Promise<void> {
-    if (!this.isPlayingEmbedded) return;
-    try {
-      await invoke('toggle_player_fullscreen');
-    } catch (e) {
-      console.warn('Failed to toggle fullscreen:', e);
-    }
-  }
-
-  syncVideoBounds(immediate: boolean = false): void {
-    if (!this.isPlayingEmbedded || this.isFullscreen) return;
-    const doSync = () => {
-      this.syncScheduled = false;
-      if (!this.isPlayingEmbedded || this.isFullscreen) return;
-      const el = document.getElementById('movie-video-canvas');
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      const x = Math.round(rect.x * dpr);
-      const y = Math.round(rect.y * dpr);
-      const width = Math.round(rect.width * dpr);
-      const height = Math.round(rect.height * dpr);
-      if (width <= 0 || height <= 0) return;
-
-      invoke('resize_embedded_poc', { x, y, width, height }).catch((err) => {
-        console.warn('resize_embedded_poc error', err);
-      });
-    };
-
-    if (immediate) {
-      doSync();
-      return;
-    }
-
-    if (this.syncScheduled) return;
-    this.syncScheduled = true;
-    requestAnimationFrame(doSync);
-  }
-
-  setupVideoResizeObserver(): void {
-    this.cleanupVideoResizeObserver();
-    const el = document.getElementById('movie-video-canvas');
-    if (!el) return;
-    if (typeof ResizeObserver !== 'undefined') {
-      this.videoResizeObserver = new ResizeObserver(() => {
-        this.syncVideoBounds();
-      });
-      this.videoResizeObserver.observe(el);
-      const parent = el.parentElement;
-      if (parent) {
-        this.videoResizeObserver.observe(parent);
-      }
-    }
-
-    const appMain = document.querySelector('.app-main');
-    if (appMain) {
-      appMain.addEventListener('scroll', this.boundScrollHandler, { passive: true });
-    }
-    window.addEventListener('scroll', this.boundScrollHandler, { passive: true });
-    window.addEventListener('resize', this.boundScrollHandler, { passive: true });
-  }
-
-  cleanupVideoResizeObserver(): void {
-    if (this.videoResizeObserver) {
-      this.videoResizeObserver.disconnect();
-      this.videoResizeObserver = null;
-    }
-    const appMain = document.querySelector('.app-main');
-    if (appMain) {
-      appMain.removeEventListener('scroll', this.boundScrollHandler);
-    }
-    window.removeEventListener('scroll', this.boundScrollHandler);
-    window.removeEventListener('resize', this.boundScrollHandler);
   }
 
   toggleFavorite(event?: Event): void {
@@ -1518,42 +1061,17 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     const requestId = ++this.similarLoadRequestId;
     this.loadingSimilar = true;
     try {
-      const sourceIds = movie.source_id
-        ? [movie.source_id]
-        : Array.from(this.memory.Sources.keys());
-
-      // Query local SQLite for movies sharing the same group/category
-      const filters: Filters = {
-        source_ids: sourceIds,
-        group_id: movie.group_id,
-        media_types: [MediaType.movie],
-        view_type: ViewMode.All,
-        use_keywords: false,
-        page: 1,
-        sort: SortType.alphabeticalAscending,
-      };
-
-      let results = (await invoke('search', { filters })) as Channel[];
-      if (requestId !== this.similarLoadRequestId) return;
-      let filtered = (results || []).filter((m) => m.id !== movie.id);
-
-      // If category has few items, fallback to general movies from provider
-      if (filtered.length < 4) {
-        const fallbackFilters: Filters = {
-          source_ids: sourceIds,
-          media_types: [MediaType.movie],
-          view_type: ViewMode.All,
-          use_keywords: false,
-          page: 1,
-          sort: SortType.provider,
-        };
-        const fallbackRes = (await invoke('search', { filters: fallbackFilters })) as Channel[];
-        if (requestId !== this.similarLoadRequestId) return;
-        const extra = (fallbackRes || []).filter((m) => m.id !== movie.id && !filtered.some(f => f.id === m.id));
-        filtered = filtered.concat(extra);
-      }
-
-      this.similarMovies = filtered.slice(0, 18);
+      this.similarMovies = await querySimilarCatalogItems(
+        movie,
+        MediaType.movie,
+        Array.from(this.memory.Sources.keys()),
+        () => requestId !== this.similarLoadRequestId,
+        {
+          currentGenres: this.genres,
+          currentYear: this.releaseYear,
+          getEnrichmentSync: (ch) => this.tmdbEnrichment.getEnrichmentSync(ch),
+        },
+      );
     } catch (e) {
       if (requestId !== this.similarLoadRequestId) return;
       console.warn('Failed to load similar movies', e);
@@ -1568,15 +1086,15 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   async onPlaySimilarClick(movie: Channel, event: MouseEvent): Promise<void> {
     event.stopPropagation();
-    if (this.isPlayingEmbedded) {
-      await this.stopEmbedded();
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      await this.embeddedPlayer.stopPlayer();
     }
     await this.embeddedPlayer.playMediaDirectly(movie, 'movie-video-canvas');
   }
 
   selectSimilarMovie(channel: Channel): void {
-    if (this.isPlayingEmbedded) {
-      this.stopEmbedded();
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      this.embeddedPlayer.stopPlayer().catch(console.warn);
     }
     this.movieDetailService.setSelectedMovie(channel);
     this.initMovie(channel);
@@ -1626,18 +1144,17 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   onBackdropError(): void {
-    if (this.backdropUrl && !this.isBackdropFallback) {
-      const path = this.currentBackdropPath || this.enrichment?.backdropPath;
-      if (path && this.backdropUrl.includes('/w1280/')) {
-        const orig = getTmdbBackdropUrl(path, 'original');
-        if (orig && orig !== this.backdropUrl) {
-          this.backdropUrl = orig;
-          this.isBackdropFallback = true;
-          this.backdropError = false;
-          this.updateAmbientBackground();
-          return;
-        }
-      }
+    const orig = resolveFallbackBackdropUrl(
+      this.backdropUrl,
+      this.isBackdropFallback,
+      this.currentBackdropPath || this.enrichment?.backdropPath,
+    );
+    if (orig) {
+      this.backdropUrl = orig;
+      this.isBackdropFallback = true;
+      this.backdropError = false;
+      this.updateAmbientBackground();
+      return;
     }
     this.backdropError = true;
     this.backdropUrl = undefined;
@@ -1645,8 +1162,8 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   goBack(): void {
-    if (this.isPlayingEmbedded) {
-      this.stopEmbedded();
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      this.embeddedPlayer.stopPlayer().catch(console.warn);
     }
     if (window.history.length > 1) {
       this.location.back();

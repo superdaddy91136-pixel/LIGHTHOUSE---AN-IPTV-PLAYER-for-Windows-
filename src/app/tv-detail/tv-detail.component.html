@@ -148,7 +148,7 @@
               <svg viewBox="0 0 24 24" fill="currentColor">
                 <path d="M8,5.14V19.14L19,12.14L8,5.14Z" />
               </svg>
-              <span>{{ continueEpisode.isWatched ? 'Continue' : 'Start' }} S{{ continueEpisode.seasonNum }} E{{ continueEpisode.episodeNum }}</span>
+              <span>{{ continueEpisode.isWatched ? 'Continue' : 'Start' }} S{{ continueEpisode.seasonNum }} E{{ continueEpisode.episodeNum }}<ng-container *ngIf="continueRemainingText"> · {{ continueRemainingText }}</ng-container></span>
             </button>
             <!-- Skeleton play button when waiting for continue episode to resolve -->
             <button 
@@ -182,7 +182,7 @@
 
                 <div class="versions-menu-list">
                   <button 
-                    *ngFor="let ver of versions" 
+                    *ngFor="let ver of versions; trackBy: trackByVersionId"
                     class="version-menu-item" 
                     [class.selected]="ver.isSelected"
                     (click)="selectVersion(ver)">
@@ -320,7 +320,7 @@
 
           <div class="season-dropdown-menu" *ngIf="showSeasonMenu" (click)="$event.stopPropagation()">
             <button 
-              *ngFor="let s of seasons" 
+              *ngFor="let s of seasons; trackBy: trackByChannelId"
               type="button" 
               class="season-menu-item" 
               [class.active]="selectedSeason?.id === s.id"
@@ -363,7 +363,7 @@
       <!-- Real Episode Cards Grid/List -->
       <div class="episodes-list progressive-fade-in" *ngIf="!loadingSeasons && !loadingEpisodes && (enrichedEpisodes.length > 0 || upcomingEpisodes.length > 0)">
         <div 
-          *ngFor="let ep of enrichedEpisodes" 
+          *ngFor="let ep of enrichedEpisodes; trackBy: trackByEpisodeId"
           class="episode-card" 
           [class.highlighted]="isEpisodeHighlighted(ep)"
           (click)="playEpisode(ep)">
@@ -427,6 +427,18 @@
                 <span class="ep-chip rating-chip" *ngIf="ep.rating">
                   ★ {{ ep.rating | number:'1.1-1' }}
                 </span>
+                <button
+                  *ngIf="!ep.isWatched"
+                  type="button"
+                  class="ep-mark-watched-btn"
+                  [disabled]="isMarkingEpisodeWatched(ep)"
+                  (click)="markEpisodeWatched(ep, $event)"
+                  title="Mark as watched"
+                  aria-label="Mark episode as watched">
+                  <svg viewBox="0 0 24 24" fill="currentColor" width="13" height="13">
+                    <path d="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z" />
+                  </svg>
+                </button>
               </div>
 
             </div>
@@ -439,7 +451,7 @@
 
         <!-- Upcoming / Planned TMDB Episodes (Display-only) -->
         <div
-          *ngFor="let up of upcomingEpisodes"
+          *ngFor="let up of upcomingEpisodes; trackBy: trackByUpcomingId"
           class="episode-card episode-card-upcoming"
           aria-disabled="true">
 
@@ -502,7 +514,7 @@
       <div class="similar-carousel" *ngIf="similarShows.length > 0">
         <div #similarTrack class="row-track progressive-fade-in" appDragScroll (scroll)="onSimilarScroll()">
         <div 
-          *ngFor="let item of similarShows" 
+          *ngFor="let item of similarShows; trackBy: trackByChannelId"
           class="media-card" 
           (click)="selectSimilarShow(item)" 
           [title]="getSimilarTitle(item.name)">
@@ -602,12 +614,6 @@
       </div>
     </div>
   </div>
-
-  <!-- In-Player Episode Switcher -->
-  <app-episode-switcher 
-    (switchEpisode)="onSwitchEpisode($event)"
-    (close)="onEpisodeSwitcherClose()">
-  </app-episode-switcher>
 
 </div>
 

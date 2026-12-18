@@ -28,6 +28,17 @@ describe('TvDetailComponent (Phase 4C Authoritative Series & Episode Progress)',
       getCachedProgressRecord: () => undefined,
       seedCachedProgressRecords: () => {},
       isEpisodeCompleted: () => false,
+      markItemWatched: jasmine.createSpy('markItemWatched').and.callFake(async (ch: any) => ({
+        identity_key: `manual:${ch.id}`,
+        channel_id: ch.id,
+        position_sec: 1800,
+        duration_sec: 1800,
+        progress_percent: 100,
+        completed: true,
+        updated_at: 9999,
+        last_watched: 9999,
+        tmdb_id: null,
+      })),
       extractSeasonNumber: () => 1,
       extractEpisodeNumber: (name: string) => {
         const m = name.match(/E(\d+)/i);
@@ -43,14 +54,16 @@ describe('TvDetailComponent (Phase 4C Authoritative Series & Episode Progress)',
     } as unknown as DomSanitizer;
 
     component = new TvDetailComponent(
-      { getSelectedShow: () => undefined } as any,
+      { getSelectedShow: () => undefined, setSelectedShow: () => {} } as any,
       { getEnrichmentSync: () => undefined, getEnrichment: () => Promise.resolve(undefined), getSeasonDetails: () => Promise.resolve(undefined), enrichmentUpdated$: new Subject() } as any,
       { saveEnrichment: () => {} } as any,
       { isEnabled: () => false } as any,
       { Sources: new Map([[1, { id: 1, enabled: true }]]), SeriesRefreshed: new Map() } as any,
       {
+        getCachedVersions: () => undefined,
         getPreferredVersion: () => undefined,
         isUserSelectedVersion: () => false,
+        isEnglishVersion: () => true,
         getDefaultVersion: (vs: any[]) => vs[0],
         findVersions: () => Promise.resolve([]),
         channelToVersion: (c: any) => ({ channel: c, isSelected: true, cleanTitle: c.name, rawName: c.name }),
@@ -413,5 +426,157 @@ describe('TvDetailComponent (Phase 4C Authoritative Series & Episode Progress)',
     expect(component.selectedSeason?.id).toBe(20);
     expect(component.selectedSeasonNumber).toBe(2);
     expect(component.continueEpisode?.channel.id).toBe(201);
+  });
+
+  it('paginates episodes past 36 and sorts seasons and episodes numerically', async () => {
+    const show: Channel = {
+      id: 900,
+      name: 'Long Anime',
+      url: '900',
+      media_type: MediaType.serie,
+      source_id: 1,
+    };
+    component.show = show;
+    component.cleanTitle = 'Long Anime';
+
+    const season10: Channel = { id: 110, name: 'Season 10', media_type: MediaType.serie, source_id: 1 };
+    const season2: Channel = { id: 102, name: 'Season 2', media_type: MediaType.serie, source_id: 1 };
+    const season1: Channel = { id: 101, name: 'Season 1', media_type: MediaType.serie, source_id: 1 };
+
+    const epPage1: Channel[] = Array.from({ length: 36 }, (_, idx) => {
+      const epNum = 36 - idx; // deliberately out of numeric order
+      return {
+        id: 1000 + epNum,
+        name: `Long Anime S01E${String(epNum).padStart(2, '0')}`,
+        media_type: MediaType.movie,
+        source_id: 1,
+        series_id: 900,
+        season_id: 101,
+        episode_num: epNum,
+      };
+    });
+    const epPage2: Channel[] = [
+      {
+        id: 1037,
+        name: 'Long Anime S01E37',
+        media_type: MediaType.movie,
+        source_id: 1,
+        series_id: 900,
+        season_id: 101,
+        episode_num: 37,
+      },
+      {
+        id: 1038,
+        name: 'Long Anime S01E38',
+        media_type: MediaType.movie,
+        source_id: 1,
+        series_id: 900,
+        season_id: 101,
+        episode_num: 38,
+      },
+    ];
+
+    (component as any).invokeIpc.and.callFake(async (cmd: string, args?: Record<string, unknown>) => {
+      ipcCalls.push({ cmd, args });
+      if (cmd === 'get_series_watch_progress') return [];
+      if (cmd === 'search') {
+        const filters: any = args?.['filters'];
+        if (filters?.media_types?.includes(MediaType.serie)) {
+          return [season10, season2, season1];
+        }
+        if (filters?.season === 101) {
+          return filters?.page === 2 ? epPage2 : epPage1;
+        }
+      }
+      return [];
+    });
+
+    await component.loadSeasonsAndEpisodes(show);
+
+    expect(component.seasons.map((s) => s.id)).toEqual([101, 102, 110]);
+    expect(component.enrichedEpisodes.length).toBe(38);
+    expect(component.enrichedEpisodes[0].episodeNum).toBe(1);
+    expect(component.enrichedEpisodes[36].episodeNum).toBe(37);
+    expect(component.enrichedEpisodes[37].episodeNum).toBe(38);
+  });
+
+  it('computes continueRemainingText and marks episodes watched', async () => {
+    const show: Channel = {
+      id: 800,
+      name: 'Test Series',
+      url: '800',
+      media_type: MediaType.serie,
+      source_id: 1,
+    };
+    component.show = show;
+    component.cleanTitle = 'Test Series';
+
+    const ep1: Channel = { id: 801, name: 'S01E01 Pilot', media_type: MediaType.movie, source_id: 1, series_id: 800, season_id: 80, episode_num: 1 };
+    const ep2: Channel = { id: 802, name: 'S01E02 Signal', media_type: MediaType.movie, source_id: 1, series_id: 800, season_id: 80, episode_num: 2 };
+    const ep3: Channel = { id: 803, name: 'S01E03 Finale', media_type: MediaType.movie, source_id: 1, series_id: 800, season_id: 80, episode_num: 3 };
+
+    seasonChannelsResponse = [{ id: 80, name: 'Season 1', media_type: MediaType.serie, source_id: 1 }];
+    episodeChannelsResponse = [ep1, ep2, ep3];
+    seriesEntriesResponse = [
+      {
+        identity_key: 'wh:v1:fp1:ep:s800:sn1:e1',
+        channel: ep1,
+        position_sec: 1200,
+        duration_sec: 2700,
+        progress_percent: 44,
+        completed: false,
+        last_watched: 5000,
+        updated_at: 5000,
+        is_episode: true,
+        show_title: 'Test Series',
+        season_number: 1,
+        episode_number: 1,
+      },
+    ];
+
+    await component.loadSeasonsAndEpisodes(show);
+
+    expect(component.continueEpisode?.channel.id).toBe(801);
+    expect(component.continueRemainingText).toBe('25m left');
+
+    await component.markEpisodeWatched(component.enrichedEpisodes[1], new MouseEvent('click'));
+    expect(component.enrichedEpisodes[1].isWatched).toBeTrue();
+    expect(component.enrichedEpisodes[2].isWatched).toBeFalse();
+  });
+
+  it('resets stale synopsis/contentRating on initShow and avoids double-loading cached preferred versions', async () => {
+    (window as any).__TAURI_INTERNALS__ = {
+      invoke: async () => [],
+    };
+    try {
+      const clickedShow: Channel = { id: 601, name: 'Show FR', url: '601', media_type: MediaType.serie, source_id: 1 };
+      const preferredShow: Channel = { id: 602, name: 'Show EN', url: '602', media_type: MediaType.serie, source_id: 2 };
+      const cachedVers = [
+        { channel: clickedShow, isSelected: false, cleanTitle: 'Show', rawName: 'Show FR' },
+        { channel: preferredShow, isSelected: true, cleanTitle: 'Show', rawName: 'Show EN' },
+      ];
+
+      spyOn((component as any).versionMatching, 'getCachedVersions').and.returnValue(cachedVers);
+      spyOn((component as any).versionMatching, 'getPreferredVersion').and.returnValue(cachedVers[1]);
+      spyOn((component as any).versionMatching, 'findVersions').and.resolveTo(cachedVers);
+
+      component.isSynopsisExpanded = true;
+      component.contentRating = 'TV-MA';
+      seasonChannelsResponse = [{ id: 10, name: 'Season 1', media_type: MediaType.serie, source_id: 2 }];
+
+      component.initShow({
+        ...clickedShow,
+        overview: 'Z'.repeat(320),
+      } as any);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(component.isSynopsisExpanded).toBeFalse();
+      expect(component.contentRating).toBeUndefined();
+      expect(component.show?.id).toBe(602);
+      expect(ipcCalls.filter((c) => c.cmd === 'get_series_watch_progress').length).toBe(1);
+      expect(ipcCalls.filter((c) => c.cmd === 'get_episodes').length).toBe(0);
+    } finally {
+      delete (window as any).__TAURI_INTERNALS__;
+    }
   });
 });
