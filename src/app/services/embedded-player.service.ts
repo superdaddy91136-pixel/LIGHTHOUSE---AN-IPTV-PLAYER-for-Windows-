@@ -206,8 +206,13 @@ export class EmbeddedPlayerService implements OnDestroy {
   private syncScheduled: boolean = false;
   private boundScrollHandler = () => this.syncBounds();
   private boundKeyDownHandler = (e: KeyboardEvent) => this.handleKeyDown(e);
+  private boundKeyUpHandler = (e: KeyboardEvent) => this.handleKeyUp(e);
+  private boundWindowBlurHandler = () => this.handleWindowBlur();
   private keyHandlerAttached: boolean = false;
+  private togglePlayKeyHeld: boolean = false;
+  private togglePlayKeyCode: string | null = null;
   private isRestartingPlayer: boolean = false;
+  private startPlayerCallSeq: number = 0;
   private screenshotInFlight: boolean = false;
 
   // TV Episode switcher state
@@ -240,6 +245,7 @@ export class EmbeddedPlayerService implements OnDestroy {
   private unlistenRequestEpisodes?: UnlistenFn;
   private unlistenChangeSeason?: UnlistenFn;
   private unlistenSelectEpisode?: UnlistenFn;
+  private unlistenRetryCurrent?: UnlistenFn;
   private unlistenRequestChannels?: UnlistenFn;
   private unlistenSelectChannel?: UnlistenFn;
   private unlistenSkipToLive?: UnlistenFn;
@@ -546,6 +552,20 @@ export class EmbeddedPlayerService implements OnDestroy {
     });
 
     // Listen for episode selection from overlay
+    this.unlistenRetryCurrent = await listen('player-retry-current', () => {
+      if (!this.isPlayingEmbedded || !this.currentChannel) return;
+      this.ngZone.run(() => {
+        const ch = this.currentChannel!;
+        this.startPlayer(ch, this.hostTarget || this.resolveVideoCanvasId(), {
+          ...this.lastPlayerOptions,
+          mode: this.currentMode,
+          skipHistory: true,
+        }).catch((err) => {
+          console.warn('player-retry-current failed:', err);
+        });
+      });
+    });
+
     this.unlistenSelectEpisode = await listen('select-player-episode', async (event: any) => {
       const episodeId = event?.payload?.episodeId ?? event?.payload?.id;
       let targetEp = this.episodes.find((e) => e.id === episodeId);
@@ -593,10 +613,17 @@ export class EmbeddedPlayerService implements OnDestroy {
           startedPlayback = true;
           this.ngZone.run(() => {
             if (this.onSwitchEpisodeCallback) {
-              Promise.resolve(this.onSwitchEpisodeCallback(targetEp!.channel)).catch((err) => {
-                console.warn('onSwitchEpisodeCallback error:', err);
-                this.isRestartingPlayer = false;
-              });
+              const seqBefore = this.startPlayerCallSeq;
+              Promise.resolve(this.onSwitchEpisodeCallback(targetEp!.channel))
+                .then(() => {
+                  if (this.startPlayerCallSeq === seqBefore) {
+                    this.isRestartingPlayer = false;
+                  }
+                })
+                .catch((err) => {
+                  console.warn('onSwitchEpisodeCallback error:', err);
+                  this.isRestartingPlayer = false;
+                });
             } else {
               const seriesName = this.seriesTitle || this.extractSeriesTitle(targetEp!.channel) || '';
               const sNum = String(targetEp!.seasonNum).padStart(2, '0');
@@ -967,6 +994,8 @@ export class EmbeddedPlayerService implements OnDestroy {
   private attachKeyHandler(): void {
     if (!this.keyHandlerAttached) {
       window.addEventListener('keydown', this.boundKeyDownHandler, true);
+      window.addEventListener('keyup', this.boundKeyUpHandler, true);
+      window.addEventListener('blur', this.boundWindowBlurHandler);
       this.keyHandlerAttached = true;
     }
   }
@@ -974,8 +1003,37 @@ export class EmbeddedPlayerService implements OnDestroy {
   private removeKeyHandler(): void {
     if (this.keyHandlerAttached) {
       window.removeEventListener('keydown', this.boundKeyDownHandler, true);
+      window.removeEventListener('keyup', this.boundKeyUpHandler, true);
+      window.removeEventListener('blur', this.boundWindowBlurHandler);
       this.keyHandlerAttached = false;
     }
+    if (this.togglePlayKeyHeld) {
+      this.togglePlayKeyHeld = false;
+      this.togglePlayKeyCode = null;
+      emit('player-toggle-play-cancel').catch(console.warn);
+    }
+  }
+
+  private handleKeyUp(event: KeyboardEvent): void {
+    if (!this.togglePlayKeyHeld) return;
+    if (
+      this.appPreferences.matchesAction(event, 'togglePlay') ||
+      (this.togglePlayKeyCode &&
+        (event.code === this.togglePlayKeyCode || event.key === this.togglePlayKeyCode))
+    ) {
+      this.togglePlayKeyHeld = false;
+      this.togglePlayKeyCode = null;
+      event.preventDefault();
+      event.stopPropagation();
+      emit('player-toggle-play-up').catch(console.warn);
+    }
+  }
+
+  private handleWindowBlur(): void {
+    if (!this.togglePlayKeyHeld) return;
+    this.togglePlayKeyHeld = false;
+    this.togglePlayKeyCode = null;
+    emit('player-toggle-play-cancel').catch(console.warn);
   }
 
   private async captureScreenshot(): Promise<void> {
@@ -1038,9 +1096,11 @@ export class EmbeddedPlayerService implements OnDestroy {
         if (event.repeat) return;
         emit('execute-contextual-action').catch(console.warn);
       } else {
-        invoke('send_embedded_poc_ipc', {
-          command: JSON.stringify({ command: ['cycle', 'pause'] }),
-        }).catch(console.warn);
+        if (event.repeat || this.togglePlayKeyHeld) return;
+        const code = event.code || event.key || null;
+        this.togglePlayKeyHeld = true;
+        this.togglePlayKeyCode = code;
+        emit('player-toggle-play-down', { code }).catch(console.warn);
       }
       return;
     }
@@ -1356,6 +1416,7 @@ export class EmbeddedPlayerService implements OnDestroy {
       this.waitForFullscreenResizeThenReveal(exitedFullscreen);
     } finally {
       this.isStoppingPlayer = false;
+      this.isRestartingPlayer = false;
       this.hasHandledLiveFailureStop = false;
     }
   }
@@ -1365,6 +1426,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     hostElementOrId: HTMLElement | string,
     options?: EmbeddedPlayerOptions,
   ): Promise<void> {
+    this.startPlayerCallSeq++;
     if (!options?.isReconnect) {
       this.cancelPendingReconnect(true);
       this.hasHandledLiveFailureStop = false;
@@ -4112,6 +4174,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     if (this.unlistenRequestEpisodes) this.unlistenRequestEpisodes();
     if (this.unlistenChangeSeason) this.unlistenChangeSeason();
     if (this.unlistenSelectEpisode) this.unlistenSelectEpisode();
+    if (this.unlistenRetryCurrent) this.unlistenRetryCurrent();
     if (this.unlistenRequestChannels) this.unlistenRequestChannels();
     if (this.unlistenSelectChannel) this.unlistenSelectChannel();
     if (this.unlistenSkipToLive) this.unlistenSkipToLive();

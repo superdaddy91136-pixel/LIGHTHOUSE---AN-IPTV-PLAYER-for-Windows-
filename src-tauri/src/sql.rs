@@ -391,6 +391,23 @@ fn apply_migrations_on_conn(sql: &mut rusqlite::Connection) -> Result<()> {
                 ON watch_history(tmdb_id, is_episode, season_number, episode_number);
             "#,
         ),
+        M::up(
+            r#"
+              CREATE INDEX IF NOT EXISTS index_channels_fav_visible_order
+                ON channels(favorite, favorite_added DESC, id DESC, source_id, media_type)
+                WHERE favorite = 1
+                  AND hidden = 0
+                  AND url IS NOT NULL
+                  AND series_id IS NULL
+                  AND season_id IS NULL
+                  AND episode_num IS NULL;
+              CREATE INDEX IF NOT EXISTS index_channels_hidden_lookup
+                ON channels(hidden, source_id, media_type, series_id, season_id)
+                WHERE hidden = 1;
+              ANALYZE index_channels_fav_visible_order;
+              ANALYZE index_channels_hidden_lookup;
+            "#,
+        ),
     ]);
     migrations.to_latest(sql)?;
     Ok(())

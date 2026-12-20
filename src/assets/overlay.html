@@ -591,6 +591,137 @@
       transform: translate(-50%, -50%) scale(1);
     }
 
+    /* HOLD-TO-2X PLAYBACK SPEED PILL */
+    .hold-speed-pill {
+      position: absolute;
+      top: 28px;
+      left: 50%;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 14px;
+      border-radius: 9999px;
+      background: rgba(14, 16, 22, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65), inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.02em;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+      z-index: 8;
+      opacity: 0;
+      visibility: hidden;
+      transform: translate3d(-50%, -6px, 0) scale(0.95);
+      transition:
+        opacity 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+        visibility 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .hold-speed-pill.visible {
+      opacity: 1;
+      visibility: visible;
+      transform: translate3d(-50%, 0, 0) scale(1);
+    }
+
+    .hold-speed-arrows {
+      display: inline-flex;
+      align-items: center;
+      opacity: 0.9;
+    }
+
+    .hold-speed-pill.visible .hold-speed-arrows {
+      animation: holdSpeedPulse 0.9s ease-in-out infinite;
+    }
+
+    @keyframes holdSpeedPulse {
+      0%, 100% { opacity: 0.45; transform: translateX(0); }
+      50% { opacity: 1; transform: translateX(2px); }
+    }
+
+    /* VOD PLAYBACK ERROR CARD */
+    .vod-error-card {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      max-width: min(380px, calc(100vw - 48px));
+      padding: 18px 22px;
+      border-radius: 16px;
+      background: rgba(14, 16, 22, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78), inset 0 1px 0 0 rgba(255, 255, 255, 0.10);
+      color: #ffffff;
+      text-align: center;
+      z-index: 96;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transform: translate3d(-50%, -50%, 0) scale(0.96);
+      transition: opacity 0.16s ease-out, visibility 0.16s ease-out, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .vod-error-card.visible {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transform: translate3d(-50%, -50%, 0) scale(1);
+    }
+
+    .vod-error-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .vod-error-detail {
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.72);
+      line-height: 1.4;
+      word-break: break-word;
+    }
+
+    .vod-error-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 4px;
+    }
+
+    .vod-error-btn {
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.10);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 16px;
+      border-radius: 9999px;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .vod-error-btn:hover {
+      background: rgba(255, 255, 255, 0.18);
+      border-color: rgba(255, 255, 255, 0.36);
+    }
+
+    .vod-error-btn.primary {
+      background: #e50914;
+      border-color: #e50914;
+    }
+
+    .vod-error-btn.primary:hover {
+      background: #f40612;
+      border-color: #f40612;
+    }
+
     .sub-sync-toast-content {
       display: flex;
       flex-direction: column;
@@ -3440,6 +3571,26 @@
       </div>
     </div>
 
+    <!-- HOLD-TO-2X PLAYBACK SPEED PILL -->
+    <div class="hold-speed-pill" id="holdSpeedPill" aria-live="polite">
+      <span class="hold-speed-label">2×</span>
+      <span class="hold-speed-arrows" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/>
+        </svg>
+      </span>
+    </div>
+
+    <!-- VOD PLAYBACK ERROR CARD -->
+    <div class="vod-error-card" id="vodErrorCard" role="alertdialog" aria-live="assertive">
+      <div class="vod-error-title">Playback Failed</div>
+      <div class="vod-error-detail" id="vodErrorDetail">Could not play this stream. Please retry or refresh your source library.</div>
+      <div class="vod-error-actions">
+        <button type="button" class="vod-error-btn primary" id="btnVodErrorRetry">Retry</button>
+        <button type="button" class="vod-error-btn" id="btnVodErrorClose">Close</button>
+      </div>
+    </div>
+
     <!-- SCREENSHOT FEEDBACK TOAST -->
     <div class="screenshot-toast" id="screenshotToast" aria-live="polite">
       <span id="screenshotToastText"></span>
@@ -4104,7 +4255,43 @@
       const seekToastText = document.getElementById('seekToastText');
       const speedToast = document.getElementById('speedToast');
       const speedToastText = document.getElementById('speedToastText');
+      const holdSpeedPill = document.getElementById('holdSpeedPill');
+      const vodErrorCard = document.getElementById('vodErrorCard');
+      const vodErrorDetail = document.getElementById('vodErrorDetail');
+      const btnVodErrorRetry = document.getElementById('btnVodErrorRetry');
+      const btnVodErrorClose = document.getElementById('btnVodErrorClose');
       let speedToastTimer = null;
+
+      function showVodError(reasonText) {
+        if (!vodErrorCard) return;
+        if (vodErrorDetail) {
+          const clean = typeof reasonText === 'string' && reasonText.trim() ? reasonText.trim() : '';
+          vodErrorDetail.textContent = clean
+            ? `Could not play this stream (${clean}).`
+            : 'Could not play this stream. Please retry or refresh your source library.';
+        }
+        vodErrorCard.classList.add('visible');
+        showControls();
+      }
+
+      function hideVodError() {
+        if (vodErrorCard) vodErrorCard.classList.remove('visible');
+      }
+
+      if (btnVodErrorRetry) {
+        btnVodErrorRetry.addEventListener('click', (e) => {
+          e.stopPropagation();
+          hideVodError();
+          tauriEmit('player-retry-current');
+        });
+      }
+      if (btnVodErrorClose) {
+        btnVodErrorClose.addEventListener('click', (e) => {
+          e.stopPropagation();
+          hideVodError();
+          tauriInvoke('stop_embedded_poc');
+        });
+      }
       const screenshotToast = document.getElementById('screenshotToast');
       const screenshotToastText = document.getElementById('screenshotToastText');
       let screenshotToastTimer = null;
@@ -7742,6 +7929,111 @@
       // PLAYBACK SPEED LOGIC
       let currentSpeed = 1.0;
 
+      // HOLD-SPACE-TO-2X PLAYBACK SPEED STATE
+      const HOLD_SPEED_DELAY_MS = 250;
+      const HOLD_SPEED_TARGET = 2.0;
+      let holdSpeedTimer = null;
+      let holdSpeedPressed = false;
+      let holdSpeedActive = false;
+      let holdSpeedActiveCode = null;
+      let holdSpeedSavedSpeed = 1.0;
+      let holdSpeedWasNoOp = false;
+      let holdSpeedIgnoreRelease = false;
+
+      function hideHoldSpeedPill() {
+        if (holdSpeedPill) holdSpeedPill.classList.remove('visible');
+      }
+
+      function activateHoldSpeed() {
+        holdSpeedTimer = null;
+        if (
+          !holdSpeedPressed ||
+          currentContentMode === 'live' ||
+          isPaused ||
+          !isMediaLoaded ||
+          isAnyPanelOpen() ||
+          contextualSelection
+        ) {
+          return;
+        }
+        holdSpeedActive = true;
+        holdSpeedSavedSpeed = currentSpeed;
+        holdSpeedWasNoOp = currentSpeed >= HOLD_SPEED_TARGET - 0.001;
+        clearTimeout(speedToastTimer);
+        if (speedToast) speedToast.classList.remove('visible');
+        if (!holdSpeedWasNoOp) {
+          updateSpeedUI(HOLD_SPEED_TARGET);
+          sendMpv(['set_property', 'speed', HOLD_SPEED_TARGET]);
+        }
+        if (holdSpeedPill) holdSpeedPill.classList.add('visible');
+      }
+
+      function cancelHoldSpeed(restoreSpeed = true, clearPressed = true) {
+        if (holdSpeedTimer) {
+          clearTimeout(holdSpeedTimer);
+          holdSpeedTimer = null;
+        }
+        const wasActive = holdSpeedActive;
+        const savedSpeed = holdSpeedSavedSpeed;
+        const wasNoOp = holdSpeedWasNoOp;
+        holdSpeedActive = false;
+        holdSpeedWasNoOp = false;
+        hideHoldSpeedPill();
+        if (wasActive && restoreSpeed && !wasNoOp) {
+          updateSpeedUI(savedSpeed);
+          sendMpv(['set_property', 'speed', savedSpeed]);
+        }
+        if (clearPressed) {
+          holdSpeedPressed = false;
+          holdSpeedActiveCode = null;
+          holdSpeedIgnoreRelease = false;
+        }
+      }
+
+      function handleTogglePlayKeyDown(code) {
+        if (holdSpeedPressed) return;
+        holdSpeedPressed = true;
+        holdSpeedActiveCode = code || null;
+        holdSpeedIgnoreRelease = false;
+
+        // Instant toggle on keydown for Live TV, paused playback, or open menus
+        if (currentContentMode === 'live' || isPaused || !isMediaLoaded || isAnyPanelOpen()) {
+          holdSpeedIgnoreRelease = true;
+          togglePlayPause();
+          return;
+        }
+
+        if (holdSpeedTimer) clearTimeout(holdSpeedTimer);
+        holdSpeedTimer = setTimeout(activateHoldSpeed, HOLD_SPEED_DELAY_MS);
+      }
+
+      function handleTogglePlayKeyUp() {
+        if (holdSpeedTimer) {
+          clearTimeout(holdSpeedTimer);
+          holdSpeedTimer = null;
+        }
+        if (!holdSpeedPressed) return;
+        const wasActive = holdSpeedActive;
+        const shouldIgnore = holdSpeedIgnoreRelease;
+        holdSpeedPressed = false;
+        holdSpeedActiveCode = null;
+        holdSpeedIgnoreRelease = false;
+
+        if (wasActive) {
+          const savedSpeed = holdSpeedSavedSpeed;
+          const wasNoOp = holdSpeedWasNoOp;
+          holdSpeedActive = false;
+          holdSpeedWasNoOp = false;
+          hideHoldSpeedPill();
+          if (!wasNoOp) {
+            updateSpeedUI(savedSpeed);
+            sendMpv(['set_property', 'speed', savedSpeed]);
+          }
+        } else if (!shouldIgnore) {
+          togglePlayPause();
+        }
+      }
+
       function updateSpeedUI(spd) {
         const num = Number(spd) || 1.0;
         currentSpeed = num;
@@ -7778,6 +8070,12 @@
 
       function adjustPlaybackSpeed(delta) {
         if (currentContentMode === 'live') return;
+        if (holdSpeedActive) {
+          holdSpeedActive = false;
+          holdSpeedWasNoOp = false;
+          holdSpeedIgnoreRelease = true;
+          hideHoldSpeedPill();
+        }
         const target = Math.min(2.0, Math.max(0.5, Math.round((currentSpeed + delta) * 100) / 100));
         updateSpeedUI(target);
         sendMpv(['set_property', 'speed', target]);
@@ -7787,6 +8085,12 @@
       }
 
       function setPlaybackSpeed(spd) {
+        if (holdSpeedActive) {
+          holdSpeedActive = false;
+          holdSpeedWasNoOp = false;
+          holdSpeedIgnoreRelease = true;
+          hideHoldSpeedPill();
+        }
         const num = Number(spd) || 1.0;
         updateSpeedUI(num);
         sendMpv(['set_property', 'speed', num]);
@@ -9544,6 +9848,19 @@
         adjustPlaybackSpeed(-0.25);
       });
 
+      tauriListen('player-toggle-play-down', (event) => {
+        const code = event && event.payload && event.payload.code ? event.payload.code : null;
+        handleTogglePlayKeyDown(code);
+      });
+
+      tauriListen('player-toggle-play-up', () => {
+        handleTogglePlayKeyUp();
+      });
+
+      tauriListen('player-toggle-play-cancel', () => {
+        cancelHoldSpeed(true, true);
+      });
+
       tauriListen('screenshot-feedback', (event) => {
         const payload = event && event.payload;
         if (payload && payload.message) {
@@ -9872,7 +10189,8 @@
             contextualSpaceHandled = true;
             executeContextualAction();
           } else {
-            togglePlayPause();
+            if (e.repeat) return;
+            handleTogglePlayKeyDown(e.code || e.key || null);
           }
         } else if (matchesOverlayAction(e, 'seekBack')) {
           handleArrowSeek(-10);
@@ -9951,10 +10269,29 @@
         }
       });
 
-      // Reset key-repeat guard on Space release
+      // Reset key-repeat guard and resolve tap/hold-to-2x on key release
       document.addEventListener('keyup', (e) => {
         if (e.key === ' ' || e.code === 'Space') {
           contextualSpaceHandled = false;
+        }
+        if (
+          holdSpeedPressed &&
+          (matchesOverlayAction(e, 'togglePlay') ||
+            (holdSpeedActiveCode && (e.code === holdSpeedActiveCode || e.key === holdSpeedActiveCode)))
+        ) {
+          handleTogglePlayKeyUp();
+        }
+      });
+
+      window.addEventListener('blur', () => {
+        if (holdSpeedPressed || holdSpeedActive || holdSpeedTimer) {
+          cancelHoldSpeed(true, true);
+        }
+      });
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && (holdSpeedPressed || holdSpeedActive || holdSpeedTimer)) {
+          cancelHoldSpeed(true, true);
         }
       });
 
@@ -10095,6 +10432,7 @@
           }
 
           if (parsed.event === 'file-loaded') {
+            hideVodError();
             isMediaLoaded = true;
             hideLiveTuningState();
             isLiveReconnecting = false;
@@ -10155,6 +10493,10 @@
             clearRebufferState();
             if (parsed.reason === 'error') {
               hideLiveTuningState();
+              cancelHoldSpeed(false, true);
+              if (currentContentMode !== 'live') {
+                showVodError(parsed.file_error || '');
+              }
             }
             if (currentContentMode !== 'live' && parsed.reason === 'eof') {
               if (currentActiveChannelId) {
@@ -10225,6 +10567,10 @@
                 isPaused = !!parsed.data;
                 if (isPaused) {
                   clearRebufferState();
+                  if (holdSpeedActive || holdSpeedTimer) {
+                    cancelHoldSpeed(true, false);
+                    holdSpeedIgnoreRelease = true;
+                  }
                 } else {
                   sendMpv(['get_property', 'paused-for-cache'], 204);
                   sendMpv(['get_property', 'cache-buffering-state'], 205);
@@ -10926,6 +11272,8 @@
         sendMpv(['get_property', 'demuxer-cache-state'], 308);
         sendMpv(['get_property', 'chapter-list'], 310);
         applySubtitlePreferences();
+        cancelHoldSpeed(false, true);
+        hideVodError();
         clearTimeout(speedToastTimer);
         if (speedToast) speedToast.classList.remove('visible');
         updateSpeedUI(1.0);
@@ -11012,6 +11360,8 @@
         currentActiveMediaKey = null;
         loadedExternalSubtitles = [];
         renderTracks();
+        cancelHoldSpeed(false, true);
+        hideVodError();
         clearTimeout(speedToastTimer);
         if (speedToast) speedToast.classList.remove('visible');
         updateSpeedUI(1.0);

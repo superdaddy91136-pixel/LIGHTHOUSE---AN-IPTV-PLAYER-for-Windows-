@@ -42,6 +42,7 @@ pub struct EmbeddedPocState {
     pub active_hwnd: Arc<AtomicUsize>,
     pub active_overlay_hwnd: Arc<AtomicUsize>,
     pub active_main_hwnd: Arc<AtomicUsize>,
+    pub active_session_id: Arc<AtomicU64>,
     pub pending_ipc: Arc<Mutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
     pub next_request_id: Arc<AtomicU64>,
     pub screenshot_lock: Arc<Mutex<()>>,
@@ -82,6 +83,7 @@ impl EmbeddedPocState {
             active_hwnd: Arc::new(AtomicUsize::new(0)),
             active_overlay_hwnd: Arc::new(AtomicUsize::new(0)),
             active_main_hwnd: Arc::new(AtomicUsize::new(0)),
+            active_session_id: Arc::new(AtomicU64::new(0)),
             pending_ipc: Arc::new(Mutex::new(HashMap::new())),
             next_request_id: Arc::new(AtomicU64::new(100_000)),
             screenshot_lock: Arc::new(Mutex::new(())),
@@ -1329,6 +1331,7 @@ pub fn init_overlay_window(app: &AppHandle) {
 }
 
 pub fn stop_embedded_player_sync(state: &EmbeddedPocState) {
+    state.active_session_id.fetch_add(1, Ordering::SeqCst);
     let atomic_pid = state.active_pid.swap(0, Ordering::SeqCst);
     let atomic_hwnd = state.active_hwnd.swap(0, Ordering::SeqCst);
 
@@ -1438,18 +1441,39 @@ pub fn build_stream_info(
 
 pub fn build_stream_info_from_channel(channel: &crate::types::Channel) -> Result<PocStreamInfo, String> {
     let channel_id = channel.id.ok_or_else(|| "Channel has no ID".to_string())?;
-    let (url, name, source_id, media_type) = if let Some(ref u) = channel.url {
-        (u.clone(), channel.name.clone(), channel.source_id, Some(channel.media_type))
-    } else {
-        let conn = crate::sql::get_conn().map_err(|e| format!("{:?}", e))?;
-        let row = conn
-            .query_row(
-                "SELECT url, name, source_id, media_type FROM channels WHERE id = ?1",
-                [channel_id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<i64>>(3)?.map(|v| v as u8))),
-            )
-            .map_err(|e| format!("Channel not found: {:?}", e))?;
-        (row.0, row.1, row.2, row.3)
+    // Prefer the latest row from SQLite so background refreshes take effect even from already-open views
+    let db_row = crate::sql::get_conn().ok().and_then(|conn| {
+        conn.query_row(
+            "SELECT url, name, source_id, media_type FROM channels WHERE id = ?1",
+            [channel_id],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?.map(|v| v as u8),
+                ))
+            },
+        )
+        .ok()
+    });
+    let (url, name, source_id, media_type) = match db_row {
+        Some((Some(u), db_name, db_source_id, db_media_type)) if !u.trim().is_empty() => {
+            let display_name = if channel.name.trim().is_empty() {
+                db_name
+            } else {
+                channel.name.clone()
+            };
+            (u, display_name, db_source_id.or(channel.source_id), db_media_type.or(Some(channel.media_type)))
+        }
+        _ => {
+            let fallback_url = channel
+                .url
+                .clone()
+                .filter(|u| !u.trim().is_empty())
+                .ok_or_else(|| "Channel has no playable URL".to_string())?;
+            (fallback_url, channel.name.clone(), channel.source_id, Some(channel.media_type))
+        }
     };
     build_stream_info(channel_id, name, url, source_id, media_type)
 }
@@ -1793,6 +1817,7 @@ pub async fn start_embedded_player_internal(
             .spawn()
             .map_err(|e| format!("Failed to spawn mpv.exe at '{}': {:?}", mpv_path, e))?;
 
+        let my_session_id = state.active_session_id.fetch_add(1, Ordering::SeqCst) + 1;
         let child_pid = child.id().unwrap_or(0);
         state.active_pid.store(child_pid, Ordering::SeqCst);
         state.active_hwnd.store(child_hwnd, Ordering::SeqCst);
@@ -1876,6 +1901,8 @@ pub async fn start_embedded_player_internal(
         let app_handle = window.app_handle().clone();
         let tx_events = tx.clone();
         let pending_ipc = Arc::clone(&state.pending_ipc);
+        let session_id_ref = Arc::clone(&state.active_session_id);
+        let inner_for_reader = Arc::clone(&state.inner);
         tokio::spawn(async move {
             let mut lines = BufReader::new(reader).lines();
             let mut last_dw: Option<f64> = None;
@@ -1988,9 +2015,23 @@ pub async fn start_embedded_player_internal(
             }
         }
     }
-    pending_ipc.lock().await.clear();
-    let _ = app_handle.emit("embedded-poc-stopped", ());
-    crate::auto_refresh::notify_playback_ended(&app_handle);
+    if session_id_ref.load(Ordering::SeqCst) == my_session_id {
+        let _ = session_id_ref.compare_exchange(
+            my_session_id,
+            my_session_id + 1,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        pending_ipc.lock().await.clear();
+        {
+            let mut inner = inner_for_reader.lock().await;
+            inner.ipc_tx = None;
+            inner.child_process = None;
+            inner.child_pid = None;
+        }
+        let _ = app_handle.emit("embedded-poc-stopped", ());
+        crate::auto_refresh::notify_playback_ended(&app_handle);
+    }
 });
 
         // Observe playback properties
@@ -2093,103 +2134,134 @@ pub async fn start_embedded_player(
     start_embedded_player_internal(window, stream, x, y, width, height, z_order, state).await
 }
 
+async fn send_ipc_with_timeout(tx: &mpsc::Sender<String>, payload: String, ctx: &str) -> Result<(), String> {
+    match tokio::time::timeout(std::time::Duration::from_millis(500), tx.send(payload)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!("{}: {}", ctx, e)),
+        Err(_) => Err(format!("{} timed out (MPV IPC stalled)", ctx)),
+    }
+}
+
 async fn switch_embedded_stream_internal(
     stream: PocStreamInfo,
     emit_started: bool,
     state: &EmbeddedPocState,
     app: &AppHandle,
 ) -> Result<(), String> {
-    let mut inner = state.inner.lock().await;
-    if let Some(ref tx) = inner.ipc_tx {
-        // Immediately stop the active stream so old video/audio ceases before connecting to the new media
-        tx.send(
-            serde_json::json!({
-                "command": ["stop"]
-            })
-            .to_string(),
-        )
-        .await
-        .map_err(|e| format!("Failed to stop current stream on MPV IPC: {}", e))?;
-
+    let (tx, prev_had_ua, switch_session_id) = {
+        let mut inner = state.inner.lock().await;
+        if let Some(ref mut child) = inner.child_process {
+            if let Ok(Some(status)) = child.try_wait() {
+                inner.ipc_tx = None;
+                inner.child_process = None;
+                inner.child_pid = None;
+                return Err(format!("MPV process exited ({:?})", status));
+            }
+        }
+        let tx = inner
+            .ipc_tx
+            .clone()
+            .ok_or_else(|| "MPV IPC channel is not connected".to_string())?;
         let prev_had_ua = inner
             .stream_info
             .as_ref()
             .and_then(|s| s.user_agent.as_ref())
             .is_some();
-        let mut headers_vec = Vec::new();
-        if let Some(ref orig) = stream.origin {
-            headers_vec.push(format!("origin:{}", orig));
-        }
-        if let Some(ref refer) = stream.referrer {
-            headers_vec.push(format!("referer:{}", refer));
-        }
-        if let Some(ref ua) = stream.user_agent {
-            tx.send(
-                serde_json::json!({
-                    "command": ["set_property", "user-agent", ua]
-                })
-                .to_string(),
-            )
-            .await
-            .map_err(|e| format!("Failed to set user-agent on MPV IPC: {}", e))?;
-        } else if prev_had_ua {
-            tx.send(
-                serde_json::json!({
-                    "command": ["set_property", "user-agent", "libmpv"]
-                })
-                .to_string(),
-            )
-            .await
-            .map_err(|e| format!("Failed to reset user-agent on MPV IPC: {}", e))?;
-        }
+        (tx, prev_had_ua, state.active_session_id.load(Ordering::SeqCst))
+    };
 
-        if !headers_vec.is_empty() {
-            tx.send(
-                serde_json::json!({
-                    "command": ["set_property", "http-header-fields", headers_vec.join(",")]
-                })
-                .to_string(),
-            )
-            .await
-            .map_err(|e| format!("Failed to set http-header-fields on MPV IPC: {}", e))?;
-        } else {
-            let empty_headers: Vec<&str> = Vec::new();
-            tx.send(
-                serde_json::json!({
-                    "command": ["set_property", "http-header-fields", empty_headers]
-                })
-                .to_string(),
-            )
-            .await
-            .map_err(|e| format!("Failed to reset http-header-fields on MPV IPC: {}", e))?;
-        }
+    // Immediately stop the active stream so old video/audio ceases before connecting to the new media
+    send_ipc_with_timeout(
+        &tx,
+        serde_json::json!({
+            "command": ["stop"]
+        })
+        .to_string(),
+        "Failed to stop current stream on MPV IPC",
+    )
+    .await?;
 
-        tx.send(
+    let mut headers_vec = Vec::new();
+    if let Some(ref orig) = stream.origin {
+        headers_vec.push(format!("origin:{}", orig));
+    }
+    if let Some(ref refer) = stream.referrer {
+        headers_vec.push(format!("referer:{}", refer));
+    }
+    if let Some(ref ua) = stream.user_agent {
+        send_ipc_with_timeout(
+            &tx,
             serde_json::json!({
-                "command": ["loadfile", stream.url, "replace"]
+                "command": ["set_property", "user-agent", ua]
             })
             .to_string(),
+            "Failed to set user-agent on MPV IPC",
         )
-        .await
-        .map_err(|e| format!("Failed to send loadfile to MPV IPC: {}", e))?;
-
-        inner.stream_info = Some(stream.clone());
-
-        if emit_started {
-            let _ = app.emit(
-                "embedded-player-started",
-                serde_json::json!({
-                    "name": &stream.name,
-                    "channel_id": stream.channel_id,
-                    "url": &stream.url,
-                    "source_id": stream.source_id,
-                }),
-            );
-        }
-        Ok(())
-    } else {
-        Err("MPV IPC channel is not connected".to_string())
+        .await?;
+    } else if prev_had_ua {
+        send_ipc_with_timeout(
+            &tx,
+            serde_json::json!({
+                "command": ["set_property", "user-agent", crate::utils::DEFAULT_USER_AGENT]
+            })
+            .to_string(),
+            "Failed to reset user-agent on MPV IPC",
+        )
+        .await?;
     }
+
+    if !headers_vec.is_empty() {
+        send_ipc_with_timeout(
+            &tx,
+            serde_json::json!({
+                "command": ["set_property", "http-header-fields", headers_vec.join(",")]
+            })
+            .to_string(),
+            "Failed to set http-header-fields on MPV IPC",
+        )
+        .await?;
+    } else {
+        let empty_headers: Vec<&str> = Vec::new();
+        send_ipc_with_timeout(
+            &tx,
+            serde_json::json!({
+                "command": ["set_property", "http-header-fields", empty_headers]
+            })
+            .to_string(),
+            "Failed to reset http-header-fields on MPV IPC",
+        )
+        .await?;
+    }
+
+    send_ipc_with_timeout(
+        &tx,
+        serde_json::json!({
+            "command": ["loadfile", stream.url, "replace"]
+        })
+        .to_string(),
+        "Failed to send loadfile to MPV IPC",
+    )
+    .await?;
+
+    {
+        let mut inner = state.inner.lock().await;
+        if state.active_session_id.load(Ordering::SeqCst) == switch_session_id && inner.ipc_tx.is_some() {
+            inner.stream_info = Some(stream.clone());
+        }
+    }
+
+    if emit_started {
+        let _ = app.emit(
+            "embedded-player-started",
+            serde_json::json!({
+                "name": &stream.name,
+                "channel_id": stream.channel_id,
+                "url": &stream.url,
+                "source_id": stream.source_id,
+            }),
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2299,13 +2371,14 @@ pub async fn send_embedded_poc_ipc(
     command: String,
     state: State<'_, EmbeddedPocState>,
 ) -> Result<(), String> {
-    let inner = state.inner.lock().await;
-    if let Some(ref tx) = inner.ipc_tx {
-        tx.send(command).await.map_err(|e| format!("{:?}", e))?;
-        Ok(())
-    } else {
-        Err("MPV IPC channel is not connected".to_string())
-    }
+    let tx = {
+        let inner = state.inner.lock().await;
+        inner
+            .ipc_tx
+            .clone()
+            .ok_or_else(|| "MPV IPC channel is not connected".to_string())?
+    };
+    send_ipc_with_timeout(&tx, command, "Failed to send MPV IPC command").await
 }
 
 fn format_media_filename_title(raw_title: &str) -> String {
@@ -2453,6 +2526,7 @@ pub async fn stop_embedded_poc(
 }
 
 pub async fn stop_embedded_poc_internal(state: &EmbeddedPocState) {
+    state.active_session_id.fetch_add(1, Ordering::SeqCst);
     state.active_pid.store(0, Ordering::SeqCst);
     state.active_hwnd.store(0, Ordering::SeqCst);
 

@@ -1758,7 +1758,10 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
             filters: {
               source_ids: playChannel.source_id ? [playChannel.source_id] : Array.from(this.memory.Sources.keys()),
               view_type: ViewMode.All,
-              media_types: [MediaType.serie],
+              media_types: [MediaType.movie],
+              ...(playChannel.series_id && playChannel.season_id
+                ? { series_id: playChannel.series_id, season: playChannel.season_id }
+                : {}),
               query: playChannel.name,
               page: 1,
               sort: SortType.provider,

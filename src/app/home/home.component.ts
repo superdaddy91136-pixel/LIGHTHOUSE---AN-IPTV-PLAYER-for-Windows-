@@ -1839,9 +1839,18 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     let foundIndex = this.regularChannels.findIndex((c) => c.id === targetChannelId);
 
     // If not in first page, fetch subsequent pages until found or reachedMax
+    let previousCount = this.channels.length;
+    let stalledLoads = 0;
     while (foundIndex === -1 && !this.reachedMax) {
       await this.load(true);
       foundIndex = this.regularChannels.findIndex((c) => c.id === targetChannelId);
+      if (this.channels.length <= previousCount) {
+        stalledLoads++;
+        if (stalledLoads >= 3) break;
+      } else {
+        stalledLoads = 0;
+        previousCount = this.channels.length;
+      }
     }
 
     const isPinnedMatch = this.liveContentPinnedItems.some((c) => c.id === targetChannelId);
