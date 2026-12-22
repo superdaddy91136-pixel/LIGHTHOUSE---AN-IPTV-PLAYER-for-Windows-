@@ -1434,7 +1434,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     hostElementOrId: HTMLElement | string,
     options?: EmbeddedPlayerOptions,
   ): Promise<void> {
-    this.startPlayerCallSeq++;
+    const myCallSeq = ++this.startPlayerCallSeq;
     if (!options?.isReconnect) {
       this.cancelPendingReconnect(true);
       this.hasHandledLiveFailureStop = false;
@@ -1578,6 +1578,7 @@ export class EmbeddedPlayerService implements OnDestroy {
       emit('embedded-player-mode', { mode: this.currentMode, channelId: channel.id }).catch(console.warn);
     }
 
+    let wasCancelled = false;
     try {
       let switchedWarmly = false;
       let startedStream: any = null;
@@ -1669,15 +1670,28 @@ export class EmbeddedPlayerService implements OnDestroy {
       setTimeout(() => this.syncBounds(), 50);
       setTimeout(() => this.syncBounds(), 150);
     } catch (err) {
+      const msg = typeof err === 'string' ? err : (err as any)?.message || '';
+      if (msg === 'Playback start cancelled') {
+        wasCancelled = true;
+        if (this.startPlayerCallSeq === myCallSeq) {
+          this.isRestartingPlayer = false;
+          if (!this.isStoppingPlayer && this.isPlayingEmbedded && !this.isWaitingForReveal) {
+            this.handlePlayerStopped();
+          }
+        }
+        return;
+      }
       console.error('start_embedded_player failed:', err);
       if (!wasAlreadyPlaying) {
         await this.stopPlayer();
       }
       throw err;
     } finally {
-      if (wasAlreadyPlaying) {
+      if (wasAlreadyPlaying && !wasCancelled && this.startPlayerCallSeq === myCallSeq) {
         setTimeout(() => {
-          this.isRestartingPlayer = false;
+          if (this.startPlayerCallSeq === myCallSeq) {
+            this.isRestartingPlayer = false;
+          }
         }, 200);
       }
     }

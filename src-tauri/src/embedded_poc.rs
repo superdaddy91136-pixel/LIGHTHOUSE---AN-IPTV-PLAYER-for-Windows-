@@ -1556,6 +1556,7 @@ pub fn build_embedded_mpv_args(
     args.push("--demuxer-mkv-subtitle-preroll=no".to_string());
     args.push("--demuxer-mkv-subtitle-preroll-secs=0".to_string());
     args.push("--demuxer-mkv-subtitle-preroll-secs-index=0".to_string());
+    args.push("--network-timeout=20".to_string());
 
     let is_live = stream
         .media_type
@@ -1714,6 +1715,27 @@ pub async fn start_embedded_player_internal(
     // 1. Clean up any previous embedded playback
     stop_embedded_poc_internal(&state).await;
 
+    #[cfg(target_os = "windows")]
+    async fn cleanup_local_start(
+        window: &WebviewWindow,
+        mut child: Option<Child>,
+        child_pid: u32,
+        child_hwnd: usize,
+    ) {
+        if let Some(ref mut c) = child {
+            let _ = c.start_kill();
+            let _ = c.wait().await;
+        }
+        if child_pid != 0 {
+            terminate_process_by_pid(child_pid);
+        }
+        if child_hwnd != 0 {
+            let _ = window.run_on_main_thread(move || {
+                destroy_child_window(child_hwnd);
+            });
+        }
+    }
+
     #[cfg(not(target_os = "windows"))]
     {
         return Err("Embedded Win32 player is currently supported on Windows".to_string());
@@ -1722,6 +1744,8 @@ pub async fn start_embedded_player_internal(
     #[cfg(target_os = "windows")]
     {
         use tokio::net::windows::named_pipe::ClientOptions;
+
+        let my_session_id = state.active_session_id.fetch_add(1, Ordering::SeqCst) + 1;
 
         // 2. Find top-level Lighthouse HWND and create child HWND ON THE MAIN UI THREAD
         let z_order_val = z_order.unwrap_or_else(|| "top".to_string());
@@ -1760,6 +1784,11 @@ pub async fn start_embedded_player_internal(
         let child_hwnd = rx_hwnd
             .await
             .map_err(|e| format!("Channel receive error: {:?}", e))??;
+
+        if state.active_session_id.load(Ordering::SeqCst) != my_session_id {
+            cleanup_local_start(&window, None, 0, child_hwnd).await;
+            return Err("Playback start cancelled".to_string());
+        }
 
         state.active_hwnd.store(child_hwnd, Ordering::SeqCst);
 
@@ -1817,14 +1846,23 @@ pub async fn start_embedded_player_internal(
             .spawn()
             .map_err(|e| format!("Failed to spawn mpv.exe at '{}': {:?}", mpv_path, e))?;
 
-        let my_session_id = state.active_session_id.fetch_add(1, Ordering::SeqCst) + 1;
         let child_pid = child.id().unwrap_or(0);
+        if state.active_session_id.load(Ordering::SeqCst) != my_session_id {
+            cleanup_local_start(&window, Some(child), child_pid, child_hwnd).await;
+            return Err("Playback start cancelled".to_string());
+        }
         state.active_pid.store(child_pid, Ordering::SeqCst);
         state.active_hwnd.store(child_hwnd, Ordering::SeqCst);
 
-        // 5. Connect to MPV Named Pipe JSON-IPC (poll with low initial latency)
+        // 5. Connect to MPV Named Pipe JSON-IPC (poll with low initial latency, up to 10s)
         let mut client_opt = None;
-        for _ in 0..120 {
+        let pipe_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while tokio::time::Instant::now() < pipe_deadline {
+            if state.active_session_id.load(Ordering::SeqCst) != my_session_id {
+                cleanup_local_start(&window, Some(child), child_pid, child_hwnd).await;
+                return Err("Playback start cancelled".to_string());
+            }
+
             if let Ok(client) = ClientOptions::new().open(&pipe_name) {
                 client_opt = Some(client);
                 break;
@@ -1832,13 +1870,22 @@ pub async fn start_embedded_player_internal(
 
             // Immediately catch premature process exit and extract error from stderr
             if let Ok(Some(status)) = child.try_wait() {
+                if state.active_session_id.load(Ordering::SeqCst) != my_session_id {
+                    cleanup_local_start(&window, Some(child), child_pid, child_hwnd).await;
+                    return Err("Playback start cancelled".to_string());
+                }
                 let mut err_msg = String::new();
                 if let Some(mut stderr) = child.stderr.take() {
                     let mut buf = Vec::new();
                     let _ = tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut buf).await;
                     err_msg = String::from_utf8_lossy(&buf).trim().to_string();
                 }
-                stop_embedded_poc_internal(&state).await;
+                cleanup_local_start(&window, Some(child), child_pid, child_hwnd).await;
+                if state.active_session_id.load(Ordering::SeqCst) == my_session_id {
+                    stop_embedded_poc_internal(&state).await;
+                } else {
+                    return Err("Playback start cancelled".to_string());
+                }
                 return Err(format!(
                     "MPV process exited prematurely ({:?}) before creating IPC named pipe: {}",
                     status,
@@ -1851,6 +1898,10 @@ pub async fn start_embedded_player_internal(
         let client = match client_opt {
             Some(c) => c,
             None => {
+                if state.active_session_id.load(Ordering::SeqCst) != my_session_id {
+                    cleanup_local_start(&window, Some(child), child_pid, child_hwnd).await;
+                    return Err("Playback start cancelled".to_string());
+                }
                 let mut err_msg = String::new();
                 if let Ok(Some(status)) = child.try_wait() {
                     if let Some(mut stderr) = child.stderr.take() {
@@ -1861,6 +1912,11 @@ pub async fn start_embedded_player_internal(
                 }
                 {
                     let mut inner = state.inner.lock().await;
+                    if state.active_session_id.load(Ordering::SeqCst) != my_session_id {
+                        drop(inner);
+                        cleanup_local_start(&window, Some(child), child_pid, child_hwnd).await;
+                        return Err("Playback start cancelled".to_string());
+                    }
                     inner.child_process = Some(child);
                     inner.child_pid = if child_pid != 0 { Some(child_pid) } else { None };
                     inner.child_hwnd = Some(child_hwnd);
@@ -1870,6 +1926,11 @@ pub async fn start_embedded_player_internal(
                 return Err(format!("Timed out waiting for MPV Named Pipe server to initialize (PID {}){}", child_pid, err_msg));
             }
         };
+
+        if state.active_session_id.load(Ordering::SeqCst) != my_session_id {
+            cleanup_local_start(&window, Some(child), child_pid, child_hwnd).await;
+            return Err("Playback start cancelled".to_string());
+        }
 
         // Drain stderr in background so OS pipe buffer never fills up during long playback
         if let Some(stderr) = child.stderr.take() {
@@ -2075,6 +2136,25 @@ pub async fn start_embedded_player_internal(
             .send(r#"{"command": ["observe_property", 13, "dheight"]}"#.to_string())
             .await;
 
+        // Store state (re-checking session id under the lock so a Stop or newer Play cannot be clobbered)
+        {
+            let mut inner = state.inner.lock().await;
+            if state.active_session_id.load(Ordering::SeqCst) != my_session_id {
+                drop(inner);
+                cleanup_local_start(&window, Some(child), child_pid, child_hwnd).await;
+                return Err("Playback start cancelled".to_string());
+            }
+            inner.child_hwnd = Some(child_hwnd);
+            inner.overlay_hwnd = if overlay_hwnd != 0 { Some(overlay_hwnd) } else { None };
+            inner.last_bounds = Some((x, y, width, height));
+            inner.windowed_bounds = Some((x, y, width, height));
+            inner.child_process = Some(child);
+            inner.child_pid = if child_pid != 0 { Some(child_pid) } else { None };
+            inner.ipc_tx = Some(tx);
+            inner.stream_info = Some(stream.clone());
+            inner.app_handle = Some(window.app_handle().clone());
+        }
+
         // 6. Ensure the embedded child window is presented on top and updated now that MPV has connected
         let child_hwnd_val = child_hwnd;
         let app_handle = window.app_handle().clone();
@@ -2094,18 +2174,6 @@ pub async fn start_embedded_player_internal(
             let poc_state = app_handle.state::<EmbeddedPocState>();
             poc_state.sync_overlay_to_video();
         });
-
-        // Store state
-        let mut inner = state.inner.lock().await;
-        inner.child_hwnd = Some(child_hwnd);
-        inner.overlay_hwnd = if overlay_hwnd != 0 { Some(overlay_hwnd) } else { None };
-        inner.last_bounds = Some((x, y, width, height));
-        inner.windowed_bounds = Some((x, y, width, height));
-        inner.child_process = Some(child);
-        inner.child_pid = if child_pid != 0 { Some(child_pid) } else { None };
-        inner.ipc_tx = Some(tx);
-        inner.stream_info = Some(stream.clone());
-        inner.app_handle = Some(window.app_handle().clone());
 
         Ok(stream)
     }
