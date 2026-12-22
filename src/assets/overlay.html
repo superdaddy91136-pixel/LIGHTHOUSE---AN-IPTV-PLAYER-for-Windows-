@@ -4141,6 +4141,8 @@
       let currentActiveChannelId = null;
       let currentPlaybackSessionId = 0;
       let isMediaLoaded = false;
+      let earlyFileLoaded = false;
+      let awaitingFileLoadedForSession = false;
       let currentActiveMediaKey = null;
       let loadedExternalSubtitles = [];
       let lastProgressSaveTime = 0;
@@ -6918,6 +6920,8 @@
         episodesData.currentEpisodeId = nextEp.id;
         currentPlaybackSessionId++;
         isMediaLoaded = false;
+        earlyFileLoaded = false;
+        awaitingFileLoadedForSession = false;
         const savedState = getSavedPlaybackStateForChannel(nextEp.id);
         currentTime = savedState.time;
         duration = savedState.duration;
@@ -7545,6 +7549,8 @@
         currentActiveChannelId = rec.id;
         currentPlaybackSessionId++;
         isMediaLoaded = false;
+        earlyFileLoaded = false;
+        awaitingFileLoadedForSession = false;
         const savedState = getSavedPlaybackStateForChannel(rec.id);
         currentTime = savedState.time;
         duration = savedState.duration;
@@ -10312,8 +10318,13 @@
           const raw = typeof event.payload === 'string' ? event.payload : JSON.stringify(event.payload);
           const parsed = JSON.parse(raw);
 
-          // If no active playback session, ignore in-flight MPV events
+          // If no active playback session, ignore in-flight MPV events (except remembering early file-loaded)
           if (!currentActiveChannelId) {
+            if (parsed.event === 'file-loaded') {
+              earlyFileLoaded = true;
+            } else if (parsed.event === 'start-file' || parsed.event === 'end-file') {
+              earlyFileLoaded = false;
+            }
             return;
           }
 
@@ -10427,12 +10438,17 @@
           // 2. Lifecycle events: demuxer finished / tracks ready
           if (parsed.event === 'start-file') {
             isMediaLoaded = false;
+            earlyFileLoaded = false;
             clearRebufferState();
             return;
           }
 
           if (parsed.event === 'file-loaded') {
             hideVodError();
+            if (!awaitingFileLoadedForSession && !isMediaLoaded) {
+              earlyFileLoaded = true;
+            }
+            awaitingFileLoadedForSession = false;
             isMediaLoaded = true;
             hideLiveTuningState();
             isLiveReconnecting = false;
@@ -10490,6 +10506,11 @@
           }
 
           if (parsed.event === 'end-file') {
+            isMediaLoaded = false;
+            earlyFileLoaded = false;
+            if (parsed.reason === 'error') {
+              awaitingFileLoadedForSession = false;
+            }
             clearRebufferState();
             if (parsed.reason === 'error') {
               hideLiveTuningState();
@@ -11183,7 +11204,12 @@
         if (event?.payload?.mode) {
           setContentMode(event.payload.mode);
         }
-        if (currentContentMode === 'live' && (isDifferentChannel || !isMediaLoaded)) {
+        const hadEarlyFileLoaded = earlyFileLoaded;
+        earlyFileLoaded = false;
+        awaitingFileLoadedForSession = !hadEarlyFileLoaded;
+        if (hadEarlyFileLoaded) {
+          hideLiveTuningState();
+        } else if (currentContentMode === 'live' && (isDifferentChannel || !isMediaLoaded)) {
           showLiveTuningState({
             name: event?.payload?.name || channelSwitcherState.currentChannelObj?.name || 'Live TV',
             image: channelSwitcherState.currentChannelObj?.image || channelSwitcherState.currentChannelObj?.logo || ''
@@ -11206,7 +11232,7 @@
 
         // Advance session sequence to invalidate any stale in-flight MPV events
         currentPlaybackSessionId++;
-        isMediaLoaded = false;
+        isMediaLoaded = hadEarlyFileLoaded;
 
         if (isDifferentChannel || !mediaSegments || mediaSegments.length === 0) {
           mediaSegments = [];
@@ -11288,6 +11314,9 @@
         if (event.payload?.name) {
           updateTitle(event.payload.name);
         }
+        if (hadEarlyFileLoaded && pendingResumeTime > 5 && !hasResumedForCurrentMedia) {
+          applyResumeSeek();
+        }
         tauriEmit('request-player-mode');
         tauriEmit('request-overlay-top-crop');
         tauriEmit('request-overlay-preferences');
@@ -11346,6 +11375,8 @@
         currentActiveChannelId = null;
         currentPlaybackSessionId = 0;
         isMediaLoaded = false;
+        earlyFileLoaded = false;
+        awaitingFileLoadedForSession = false;
         currentMediaSessionId = null;
         channelSwitcherState.currentChannelId = null;
         channelSwitcherState.currentGroupId = null;

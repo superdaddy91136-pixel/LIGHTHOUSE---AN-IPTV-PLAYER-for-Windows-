@@ -1580,9 +1580,10 @@ export class EmbeddedPlayerService implements OnDestroy {
 
     try {
       let switchedWarmly = false;
+      let startedStream: any = null;
       if (canWarmSwitch) {
         try {
-          await invoke('switch_embedded_media', { channel: playChannel });
+          startedStream = await invoke('switch_embedded_media', { channel: playChannel });
           switchedWarmly = true;
         } catch (warmErr) {
           console.warn('switch_embedded_media failed, falling back to full restart:', warmErr);
@@ -1618,7 +1619,7 @@ export class EmbeddedPlayerService implements OnDestroy {
           }
         }
 
-        await invoke('start_embedded_player', {
+        startedStream = await invoke('start_embedded_player', {
           channel: playChannel,
           x,
           y,
@@ -1631,9 +1632,12 @@ export class EmbeddedPlayerService implements OnDestroy {
 
       const stableMediaKey = this.computeStableMediaKey(playChannel, options);
       emit('embedded-player-started', {
+        ...(startedStream || {}),
         name: displayTitle,
-        channel_id: channel.id,
+        channel_id: startedStream?.channel_id ?? channel.id,
         channelId: channel.id,
+        url: startedStream?.url ?? channel.url,
+        source_id: startedStream?.source_id ?? channel.source_id,
         startTime: startPos,
         duration: savedDuration,
         mode: this.currentMode,

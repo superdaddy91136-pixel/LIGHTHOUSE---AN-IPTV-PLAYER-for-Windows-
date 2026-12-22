@@ -2107,8 +2107,6 @@ pub async fn start_embedded_player_internal(
         inner.stream_info = Some(stream.clone());
         inner.app_handle = Some(window.app_handle().clone());
 
-        let _ = window.app_handle().emit("embedded-player-started", &stream);
-
         Ok(stream)
     }
 }
