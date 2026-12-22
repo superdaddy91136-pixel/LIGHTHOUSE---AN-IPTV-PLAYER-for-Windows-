@@ -10970,6 +10970,14 @@
         setTopCrop(event?.payload);
       });
 
+      tauriListen('vod-playback-error', (event) => {
+        if (currentContentMode !== 'live') {
+          hideLiveTuningState();
+          cancelHoldSpeed(false, true);
+          showVodError(event?.payload?.detail || '');
+        }
+      });
+
       tauriListen('embedded-player-mode', (event) => {
         if (event?.payload?.mode) {
           setContentMode(event.payload.mode);

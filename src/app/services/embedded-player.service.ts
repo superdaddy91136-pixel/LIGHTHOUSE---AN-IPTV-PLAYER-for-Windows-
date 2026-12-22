@@ -554,15 +554,23 @@ export class EmbeddedPlayerService implements OnDestroy {
     // Listen for episode selection from overlay
     this.unlistenRetryCurrent = await listen('player-retry-current', () => {
       if (!this.isPlayingEmbedded || !this.currentChannel) return;
-      this.ngZone.run(() => {
+      this.ngZone.run(async () => {
         const ch = this.currentChannel!;
-        this.startPlayer(ch, this.hostTarget || this.resolveVideoCanvasId(), {
-          ...this.lastPlayerOptions,
-          mode: this.currentMode,
-          skipHistory: true,
-        }).catch((err) => {
+        try {
+          await this.flushCurrentProgress(ch.id);
+          if (!this.isPlayingEmbedded || this.currentChannel?.id !== ch.id) return;
+          await this.startPlayer(ch, this.hostTarget || this.resolveVideoCanvasId(), {
+            ...this.lastPlayerOptions,
+            mode: this.currentMode,
+            skipHistory: true,
+          });
+        } catch (err) {
           console.warn('player-retry-current failed:', err);
-        });
+          if (this.currentMode !== 'live' && this.isPlayingEmbedded) {
+            const detail = typeof err === 'string' ? err : (err as any)?.message || '';
+            emit('vod-playback-error', { detail }).catch(console.warn);
+          }
+        }
       });
     });
 
@@ -773,7 +781,7 @@ export class EmbeddedPlayerService implements OnDestroy {
                 });
               } else if (this.isPlayingEmbedded && !this.isRestartingPlayer) {
                 this.ngZone.run(() => {
-                  void this.stopPlayer();
+                  void this.flushCurrentProgress(this.currentChannel?.id);
                 });
               }
               return;
