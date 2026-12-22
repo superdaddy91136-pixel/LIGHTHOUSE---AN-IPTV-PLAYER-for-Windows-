@@ -47,6 +47,8 @@ pub struct EmbeddedPocState {
     pub next_request_id: Arc<AtomicU64>,
     pub screenshot_lock: Arc<Mutex<()>>,
     pub timed_out_paths: Arc<Mutex<HashSet<String>>>,
+    pub switch_lock: Arc<Mutex<()>>,
+    pub switch_seq: Arc<AtomicU64>,
 }
 
 pub struct EmbeddedPocInner {
@@ -88,6 +90,8 @@ impl EmbeddedPocState {
             next_request_id: Arc::new(AtomicU64::new(100_000)),
             screenshot_lock: Arc::new(Mutex::new(())),
             timed_out_paths: Arc::new(Mutex::new(HashSet::new())),
+            switch_lock: Arc::new(Mutex::new(())),
+            switch_seq: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -1520,6 +1524,7 @@ pub fn build_embedded_mpv_args(
     args.push("--osc=no".to_string());
     args.push("--idle=yes".to_string());
     args.push("--keep-open=no".to_string());
+    args.push("--no-ytdl".to_string());
 
     // Robust stream caching & WAN buffer settings (skipped when user disables caching)
     let use_stream_caching = settings
@@ -1583,7 +1588,6 @@ pub fn build_embedded_mpv_args(
             };
             args.push(readahead.to_string());
         }
-        args.push("--save-position-on-quit".to_string());
     }
 
     if let Some(ref ua) = stream.user_agent {
@@ -1596,8 +1600,8 @@ pub fn build_embedded_mpv_args(
     if let Some(ref refer) = stream.referrer {
         headers_vec.push(format!("referer:{}", refer));
     }
-    if !headers_vec.is_empty() {
-        args.push(format!("--http-header-fields={}", headers_vec.join(",")));
+    for header in &headers_vec {
+        args.push(format!("--http-header-fields-append={}", header));
     }
     if stream.ignore_ssl == Some(true) {
         args.push("--ytdl-raw-options=no-check-certificates=True".to_string());
@@ -2214,6 +2218,12 @@ async fn switch_embedded_stream_internal(
     state: &EmbeddedPocState,
     app: &AppHandle,
 ) -> Result<(), String> {
+    let my_switch_seq = state.switch_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let _switch_guard = state.switch_lock.lock().await;
+    if state.switch_seq.load(Ordering::SeqCst) != my_switch_seq {
+        return Ok(());
+    }
+
     let (tx, prev_had_ua, switch_session_id) = {
         let mut inner = state.inner.lock().await;
         if let Some(ref mut child) = inner.child_process {
@@ -2236,23 +2246,17 @@ async fn switch_embedded_stream_internal(
         (tx, prev_had_ua, state.active_session_id.load(Ordering::SeqCst))
     };
 
-    // Immediately stop the active stream so old video/audio ceases before connecting to the new media
-    send_ipc_with_timeout(
-        &tx,
-        serde_json::json!({
-            "command": ["stop"]
-        })
-        .to_string(),
-        "Failed to stop current stream on MPV IPC",
-    )
-    .await?;
-
     let mut headers_vec = Vec::new();
     if let Some(ref orig) = stream.origin {
         headers_vec.push(format!("origin:{}", orig));
     }
     if let Some(ref refer) = stream.referrer {
         headers_vec.push(format!("referer:{}", refer));
+    }
+    if state.switch_seq.load(Ordering::SeqCst) != my_switch_seq
+        || state.active_session_id.load(Ordering::SeqCst) != switch_session_id
+    {
+        return Ok(());
     }
     if let Some(ref ua) = stream.user_agent {
         send_ipc_with_timeout(
@@ -2276,11 +2280,16 @@ async fn switch_embedded_stream_internal(
         .await?;
     }
 
+    if state.switch_seq.load(Ordering::SeqCst) != my_switch_seq
+        || state.active_session_id.load(Ordering::SeqCst) != switch_session_id
+    {
+        return Ok(());
+    }
     if !headers_vec.is_empty() {
         send_ipc_with_timeout(
             &tx,
             serde_json::json!({
-                "command": ["set_property", "http-header-fields", headers_vec.join(",")]
+                "command": ["set_property", "http-header-fields", headers_vec]
             })
             .to_string(),
             "Failed to set http-header-fields on MPV IPC",
@@ -2299,6 +2308,11 @@ async fn switch_embedded_stream_internal(
         .await?;
     }
 
+    if state.switch_seq.load(Ordering::SeqCst) != my_switch_seq
+        || state.active_session_id.load(Ordering::SeqCst) != switch_session_id
+    {
+        return Ok(());
+    }
     send_ipc_with_timeout(
         &tx,
         serde_json::json!({
@@ -2309,14 +2323,20 @@ async fn switch_embedded_stream_internal(
     )
     .await?;
 
-    {
+    let still_current = {
         let mut inner = state.inner.lock().await;
-        if state.active_session_id.load(Ordering::SeqCst) == switch_session_id && inner.ipc_tx.is_some() {
+        if state.active_session_id.load(Ordering::SeqCst) == switch_session_id
+            && state.switch_seq.load(Ordering::SeqCst) == my_switch_seq
+            && inner.ipc_tx.is_some()
+        {
             inner.stream_info = Some(stream.clone());
+            true
+        } else {
+            false
         }
-    }
+    };
 
-    if emit_started {
+    if emit_started && still_current {
         let _ = app.emit(
             "embedded-player-started",
             serde_json::json!({

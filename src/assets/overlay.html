@@ -4737,8 +4737,6 @@
                 syncLiveCachePolling();
                 return;
               }
-              sendMpv(['get_property', 'demuxer-cache-duration'], 307);
-              sendMpv(['get_property', 'demuxer-cache-state'], 308);
               updateGoLiveUI();
             }, 2000);
           }
@@ -9030,7 +9028,7 @@
         liveTuningSafetyTimer = setTimeout(() => {
           liveTuningSafetyTimer = null;
           hideLiveTuningState();
-        }, 15000);
+        }, 22000);
       }
 
       function selectChannel(ch) {
@@ -10364,8 +10362,8 @@
             updateRebufferUI();
             return;
           }
-          if (parsed.request_id >= 301 && parsed.request_id <= 314) {
-            if (parsed.request_id === 310 || (parsed.event === 'property-change' && parsed.name === 'chapter-list')) {
+          if (parsed.request_id >= 301 && parsed.request_id <= 315) {
+            if (parsed.request_id === 315 || (parsed.event === 'property-change' && parsed.name === 'chapter-list')) {
               if (Array.isArray(parsed.data)) {
                 detectedCreditStartTime = null;
                 for (const ch of parsed.data) {
@@ -10470,7 +10468,7 @@
             pollNerdStats();
             sendMpv(['get_property', 'demuxer-cache-duration'], 307);
             sendMpv(['get_property', 'demuxer-cache-state'], 308);
-            sendMpv(['get_property', 'chapter-list'], 310);
+            sendMpv(['get_property', 'chapter-list'], 315);
             if (pendingResumeTime > 5 && !hasResumedForCurrentMedia) {
               applyResumeSeek();
             }
@@ -11304,7 +11302,7 @@
         sendMpv(['observe_property', 21, 'cache-buffering-state']);
         sendMpv(['get_property', 'demuxer-cache-duration'], 307);
         sendMpv(['get_property', 'demuxer-cache-state'], 308);
-        sendMpv(['get_property', 'chapter-list'], 310);
+        sendMpv(['get_property', 'chapter-list'], 315);
         applySubtitlePreferences();
         cancelHoldSpeed(false, true);
         hideVodError();
@@ -11474,14 +11472,6 @@
           setTopCrop(crop);
         }
       }).catch(console.warn);
-
-      // Periodic buffer sync during active playback
-      setInterval(() => {
-        if (!isPaused && duration > 0 && currentContentMode !== 'live') {
-          sendMpv(['get_property', 'demuxer-cache-duration'], 307);
-          sendMpv(['get_property', 'demuxer-cache-state'], 308);
-        }
-      }, 2000);
 
       window.addEventListener('beforeunload', () => {
         flushSaveProgress();
