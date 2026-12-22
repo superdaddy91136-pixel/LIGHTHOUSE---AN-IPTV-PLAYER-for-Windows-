@@ -10578,7 +10578,7 @@
                 if (typeof parsed.data === 'number' && parsed.data > 0) {
                   duration = parsed.data;
                   cachedDuration = parsed.data;
-                  if (pendingResumeTime > 5 && !hasResumedForCurrentMedia) {
+                  if (isMediaLoaded && pendingResumeTime > 5 && !hasResumedForCurrentMedia) {
                     applyResumeSeek();
                   }
                   updateTimeUI();
