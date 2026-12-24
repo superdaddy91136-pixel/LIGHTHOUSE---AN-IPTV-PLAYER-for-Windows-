@@ -4,7 +4,6 @@ use crate::source_type;
 use crate::sql;
 use crate::sql::insert_season;
 use crate::types::Channel;
-use crate::types::ChannelPreserve;
 use crate::types::EPG;
 use crate::types::Season;
 use crate::types::Source;
@@ -262,11 +261,22 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
     let url = build_xtream_url(&mut source)?;
     let user_agent = get_user_agent_from_source(&source)?;
     let client = crate::utils::build_http_client(Some(&user_agent), Some(20), Some(180))?;
+    let cancel_token = crate::utils::get_source_refresh_cancel_token(source_id);
 
     // Step 1: Explicit Authentication & Account Verification
-    let _auth_status = authenticate_xtream(&client, &url).await?;
+    let _auth_status = if let Some(ref token) = cancel_token {
+        tokio::select! {
+            _ = token.cancelled() => bail!("Refresh cancelled"),
+            res = authenticate_xtream(&client, &url) => res?,
+        }
+    } else {
+        authenticate_xtream(&client, &url).await?
+    };
 
     // Step 2: Fetch categories concurrently (small JSON payloads, very fast)
+    if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+        bail!("Refresh cancelled");
+    }
     crate::utils::emit_source_refresh_progress(
         app,
         source_id,
@@ -283,19 +293,28 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         get_xtream_http_list_with_client::<XtreamCategory>(
             &client,
             url.clone(),
-            GET_LIVE_STREAM_CATEGORIES
+            GET_LIVE_STREAM_CATEGORIES,
+            cancel_token.as_ref(),
+            None,
         ),
         get_xtream_http_list_with_client::<XtreamCategory>(
             &client,
             url.clone(),
-            GET_VOD_CATEGORIES
+            GET_VOD_CATEGORIES,
+            cancel_token.as_ref(),
+            None,
         ),
         get_xtream_http_list_with_client::<XtreamCategory>(
             &client,
             url.clone(),
-            GET_SERIES_CATEGORIES
+            GET_SERIES_CATEGORIES,
+            cancel_token.as_ref(),
+            None,
         ),
     );
+    if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+        bail!("Refresh cancelled");
+    }
     log::log(format!(
         "[Xtream] Categories fetched in {:.2}s for source {source_id}",
         t_cats.elapsed().as_secs_f64()
@@ -320,7 +339,10 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         Vec::new()
     });
 
-    // Step 3: Fetch stream lists with stage-specific progress updates and timings
+    // Step 3: Fetch stream lists with live byte/elapsed progress, cancellation, and timings
+    if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+        bail!("Refresh cancelled");
+    }
     crate::utils::emit_source_refresh_progress(
         app,
         source_id,
@@ -337,6 +359,15 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         &client,
         url.clone(),
         GET_LIVE_STREAMS,
+        cancel_token.as_ref(),
+        Some(FetchProgressCtx {
+            app,
+            source_id,
+            stage: "fetching_live",
+            label_prefix: "Fetching Live TV",
+            pct_start: 5.0,
+            pct_end: 15.0,
+        }),
     )
     .await;
     log::log(format!(
@@ -344,6 +375,9 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         t_live.elapsed().as_secs_f64(),
         live_res.is_ok()
     ));
+    if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+        bail!("Refresh cancelled");
+    }
 
     crate::utils::emit_source_refresh_progress(
         app,
@@ -361,6 +395,15 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         &client,
         url.clone(),
         GET_VODS,
+        cancel_token.as_ref(),
+        Some(FetchProgressCtx {
+            app,
+            source_id,
+            stage: "fetching_vods",
+            label_prefix: "Fetching Movies",
+            pct_start: 15.0,
+            pct_end: 25.0,
+        }),
     )
     .await;
     log::log(format!(
@@ -368,6 +411,9 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         t_vods.elapsed().as_secs_f64(),
         vods_res.is_ok()
     ));
+    if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+        bail!("Refresh cancelled");
+    }
 
     crate::utils::emit_source_refresh_progress(
         app,
@@ -385,6 +431,15 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         &client,
         url.clone(),
         GET_SERIES,
+        cancel_token.as_ref(),
+        Some(FetchProgressCtx {
+            app,
+            source_id,
+            stage: "fetching_series",
+            label_prefix: "Fetching TV Shows",
+            pct_start: 25.0,
+            pct_end: 30.0,
+        }),
     )
     .await;
     log::log(format!(
@@ -392,6 +447,9 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         t_series.elapsed().as_secs_f64(),
         series_res.is_ok()
     ));
+    if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+        bail!("Refresh cancelled");
+    }
 
     // Inspect stream results and collect stage-specific errors
     let mut stage_errors: Vec<String> = Vec::new();
@@ -442,7 +500,6 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         let app_ref = app_clone.as_ref();
         let mut sql = sql::get_conn()?;
         let tx = sql.transaction()?;
-        let mut channel_preserve: Vec<ChannelPreserve> = Vec::new();
 
         let effective_source_id = if wipe {
             let id = source.id.context("no source id")?;
@@ -457,7 +514,6 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
                 Some(total_items),
                 None,
             );
-            channel_preserve = sql::get_preserve(&tx, id).unwrap_or_default();
             id
         } else {
             let new_id = sql::create_or_find_source_by_name(&tx, &source)?;
@@ -466,6 +522,7 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
         };
 
         let mut processed_so_far: usize = 0;
+        let mut total_changes: usize = 0;
 
         if let Some(live) = live_opt {
             let existing_live =
@@ -476,7 +533,7 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
                     "Source {effective_source_id}: Live streams returned 0 items but database has {existing_live} items; preserving existing live channels to prevent data loss"
                 ));
             } else {
-                process_xtream(
+                total_changes += process_xtream(
                     &tx,
                     live,
                     live_cats,
@@ -501,7 +558,7 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
                     "Source {effective_source_id}: VOD streams returned 0 items but database has {existing_vods} items; preserving existing movies to prevent data loss"
                 ));
             } else {
-                process_xtream(
+                total_changes += process_xtream(
                     &tx,
                     vods,
                     vods_cats,
@@ -526,7 +583,7 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
                     "Source {effective_source_id}: Series returned 0 items but database has {existing_series} items; preserving existing TV shows to prevent data loss"
                 ));
             } else {
-                process_xtream(
+                total_changes += process_xtream(
                     &tx,
                     series,
                     series_cats,
@@ -542,11 +599,12 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
             }
         }
 
+        let t_finalize = std::time::Instant::now();
         crate::utils::emit_source_refresh_progress(
             app_ref,
             effective_source_id,
             "finalizing",
-            "Finalizing database...",
+            "Committing catalog...",
             Some(95.0),
             false,
             Some(processed_so_far),
@@ -554,23 +612,90 @@ pub async fn get_xtream(app: Option<&AppHandle>, mut source: Source, wipe: bool)
             None,
         );
 
-        if wipe {
-            sql::restore_preserve(&tx, effective_source_id, channel_preserve)?;
+        if crate::utils::is_source_refresh_cancelled(effective_source_id) {
+            bail!("Refresh cancelled");
         }
-        tx.commit()?;
 
-        if let Err(e) = sql::relink_watch_history_for_source(effective_source_id) {
-            log::log(format!(
-                "Failed to relink watch_history for Xtream source {effective_source_id}: {:?}",
-                e
-            ));
+        // Incremental Xtream sync already preserves favorite, last_watched, hidden channels, and groups.
+        tx.commit()?;
+        let commit_elapsed = t_finalize.elapsed();
+
+        crate::utils::emit_source_refresh_progress(
+            app_ref,
+            effective_source_id,
+            "relinking",
+            "Relinking watch history...",
+            Some(97.0),
+            false,
+            Some(processed_so_far),
+            Some(total_items),
+            None,
+        );
+        let t_relink = std::time::Instant::now();
+        let relinked = match sql::relink_watch_history_on_conn(&mut sql, effective_source_id) {
+            Ok(n) => n,
+            Err(e) => {
+                log::log(format!(
+                    "Failed to relink watch_history for Xtream source {effective_source_id}: {:?}",
+                    e
+                ));
+                0
+            }
+        };
+        let relink_elapsed = t_relink.elapsed();
+
+        let mut optimize_elapsed = std::time::Duration::ZERO;
+        if total_changes >= 1000 {
+            crate::utils::emit_source_refresh_progress(
+                app_ref,
+                effective_source_id,
+                "optimizing",
+                "Optimizing database...",
+                Some(99.0),
+                false,
+                Some(processed_so_far),
+                Some(total_items),
+                None,
+            );
+            let t_opt = std::time::Instant::now();
+            if let Err(e) = sql::analyze_channels(&sql) {
+                log::log(format!(
+                    "Warning: ANALYZE channels failed for Xtream source {effective_source_id}: {:?}",
+                    e
+                ));
+            }
+            match sql::checkpoint_wal_passive(&sql) {
+                Ok((busy, log_frames, checkpointed)) => {
+                    log::log(format!(
+                        "[Catalog Sync] WAL passive checkpoint for source {effective_source_id}: busy={busy}, log={log_frames}, checkpointed={checkpointed}"
+                    ));
+                }
+                Err(e) => {
+                    log::log(format!(
+                        "Warning: WAL checkpoint failed for Xtream source {effective_source_id}: {:?}",
+                        e
+                    ));
+                }
+            }
+            optimize_elapsed = t_opt.elapsed();
         }
+
+        log::log(format!(
+            "[Catalog Sync] Finalizing completed in {:.2}s (commit: {:.2}s, relink: {:.2}s, relinked: {}, optimize: {:.2}s, changes: {}) for source {effective_source_id}",
+            t_finalize.elapsed().as_secs_f64(),
+            commit_elapsed.as_secs_f64(),
+            relink_elapsed.as_secs_f64(),
+            relinked,
+            optimize_elapsed.as_secs_f64(),
+            total_changes
+        ));
 
         if !stage_errors_clone.is_empty() {
+            let warning_msg = stage_errors_clone.join("; ");
             log::log(format!(
-                "Source {effective_source_id} synchronized with partial warnings: {}",
-                stage_errors_clone.join("; ")
+                "Source {effective_source_id} synchronized with partial warnings: {warning_msg}"
             ));
+            crate::utils::set_active_refresh_warning(effective_source_id, warning_msg);
         }
         Ok::<(), anyhow::Error>(())
     })
@@ -591,20 +716,97 @@ fn trim_bytes(b: &[u8]) -> &[u8] {
     &b[start..end]
 }
 
+struct FetchProgressCtx<'a> {
+    app: Option<&'a AppHandle>,
+    source_id: i64,
+    stage: &'a str,
+    label_prefix: &'a str,
+    pct_start: f64,
+    pct_end: f64,
+}
+
 async fn get_xtream_http_list_with_client<T>(
     client: &Client,
     mut url: Url,
     action: &str,
+    cancel_token: Option<&tokio_util::sync::CancellationToken>,
+    progress: Option<FetchProgressCtx<'_>>,
 ) -> Result<Vec<T>>
 where
     T: serde::de::DeserializeOwned,
 {
     url.query_pairs_mut().append_pair("action", action);
-    let resp = client.get(url).send().await?;
+    let started = Instant::now();
+    let mut resp = if let Some(token) = cancel_token {
+        tokio::select! {
+            _ = token.cancelled() => bail!("Refresh cancelled"),
+            res = client.get(url).send() => res?,
+        }
+    } else {
+        client.get(url).send().await?
+    };
     if !resp.status().is_success() {
         bail!("HTTP {} for action {}", resp.status(), action);
     }
-    let bytes = resp.bytes().await?;
+
+    let content_len = resp.content_length().filter(|&l| l > 0);
+    let mut bytes = Vec::with_capacity(
+        content_len
+            .map(|l| (l as usize).min(64 * 1024 * 1024))
+            .unwrap_or(0),
+    );
+    let mut last_emit = Instant::now();
+    loop {
+        let next_chunk = if let Some(token) = cancel_token {
+            tokio::select! {
+                _ = token.cancelled() => bail!("Refresh cancelled"),
+                res = resp.chunk() => res?,
+            }
+        } else {
+            resp.chunk().await?
+        };
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+        bytes.extend_from_slice(&chunk);
+        if let Some(ref ctx) = progress {
+            if last_emit.elapsed() >= Duration::from_millis(500) {
+                last_emit = Instant::now();
+                let elapsed_secs = started.elapsed().as_secs();
+                let downloaded = crate::utils::format_bytes(bytes.len());
+                let (pct, indeterminate, label) = if let Some(total) = content_len {
+                    let ratio = (bytes.len() as f64 / total as f64).clamp(0.0, 1.0);
+                    let mapped = ctx.pct_start + ratio * (ctx.pct_end - ctx.pct_start);
+                    let total_str = crate::utils::format_bytes(total as usize);
+                    (
+                        Some((mapped * 10.0).round() / 10.0),
+                        false,
+                        format!(
+                            "{}... {} / {} ({}s)",
+                            ctx.label_prefix, downloaded, total_str, elapsed_secs
+                        ),
+                    )
+                } else {
+                    (
+                        Some(ctx.pct_start),
+                        true,
+                        format!("{}... {} ({}s)", ctx.label_prefix, downloaded, elapsed_secs),
+                    )
+                };
+                crate::utils::emit_source_refresh_progress(
+                    ctx.app,
+                    ctx.source_id,
+                    ctx.stage,
+                    &label,
+                    pct,
+                    indeterminate,
+                    None,
+                    None,
+                    None,
+                );
+            }
+        }
+    }
     let trimmed = trim_bytes(&bytes);
     if trimmed.is_empty() || trimmed == b"{}" || trimmed == b"null" {
         return Ok(Vec::new());
@@ -695,7 +897,7 @@ fn process_xtream(
     stage_prefix: &str,
     processed_so_far: &mut usize,
     total_items: usize,
-) -> Result<()> {
+) -> Result<usize> {
     let t_start = std::time::Instant::now();
     let stage_total = streams.len();
 
@@ -869,6 +1071,9 @@ fn process_xtream(
         if (current_in_stage % emit_interval == 0 || current_in_stage == stage_total)
             && app.is_some()
         {
+            if crate::utils::is_source_refresh_cancelled(source_id) {
+                bail!("Refresh cancelled");
+            }
             let stage_pct = (current_in_stage as f64 / stage_total.max(1) as f64) * 100.0;
             let overall_pct = if total_items > 0 {
                 30.0 + ((*processed_so_far as f64 / total_items as f64) * 65.0)
@@ -968,7 +1173,7 @@ fn process_xtream(
         to_delete_len
     ));
 
-    Ok(())
+    Ok(to_insert_len + to_update_len + to_delete_len)
 }
 
 #[allow(dead_code)]

@@ -16,10 +16,7 @@ use std::{
     env::{consts::OS, current_exe},
     fs::File,
     path::{Path, PathBuf},
-    sync::{
-        LazyLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::LazyLock,
 };
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Mutex;
@@ -69,22 +66,134 @@ pub fn build_http_client(
 static ILLEGAL_CHARS_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"[<>:"/\\|?*\x00-\x1F]"#).unwrap());
 
-static SOURCE_REFRESH_ACTIVE: AtomicBool = AtomicBool::new(false);
+struct ActiveRefreshState {
+    source_id: i64,
+    stage: String,
+    stage_label: String,
+    started_at: i64,
+    cancel_token: CancellationToken,
+    warning: Option<String>,
+}
+
+static ACTIVE_REFRESH: LazyLock<std::sync::Mutex<Option<ActiveRefreshState>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
 
 struct SourceRefreshGuard;
 
 impl SourceRefreshGuard {
-    fn acquire() -> Result<Self> {
-        SOURCE_REFRESH_ACTIVE
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| anyhow!("A source refresh is already in progress"))?;
+    fn acquire(source_id: i64) -> Result<Self> {
+        let mut active = ACTIVE_REFRESH
+            .lock()
+            .map_err(|_| anyhow!("Source refresh state lock poisoned"))?;
+        if let Some(ref current) = *active {
+            bail!(
+                "A source refresh is already in progress (source {})",
+                current.source_id
+            );
+        }
+        *active = Some(ActiveRefreshState {
+            source_id,
+            stage: "connecting".to_string(),
+            stage_label: "Connecting to provider...".to_string(),
+            started_at: chrono::Utc::now().timestamp(),
+            cancel_token: CancellationToken::new(),
+            warning: None,
+        });
         Ok(Self)
     }
 }
 
 impl Drop for SourceRefreshGuard {
     fn drop(&mut self) {
-        SOURCE_REFRESH_ACTIVE.store(false, Ordering::Release);
+        if let Ok(mut active) = ACTIVE_REFRESH.lock() {
+            *active = None;
+        }
+    }
+}
+
+fn set_active_refresh_source(source_id: i64) {
+    if let Ok(mut active) = ACTIVE_REFRESH.lock() {
+        if let Some(ref mut st) = *active {
+            st.source_id = source_id;
+            st.warning = None;
+            st.started_at = chrono::Utc::now().timestamp();
+            st.stage = "connecting".to_string();
+            st.stage_label = "Connecting to provider...".to_string();
+        }
+    }
+}
+
+pub fn get_active_source_refresh() -> Option<crate::types::ActiveSourceRefresh> {
+    ACTIVE_REFRESH.lock().ok().and_then(|active| {
+        active.as_ref().map(|st| crate::types::ActiveSourceRefresh {
+            source_id: st.source_id,
+            stage: st.stage.clone(),
+            stage_label: st.stage_label.clone(),
+            started_at: st.started_at,
+        })
+    })
+}
+
+pub fn cancel_source_refresh(source_id: Option<i64>) -> bool {
+    if let Ok(active) = ACTIVE_REFRESH.lock() {
+        if let Some(ref st) = *active {
+            if source_id.is_none() || source_id == Some(st.source_id) {
+                st.cancel_token.cancel();
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn get_source_refresh_cancel_token(source_id: i64) -> Option<CancellationToken> {
+    ACTIVE_REFRESH.lock().ok().and_then(|active| {
+        active
+            .as_ref()
+            .filter(|st| st.source_id == source_id)
+            .map(|st| st.cancel_token.clone())
+    })
+}
+
+pub fn is_source_refresh_cancelled(source_id: i64) -> bool {
+    ACTIVE_REFRESH
+        .lock()
+        .ok()
+        .and_then(|active| {
+            active
+                .as_ref()
+                .filter(|st| st.source_id == source_id)
+                .map(|st| st.cancel_token.is_cancelled())
+        })
+        .unwrap_or(false)
+}
+
+pub fn set_active_refresh_warning(source_id: i64, warning: String) {
+    if let Ok(mut active) = ACTIVE_REFRESH.lock() {
+        if let Some(ref mut st) = *active {
+            if st.source_id == source_id {
+                st.warning = Some(warning);
+            }
+        }
+    }
+}
+
+fn take_active_refresh_warning(source_id: i64) -> Option<String> {
+    ACTIVE_REFRESH.lock().ok().and_then(|mut active| {
+        active
+            .as_mut()
+            .filter(|st| st.source_id == source_id)
+            .and_then(|st| st.warning.take())
+    })
+}
+
+pub fn format_bytes(bytes: usize) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{} B", bytes)
     }
 }
 
@@ -99,6 +208,40 @@ pub fn emit_source_refresh_progress(
     total: Option<usize>,
     error: Option<String>,
 ) {
+    emit_source_refresh_progress_with_warning(
+        app,
+        source_id,
+        stage,
+        stage_label,
+        percent,
+        indeterminate,
+        current,
+        total,
+        error,
+        None,
+    );
+}
+
+pub fn emit_source_refresh_progress_with_warning(
+    app: Option<&AppHandle>,
+    source_id: i64,
+    stage: &str,
+    stage_label: &str,
+    percent: Option<f64>,
+    indeterminate: bool,
+    current: Option<usize>,
+    total: Option<usize>,
+    error: Option<String>,
+    warning: Option<String>,
+) {
+    if let Ok(mut active) = ACTIVE_REFRESH.lock() {
+        if let Some(ref mut st) = *active {
+            if st.source_id == source_id {
+                st.stage = stage.to_string();
+                st.stage_label = stage_label.to_string();
+            }
+        }
+    }
     if let Some(app) = app {
         let payload = crate::types::SourceRefreshProgress {
             source_id,
@@ -109,6 +252,7 @@ pub fn emit_source_refresh_progress(
             current,
             total,
             error,
+            warning,
         };
         let _ = app.emit(&format!("source-refresh-progress-{}", source_id), &payload);
         let _ = app.emit("source-refresh-progress", &payload);
@@ -116,7 +260,8 @@ pub fn emit_source_refresh_progress(
 }
 
 pub async fn refresh_source(app: &AppHandle, source: Source) -> Result<()> {
-    let _guard = SourceRefreshGuard::acquire()?;
+    let source_id = source.id.unwrap_or(0);
+    let _guard = SourceRefreshGuard::acquire(source_id)?;
     refresh_source_unlocked(app, source).await
 }
 
@@ -142,21 +287,36 @@ async fn refresh_source_unlocked(app: &AppHandle, source: Source) -> Result<()> 
     };
     match res {
         Ok(_) => {
+            let warning = take_active_refresh_warning(id);
             if id > 0 {
                 let now = chrono::Utc::now().timestamp();
-                let _ = sql::update_source_last_updated(id);
-                let _ = sql::record_source_refresh_success(id, now);
+                if let Err(e) = sql::update_source_last_updated(id) {
+                    log(format!(
+                        "Warning: failed to update last_updated for source {id}: {e:#}"
+                    ));
+                }
+                if let Err(e) = sql::record_source_refresh_success(id, now) {
+                    log(format!(
+                        "Warning: failed to record refresh success for source {id}: {e:#}"
+                    ));
+                }
             }
-            emit_source_refresh_progress(
+            let complete_label = if warning.is_some() {
+                "Refresh completed with warnings"
+            } else {
+                "Refresh complete"
+            };
+            emit_source_refresh_progress_with_warning(
                 Some(app),
                 id,
                 "complete",
-                "Refresh complete",
+                complete_label,
                 Some(100.0),
                 false,
                 None,
                 None,
                 None,
+                warning,
             );
             let _ = app.emit("source-refresh-complete", id);
             crate::auto_refresh::notify_source_refresh_settled(app, id);
@@ -164,15 +324,25 @@ async fn refresh_source_unlocked(app: &AppHandle, source: Source) -> Result<()> 
         }
         Err(e) => {
             let err_msg = format!("{:#}", e);
+            let cancelled = is_source_refresh_cancelled(id) || err_msg == "Refresh cancelled";
             if id > 0 {
                 let now = chrono::Utc::now().timestamp();
-                let _ = sql::record_source_refresh_error(id, now, &err_msg);
+                if let Err(db_err) = sql::record_source_refresh_error(id, now, &err_msg) {
+                    log(format!(
+                        "Warning: failed to record refresh error for source {id}: {db_err:#}"
+                    ));
+                }
             }
+            let (stage, label) = if cancelled {
+                ("cancelled", "Refresh cancelled".to_string())
+            } else {
+                ("error", format!("Refresh failed: {}", err_msg))
+            };
             emit_source_refresh_progress(
                 Some(app),
                 id,
-                "error",
-                &format!("Refresh failed: {}", err_msg),
+                stage,
+                &label,
                 None,
                 false,
                 None,
@@ -187,13 +357,20 @@ async fn refresh_source_unlocked(app: &AppHandle, source: Source) -> Result<()> 
 }
 
 pub async fn refresh_all(app: &AppHandle) -> Result<()> {
-    let _guard = SourceRefreshGuard::acquire()?;
+    let _guard = SourceRefreshGuard::acquire(0)?;
     let sources = sql::get_sources()?;
     let mut failures = Vec::new();
     for source in sources {
+        let source_id = source.id.unwrap_or(0);
         let source_name = source.name.clone();
+        set_active_refresh_source(source_id);
         if let Err(error) = refresh_source_unlocked(app, source).await {
+            let cancelled = is_source_refresh_cancelled(source_id)
+                || format!("{error:#}") == "Refresh cancelled";
             failures.push(format!("{source_name}: {error:#}"));
+            if cancelled {
+                break;
+            }
         }
     }
     if !failures.is_empty() {

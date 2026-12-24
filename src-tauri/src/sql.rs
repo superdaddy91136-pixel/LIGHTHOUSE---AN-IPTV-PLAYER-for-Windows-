@@ -408,6 +408,17 @@ fn apply_migrations_on_conn(sql: &mut rusqlite::Connection) -> Result<()> {
               ANALYZE index_channels_hidden_lookup;
             "#,
         ),
+        M::up(
+            r#"
+              CREATE INDEX IF NOT EXISTS index_channels_source_stream
+                ON channels(source_id, stream_id);
+              CREATE INDEX IF NOT EXISTS index_channels_source_url
+                ON channels(source_id, url);
+              CREATE INDEX IF NOT EXISTS index_channels_source_series_ep
+                ON channels(source_id, series_id, episode_num);
+              ANALYZE channels;
+            "#,
+        ),
     ]);
     migrations.to_latest(sql)?;
     Ok(())
@@ -2981,6 +2992,18 @@ pub fn analyze(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+pub fn analyze_channels(conn: &rusqlite::Connection) -> Result<()> {
+    conn.execute_batch("ANALYZE channels;")?;
+    Ok(())
+}
+
+pub fn checkpoint_wal_passive(conn: &rusqlite::Connection) -> Result<(i64, i64, i64)> {
+    conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
+    .map_err(Into::into)
+}
+
 const WATCH_HISTORY_BACKFILL_KEY: &str = "watch_history_backfill_v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3701,7 +3724,7 @@ fn query_relink_candidates(
     sql: &str,
     params: Vec<&dyn rusqlite::ToSql>,
 ) -> Result<Vec<RelinkCandidate>> {
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = conn.prepare_cached(sql)?;
     let rows = stmt.query_map(params_from_iter(params), |row| {
         Ok(RelinkCandidate {
             id: row.get("id")?,
@@ -3713,7 +3736,7 @@ fn query_relink_candidates(
     Ok(rows.filter_map(Result::ok).collect())
 }
 
-fn find_relink_channel_id(
+fn find_relink_indexed_channel_id(
     conn: &rusqlite::Connection,
     source_id: i64,
     wh: &DetachedWatchHistoryRow,
@@ -3765,7 +3788,7 @@ fn find_relink_channel_id(
         }
     }
 
-    // Tier 2: exact stream_url or normalized stream_url_path within source
+    // Tier 2a: exact stream_url within source (indexed by index_channels_source_url)
     if let Some(ref raw_url) = wh.stream_url {
         let cands = query_relink_candidates(
             conn,
@@ -3776,76 +3799,29 @@ fn find_relink_channel_id(
             return Ok(Some(matched));
         }
     }
-    if let Some(ref norm_path) = wh.stream_url_path {
-        let base_path = norm_path.split('?').next().unwrap_or(norm_path);
-        if !base_path.is_empty() && base_path != "/" {
-            let mut cands = query_relink_candidates(
-                conn,
-                "SELECT id, name, url, stream_id FROM channels WHERE source_id = ?1 AND media_type = ?2 AND instr(url, ?3) > 0",
-                vec![&source_id, &wh.media_type, &base_path],
-            )?;
-            cands.retain(|c| {
-                normalize_stream_url_path(c.url.as_deref()).as_deref() == Some(norm_path.as_str())
-            });
-            if let Some(matched) = pick_unique_relink_candidate(cands, &wh.channel_name) {
-                return Ok(Some(matched));
-            }
-        }
-    }
-
-    // Tier 4: normalized_title + release_year (or show_title + season + episode for TV)
-    if !wh.is_episode {
-        let cands = query_relink_candidates(
-            conn,
-            "SELECT id, name, url, stream_id FROM channels WHERE source_id = ?1 AND media_type = ?2 AND series_id IS NULL AND LOWER(TRIM(name)) = ?3",
-            vec![&source_id, &wh.media_type, &wh.normalized_title],
-        )?;
-        let year_filtered = filter_candidates_by_year(cands, wh.release_year);
-        if let Some(matched) = pick_unique_relink_candidate(year_filtered, &wh.channel_name) {
-            return Ok(Some(matched));
-        }
-    } else if let Some(ref norm_show) = wh.normalized_show_title {
-        if wh.season_number.is_some() || wh.episode_number.is_some() {
-            let series_cands = query_relink_candidates(
-                conn,
-                "SELECT id, name, url, stream_id FROM channels WHERE source_id = ?1 AND media_type = 2 AND series_id IS NULL AND LOWER(TRIM(name)) = ?2",
-                vec![&source_id, norm_show],
-            )?;
-            let year_filtered_series = filter_candidates_by_year(series_cands, wh.release_year);
-            let show_exact_name = wh.show_title.as_deref().unwrap_or("");
-            let matched_series_id = if year_filtered_series.len() == 1 {
-                Some(&year_filtered_series[0])
-            } else if year_filtered_series.len() > 1 && !show_exact_name.is_empty() {
-                let exact: Vec<&RelinkCandidate> = year_filtered_series
-                    .iter()
-                    .filter(|s| s.name == show_exact_name)
-                    .collect();
-                (exact.len() == 1).then_some(exact[0])
-            } else {
-                None
-            };
-            if let Some(parent) = matched_series_id {
-                let series_id_val = parent.stream_id.or_else(|| {
-                    parent
-                        .url
-                        .as_deref()
-                        .and_then(|u| u.trim().parse::<i64>().ok())
-                });
-                if let Some(ser_id) = series_id_val {
-                    let ep_cands = query_relink_candidates(
-                        conn,
-                        "SELECT c.id, c.name, c.url, c.stream_id FROM channels c LEFT JOIN seasons sn ON sn.id = c.season_id WHERE c.source_id = ?1 AND c.series_id = ?2 AND sn.season_number IS ?3 AND c.episode_num IS ?4",
-                        vec![&source_id, &ser_id, &wh.season_number, &wh.episode_number],
-                    )?;
-                    if let Some(matched) = pick_unique_relink_candidate(ep_cands, &wh.channel_name) {
-                        return Ok(Some(matched));
-                    }
-                }
-            }
-        }
-    }
 
     Ok(None)
+}
+
+fn fast_url_path_key(raw_url: &str) -> Option<&str> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let after_scheme = match trimmed.find("://") {
+        Some(idx) => &trimmed[idx + 3..],
+        None => trimmed,
+    };
+    let path_start = after_scheme.find('/')?;
+    let rest = &after_scheme[path_start..];
+    let path = rest
+        .split('?')
+        .next()
+        .unwrap_or(rest)
+        .split('#')
+        .next()
+        .unwrap_or(rest);
+    Some(path)
 }
 
 pub fn relink_watch_history_for_source(source_id: i64) -> Result<usize> {
@@ -3853,7 +3829,7 @@ pub fn relink_watch_history_for_source(source_id: i64) -> Result<usize> {
     relink_watch_history_on_conn(&mut sql, source_id)
 }
 
-fn relink_watch_history_on_conn(
+pub fn relink_watch_history_on_conn(
     conn: &mut rusqlite::Connection,
     source_id: i64,
 ) -> Result<usize> {
@@ -3928,6 +3904,7 @@ fn relink_watch_history_on_conn(
     }
 
     let mut matches: Vec<(i64, i64, i64)> = Vec::new();
+    let mut unresolved: Vec<&DetachedWatchHistoryRow> = Vec::new();
     for wh in &detached_rows {
         let same_fingerprint = wh.source_fingerprint == new_identity.source_fingerprint;
         let same_host = new_identity.source_host.is_some()
@@ -3937,8 +3914,195 @@ fn relink_watch_history_on_conn(
         if !same_fingerprint && !same_host && !same_user {
             continue;
         }
-        if let Some(ch_id) = find_relink_channel_id(conn, source_id, wh, same_fingerprint)? {
+        if let Some(ch_id) = find_relink_indexed_channel_id(conn, source_id, wh, same_fingerprint)?
+        {
             matches.push((wh.id, ch_id, wh.last_watched));
+        } else {
+            unresolved.push(wh);
+        }
+    }
+
+    if !unresolved.is_empty() {
+        let mut needed_base_paths: HashMap<u8, std::collections::HashSet<String>> = HashMap::new();
+        let mut needed_norm_paths: HashMap<u8, std::collections::HashSet<String>> = HashMap::new();
+        let mut needed_titles: HashMap<u8, std::collections::HashSet<String>> = HashMap::new();
+        let mut scan_media_types: std::collections::HashSet<u8> = std::collections::HashSet::new();
+
+        for wh in &unresolved {
+            if let Some(ref norm_path) = wh.stream_url_path {
+                let base_path = norm_path.split('?').next().unwrap_or(norm_path);
+                if !base_path.is_empty() && base_path != "/" {
+                    needed_base_paths
+                        .entry(wh.media_type)
+                        .or_default()
+                        .insert(base_path.to_string());
+                    needed_norm_paths
+                        .entry(wh.media_type)
+                        .or_default()
+                        .insert(norm_path.clone());
+                    scan_media_types.insert(wh.media_type);
+                }
+            }
+            if !wh.is_episode {
+                needed_titles
+                    .entry(wh.media_type)
+                    .or_default()
+                    .insert(wh.normalized_title.clone());
+                scan_media_types.insert(wh.media_type);
+            } else if let Some(ref norm_show) = wh.normalized_show_title {
+                if wh.season_number.is_some() || wh.episode_number.is_some() {
+                    needed_titles
+                        .entry(media_type::SERIE)
+                        .or_default()
+                        .insert(norm_show.clone());
+                    scan_media_types.insert(media_type::SERIE);
+                }
+            }
+        }
+
+        // Single pass per needed media_type instead of N full-source scans
+        let mut url_path_buckets: HashMap<(u8, String), Vec<RelinkCandidate>> = HashMap::new();
+        let mut title_buckets: HashMap<(u8, String), Vec<RelinkCandidate>> = HashMap::new();
+
+        let mut scan_stmt = conn.prepare_cached(
+            "SELECT id, name, url, stream_id, series_id FROM channels WHERE source_id = ?1 AND media_type = ?2",
+        )?;
+        for mt in scan_media_types {
+            let base_set = needed_base_paths.get(&mt);
+            let norm_set = needed_norm_paths.get(&mt);
+            let title_set = needed_titles.get(&mt);
+            if base_set.is_none() && title_set.is_none() {
+                continue;
+            }
+            let mut rows = scan_stmt.query(params![source_id, mt])?;
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let name: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+                let url: Option<String> = row.get(2)?;
+                let stream_id: Option<i64> = row.get(3)?;
+                let series_id: Option<i64> = row.get(4)?;
+
+                let mut matched_url_path: Option<String> = None;
+                if let (Some(base_set), Some(norm_set), Some(raw_url)) =
+                    (base_set, norm_set, url.as_deref())
+                {
+                    let may_match = if raw_url.contains('%') || raw_url.contains("/.") {
+                        true
+                    } else if let Some(fast_path) = fast_url_path_key(raw_url) {
+                        base_set.contains(fast_path)
+                    } else {
+                        base_set.contains(raw_url.trim())
+                    };
+                    if may_match {
+                        if let Some(norm) = normalize_stream_url_path(Some(raw_url)) {
+                            if norm_set.contains(&norm) {
+                                matched_url_path = Some(norm);
+                            }
+                        }
+                    }
+                }
+
+                let mut matched_title_key: Option<String> = None;
+                if series_id.is_none() {
+                    if let Some(title_set) = title_set {
+                        let key = name.trim().to_ascii_lowercase();
+                        if title_set.contains(&key) {
+                            matched_title_key = Some(key);
+                        }
+                    }
+                }
+
+                if matched_url_path.is_some() || matched_title_key.is_some() {
+                    let cand = RelinkCandidate {
+                        id,
+                        name,
+                        url,
+                        stream_id,
+                    };
+                    if let Some(norm) = matched_url_path {
+                        url_path_buckets
+                            .entry((mt, norm))
+                            .or_default()
+                            .push(cand.clone());
+                    }
+                    if let Some(tkey) = matched_title_key {
+                        title_buckets.entry((mt, tkey)).or_default().push(cand);
+                    }
+                }
+            }
+        }
+        drop(scan_stmt);
+
+        for wh in unresolved {
+            // Tier 2b: normalized stream_url_path
+            if let Some(ref norm_path) = wh.stream_url_path {
+                let base_path = norm_path.split('?').next().unwrap_or(norm_path);
+                if !base_path.is_empty() && base_path != "/" {
+                    if let Some(cands) = url_path_buckets.get(&(wh.media_type, norm_path.clone())) {
+                        if let Some(matched) =
+                            pick_unique_relink_candidate(cands.clone(), &wh.channel_name)
+                        {
+                            matches.push((wh.id, matched, wh.last_watched));
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Tier 4: normalized_title + release_year (or show_title + season + episode for TV)
+            if !wh.is_episode {
+                if let Some(cands) =
+                    title_buckets.get(&(wh.media_type, wh.normalized_title.clone()))
+                {
+                    let year_filtered = filter_candidates_by_year(cands.clone(), wh.release_year);
+                    if let Some(matched) =
+                        pick_unique_relink_candidate(year_filtered, &wh.channel_name)
+                    {
+                        matches.push((wh.id, matched, wh.last_watched));
+                    }
+                }
+            } else if let Some(ref norm_show) = wh.normalized_show_title {
+                if wh.season_number.is_some() || wh.episode_number.is_some() {
+                    if let Some(series_cands) =
+                        title_buckets.get(&(media_type::SERIE, norm_show.clone()))
+                    {
+                        let year_filtered_series =
+                            filter_candidates_by_year(series_cands.clone(), wh.release_year);
+                        let show_exact_name = wh.show_title.as_deref().unwrap_or("");
+                        let matched_series_id = if year_filtered_series.len() == 1 {
+                            Some(&year_filtered_series[0])
+                        } else if year_filtered_series.len() > 1 && !show_exact_name.is_empty() {
+                            let exact: Vec<&RelinkCandidate> = year_filtered_series
+                                .iter()
+                                .filter(|s| s.name == show_exact_name)
+                                .collect();
+                            (exact.len() == 1).then_some(exact[0])
+                        } else {
+                            None
+                        };
+                        if let Some(parent) = matched_series_id {
+                            let series_id_val = parent.stream_id.or_else(|| {
+                                parent
+                                    .url
+                                    .as_deref()
+                                    .and_then(|u| u.trim().parse::<i64>().ok())
+                            });
+                            if let Some(ser_id) = series_id_val {
+                                let ep_cands = query_relink_candidates(
+                                    conn,
+                                    "SELECT c.id, c.name, c.url, c.stream_id FROM channels c LEFT JOIN seasons sn ON sn.id = c.season_id WHERE c.source_id = ?1 AND c.series_id = ?2 AND sn.season_number IS ?3 AND c.episode_num IS ?4",
+                                    vec![&source_id, &ser_id, &wh.season_number, &wh.episode_number],
+                                )?;
+                                if let Some(matched) =
+                                    pick_unique_relink_candidate(ep_cands, &wh.channel_name)
+                                {
+                                    matches.push((wh.id, matched, wh.last_watched));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

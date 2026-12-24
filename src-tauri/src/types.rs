@@ -432,6 +432,16 @@ pub struct SourceRefreshProgress {
     pub total: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]
+pub struct ActiveSourceRefresh {
+    pub source_id: i64,
+    pub stage: String,
+    pub stage_label: String,
+    pub started_at: i64,
 }
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize)]

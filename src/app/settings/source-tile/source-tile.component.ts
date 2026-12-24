@@ -14,7 +14,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { CHANNEL_EXTENSION, FAVS_BACKUP, PLAYLIST_EXTENSION } from "../../models/extensions";
 import { sanitizeFileName } from "../../utils";
 import { SourceContentCounts } from "../../models/sourceContentCounts";
-import { SourceRefreshProgress } from "../../models/sourceRefreshProgress";
+import { ActiveSourceRefresh, SourceRefreshProgress } from "../../models/sourceRefreshProgress";
 import { SourceDeviceRefreshStatus } from "../../models/sourceRefreshStatus";
 import { HomeDiscoveryStateService } from "../../services/home-discovery-state.service";
 import { Subscription } from "rxjs";
@@ -42,11 +42,15 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
 
   refreshing = false;
   refreshSuccess = false;
+  refreshWarning = false;
   refreshError = false;
+  cancelling = false;
   errorMessage = "";
+  warningMessage = "";
   progress?: SourceRefreshProgress;
   private unlistenProgress?: UnlistenFn;
   private unlistenStatusChanged?: UnlistenFn;
+  private listenerSourceId?: number;
   deviceRefreshStatus?: SourceDeviceRefreshStatus;
   private completeTimeout?: any;
 
@@ -65,9 +69,10 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
     this.refreshSub = this.memory.RefreshSources.subscribe(() => {
       this.loadCounts();
     });
-    await this.setupProgressListener();
-        await this.setupStatusListener();
-        this.loadDeviceRefreshStatus();
+    if (this.source?.id !== undefined && this.listenerSourceId !== this.source.id) {
+      await this.setupListeners();
+      this.loadDeviceRefreshStatus();
+    }
   }
 
   async ngOnChanges(changes: SimpleChanges): Promise<void> {
@@ -78,8 +83,7 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
       const prev = changes['source'].previousValue as Source | undefined;
       const curr = changes['source'].currentValue as Source | undefined;
       if (prev?.id !== curr?.id) {
-        await this.setupProgressListener();
-        await this.setupStatusListener();
+        await this.setupListeners();
         this.loadDeviceRefreshStatus();
       }
     }
@@ -87,6 +91,7 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
 
   ngOnDestroy(): void {
     this.refreshSub?.unsubscribe();
+    this.listenerSourceId = undefined;
     if (this.unlistenProgress) {
       this.unlistenProgress();
       this.unlistenProgress = undefined;
@@ -101,28 +106,65 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
     }
   }
 
-  private async setupProgressListener(): Promise<void> {
+  private async setupListeners(): Promise<void> {
+    const sourceId = this.source?.id;
+    this.listenerSourceId = sourceId;
+    await Promise.all([
+      this.setupProgressListener(sourceId),
+      this.setupStatusListener(sourceId),
+    ]);
+    await this.syncActiveRefreshState(sourceId);
+  }
+
+  private async syncActiveRefreshState(sourceId?: number): Promise<void> {
+    if (!sourceId) return;
+    try {
+      const active = await invoke<ActiveSourceRefresh | null>("get_active_source_refresh");
+      if (active && active.source_id === sourceId && this.listenerSourceId === sourceId) {
+        this.ngZone.run(() => {
+          this.refreshing = true;
+          this.refreshSuccess = false;
+          this.refreshWarning = false;
+          this.refreshError = false;
+          this.cancelling = false;
+          this.progress = {
+            source_id: active.source_id,
+            stage: active.stage,
+            stage_label: active.stage_label,
+            percent: null,
+            indeterminate: true,
+          };
+          this.cdr.markForCheck();
+        });
+      }
+    } catch (err) {
+      console.warn("Failed to check active source refresh", sourceId, err);
+    }
+  }
+
+  private async setupProgressListener(sourceId?: number): Promise<void> {
     if (this.unlistenProgress) {
       this.unlistenProgress();
       this.unlistenProgress = undefined;
     }
-    if (this.unlistenStatusChanged) {
-      this.unlistenStatusChanged();
-      this.unlistenStatusChanged = undefined;
-    }
-    if (!this.source?.id) return;
+    if (!sourceId) return;
 
     try {
-      this.unlistenProgress = await listen<SourceRefreshProgress>(
-        `source-refresh-progress-${this.source.id}`,
+      const unlisten = await listen<SourceRefreshProgress>(
+        `source-refresh-progress-${sourceId}`,
         (event) => {
           this.ngZone.run(() => {
             this.handleProgressEvent(event.payload);
           });
         },
       );
+      if (this.listenerSourceId !== sourceId) {
+        unlisten();
+        return;
+      }
+      this.unlistenProgress = unlisten;
     } catch (err) {
-      console.warn("Failed to listen for source refresh progress", this.source.id, err);
+      console.warn("Failed to listen for source refresh progress", sourceId, err);
     }
   }
 
@@ -132,8 +174,11 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
     if (payload.error) {
       this.refreshing = false;
       this.refreshSuccess = false;
+      this.refreshWarning = false;
+      this.cancelling = false;
       this.refreshError = true;
       this.errorMessage = payload.error;
+      this.warningMessage = "";
       this.progress = payload;
       this.loadCounts();
       this.cdr.markForCheck();
@@ -143,8 +188,17 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
     this.progress = payload;
 
     if (payload.stage === "complete") {
-      this.refreshSuccess = true;
+      this.cancelling = false;
       this.refreshError = false;
+      if (payload.warning) {
+        this.refreshSuccess = false;
+        this.refreshWarning = true;
+        this.warningMessage = payload.warning;
+      } else {
+        this.refreshSuccess = true;
+        this.refreshWarning = false;
+        this.warningMessage = "";
+      }
       this.loadCounts();
       if (this.completeTimeout) {
         clearTimeout(this.completeTimeout);
@@ -153,14 +207,17 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
         this.ngZone.run(() => {
           this.refreshing = false;
           this.refreshSuccess = false;
+          this.refreshWarning = false;
+          this.warningMessage = "";
           this.progress = undefined;
           this.cdr.markForCheck();
         });
-      }, 1800);
+      }, payload.warning ? 4500 : 1800);
     } else {
       if (!this.refreshing) {
         this.refreshing = true;
         this.refreshSuccess = false;
+        this.refreshWarning = false;
         this.refreshError = false;
       }
     }
@@ -168,7 +225,7 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
   }
 
   get displayPercent(): number | null {
-    if (this.refreshSuccess) return 100;
+    if (this.refreshSuccess || this.refreshWarning) return 100;
     if (
       !this.progress ||
       this.progress.indeterminate ||
@@ -184,8 +241,16 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
     if (this.refreshError) {
       return this.errorMessage || "Refresh failed";
     }
+    if (this.refreshWarning) {
+      return this.warningMessage
+        ? `Partial refresh: ${this.warningMessage}`
+        : "Refresh completed with warnings";
+    }
     if (this.refreshSuccess) {
       return "Refresh complete";
+    }
+    if (this.cancelling) {
+      return "Cancelling refresh...";
     }
     return this.progress?.stage_label || "Refreshing...";
   }
@@ -210,15 +275,15 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
     }
   }
 
-  private async setupStatusListener(): Promise<void> {
+  private async setupStatusListener(sourceId?: number): Promise<void> {
     if (this.unlistenStatusChanged) {
       this.unlistenStatusChanged();
       this.unlistenStatusChanged = undefined;
     }
-    if (!this.source?.id) return;
+    if (!sourceId) return;
 
     try {
-      this.unlistenStatusChanged = await listen<SourceDeviceRefreshStatus>(
+      const unlisten = await listen<SourceDeviceRefreshStatus>(
         "source-refresh-status-changed",
         (event) => {
           if (event.payload && event.payload.source_id === this.source?.id) {
@@ -229,8 +294,13 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
           }
         },
       );
+      if (this.listenerSourceId !== sourceId) {
+        unlisten();
+        return;
+      }
+      this.unlistenStatusChanged = unlisten;
     } catch (err) {
-      console.warn("Failed to listen for source refresh status changed", this.source.id, err);
+      console.warn("Failed to listen for source refresh status changed", sourceId, err);
     }
   }
 
@@ -271,8 +341,11 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
 
     this.refreshing = true;
     this.refreshSuccess = false;
+    this.refreshWarning = false;
     this.refreshError = false;
+    this.cancelling = false;
     this.errorMessage = "";
+    this.warningMessage = "";
     this.progress = {
       source_id: this.source.id || 0,
       stage: "connecting",
@@ -284,9 +357,17 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
 
     try {
       await invoke("refresh_source", { source: this.source });
-      this.refreshSuccess = true;
       this.refreshError = false;
-      this.toastr.success("Successfully updated source");
+      this.cancelling = false;
+      if (this.refreshWarning) {
+        this.toastr.warning(
+          this.warningMessage || "Some catalog sections failed to update",
+          "Partial refresh",
+        );
+      } else {
+        this.refreshSuccess = true;
+        this.toastr.success("Successfully updated source");
+      }
       this.memory.RefreshSources.next(true);
       await this.loadCounts();
       await this.loadDeviceRefreshStatus();
@@ -297,17 +378,26 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
         this.ngZone.run(() => {
           this.refreshing = false;
           this.refreshSuccess = false;
+          this.refreshWarning = false;
+          this.warningMessage = "";
           this.progress = undefined;
           this.cdr.markForCheck();
         });
-      }, 1800);
+      }, this.refreshWarning ? 4500 : 1800);
     } catch (err: any) {
       const msg = typeof err === "string" ? err : err?.message || "Failed to refresh source";
+      const wasCancelled = this.cancelling || msg === "Refresh cancelled";
       this.refreshing = false;
       this.refreshSuccess = false;
+      this.refreshWarning = false;
+      this.cancelling = false;
       this.refreshError = true;
-      this.errorMessage = msg;
-      this.errorService.handleError(err, "Failed to refresh source");
+      this.errorMessage = wasCancelled ? "Refresh cancelled" : msg;
+      if (wasCancelled) {
+        this.toastr.info("Refresh cancelled");
+      } else {
+        this.errorService.handleError(err, "Failed to refresh source");
+      }
       await this.loadCounts();
       await this.loadDeviceRefreshStatus();
       this.memory.RefreshSources.next(true);
@@ -316,9 +406,24 @@ export class SourceTileComponent implements OnInit, OnChanges, OnDestroy {
     }
   }
 
+  async cancelRefresh(): Promise<void> {
+    if (!this.refreshing || !this.source?.id || this.cancelling) return;
+    this.cancelling = true;
+    this.cdr.markForCheck();
+    try {
+      await invoke("cancel_source_refresh", { sourceId: this.source.id });
+    } catch (err) {
+      this.cancelling = false;
+      console.warn("Failed to cancel source refresh", this.source.id, err);
+      this.cdr.markForCheck();
+    }
+  }
+
   retryRefresh(): void {
     this.refreshError = false;
+    this.refreshWarning = false;
     this.errorMessage = "";
+    this.warningMessage = "";
     this.refresh();
   }
 

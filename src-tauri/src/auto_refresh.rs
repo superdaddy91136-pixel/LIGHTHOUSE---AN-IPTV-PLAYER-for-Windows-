@@ -11,6 +11,7 @@ use crate::types::{Source, SourceDeviceRefreshStatus};
 use crate::utils;
 
 pub const AUTO_REFRESH_INTERVAL_SECS: i64 = 48 * 3600; // 48 hours (2 days)
+pub const FAILED_REFRESH_COOLDOWN_SECS: i64 = 15 * 60; // 15 minutes backoff after failure/cancel
 
 fn get_configured_refresh_interval_secs() -> Option<i64> {
     let hours = crate::settings::get_settings()
@@ -345,7 +346,17 @@ impl AutoRefreshCoordinator {
                 continue;
             }
 
-            let last_success = db_states.get(&id).and_then(|s| s.last_successful_refresh);
+            let db_state = db_states.get(&id);
+            let last_success = db_state.and_then(|s| s.last_successful_refresh);
+            let last_attempt = db_state.and_then(|s| s.last_refresh_attempt);
+            let has_error = db_state.and_then(|s| s.last_error.as_deref()).is_some();
+            if has_error {
+                if let Some(attempt_ts) = last_attempt {
+                    if (now - attempt_ts) < FAILED_REFRESH_COOLDOWN_SECS {
+                        continue;
+                    }
+                }
+            }
             let is_due = match interval_secs {
                 None => false,
                 Some(iv) => match last_success {

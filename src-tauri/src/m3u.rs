@@ -125,6 +125,9 @@ pub fn read_m3u8(app: Option<&AppHandle>, mut source: Source, wipe: bool) -> Res
                 && (channel_count % emit_interval == 0 || channel_count == total_channels)
                 && app.is_some()
             {
+                if crate::utils::is_source_refresh_cancelled(source_id) {
+                    bail!("Refresh cancelled");
+                }
                 crate::utils::emit_source_refresh_progress(
                     app,
                     source_id,
@@ -163,11 +166,12 @@ pub fn read_m3u8(app: Option<&AppHandle>, mut source: Source, wipe: bool) -> Res
         channel_count += 1;
     }
 
+    let t_finalize = std::time::Instant::now();
     crate::utils::emit_source_refresh_progress(
         app,
         source_id,
         "finalizing",
-        "Finalizing database...",
+        "Committing catalog...",
         Some(95.0),
         false,
         Some(channel_count),
@@ -175,16 +179,85 @@ pub fn read_m3u8(app: Option<&AppHandle>, mut source: Source, wipe: bool) -> Res
         None,
     );
 
+    if crate::utils::is_source_refresh_cancelled(source_id) {
+        bail!("Refresh cancelled");
+    }
+
     if wipe {
         sql::restore_preserve(&tx, source.id.context("no source id")?, channel_preserve)?;
     }
     tx.commit()?;
-    if let Err(e) = sql::relink_watch_history_for_source(processing.source_id) {
-        log::log(format!(
-            "Failed to relink watch_history for M3U source {}: {:?}",
-            processing.source_id, e
-        ));
+    let commit_elapsed = t_finalize.elapsed();
+
+    crate::utils::emit_source_refresh_progress(
+        app,
+        source_id,
+        "relinking",
+        "Relinking watch history...",
+        Some(97.0),
+        false,
+        Some(channel_count),
+        Some(total_channels),
+        None,
+    );
+    let t_relink = std::time::Instant::now();
+    let relinked = match sql::relink_watch_history_on_conn(&mut sql, processing.source_id) {
+        Ok(n) => n,
+        Err(e) => {
+            log::log(format!(
+                "Failed to relink watch_history for M3U source {}: {:?}",
+                processing.source_id, e
+            ));
+            0
+        }
+    };
+    let relink_elapsed = t_relink.elapsed();
+
+    let mut optimize_elapsed = std::time::Duration::ZERO;
+    if channel_count >= 1000 {
+        crate::utils::emit_source_refresh_progress(
+            app,
+            source_id,
+            "optimizing",
+            "Optimizing database...",
+            Some(99.0),
+            false,
+            Some(channel_count),
+            Some(total_channels),
+            None,
+        );
+        let t_opt = std::time::Instant::now();
+        if let Err(e) = sql::analyze_channels(&sql) {
+            log::log(format!(
+                "Warning: ANALYZE channels failed for M3U source {}: {:?}",
+                processing.source_id, e
+            ));
+        }
+        match sql::checkpoint_wal_passive(&sql) {
+            Ok((busy, log_frames, checkpointed)) => {
+                log::log(format!(
+                    "[Catalog Sync] M3U WAL passive checkpoint for source {}: busy={busy}, log={log_frames}, checkpointed={checkpointed}",
+                    processing.source_id
+                ));
+            }
+            Err(e) => {
+                log::log(format!(
+                    "Warning: WAL checkpoint failed for M3U source {}: {:?}",
+                    processing.source_id, e
+                ));
+            }
+        }
+        optimize_elapsed = t_opt.elapsed();
     }
+
+    log::log(format!(
+        "[Catalog Sync] M3U finalizing completed in {:.2}s (commit: {:.2}s, relink: {:.2}s, relinked: {}, optimize: {:.2}s)",
+        t_finalize.elapsed().as_secs_f64(),
+        commit_elapsed.as_secs_f64(),
+        relink_elapsed.as_secs_f64(),
+        relinked,
+        optimize_elapsed.as_secs_f64()
+    ));
     Ok(())
 }
 
@@ -259,7 +332,16 @@ pub async fn get_m3u8_from_link(app: Option<&AppHandle>, source: Source, wipe: b
     let user_agent = get_user_agent_from_source(&source)?;
     let client = crate::utils::build_http_client(Some(&user_agent), Some(30), Some(360))?;
     let url = source.url.clone().context("Invalid source")?;
-    let mut response = client.get(&url).send().await?;
+    let cancel_token = crate::utils::get_source_refresh_cancel_token(source_id);
+    let started = std::time::Instant::now();
+    let mut response = if let Some(ref token) = cancel_token {
+        tokio::select! {
+            _ = token.cancelled() => bail!("Refresh cancelled"),
+            res = client.get(&url).send() => res?,
+        }
+    } else {
+        client.get(&url).send().await?
+    };
     if !response.status().is_success() {
         log::log(format!(
             "Failed to get m3u8 from link, status: {}",
@@ -270,9 +352,55 @@ pub async fn get_m3u8_from_link(app: Option<&AppHandle>, source: Source, wipe: b
             response.status()
         );
     }
+    let content_len = response.content_length().filter(|&l| l > 0);
+    let mut downloaded_bytes: usize = 0;
+    let mut last_emit = std::time::Instant::now();
     let mut file = std::fs::File::create(get_tmp_path(source_id))?;
-    while let Some(chunk) = response.chunk().await? {
-        file.write(&chunk)?;
+    loop {
+        let next_chunk = if let Some(ref token) = cancel_token {
+            tokio::select! {
+                _ = token.cancelled() => bail!("Refresh cancelled"),
+                res = response.chunk() => res?,
+            }
+        } else {
+            response.chunk().await?
+        };
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+        file.write_all(&chunk)?;
+        downloaded_bytes += chunk.len();
+        if last_emit.elapsed() >= std::time::Duration::from_millis(500) {
+            last_emit = std::time::Instant::now();
+            let elapsed_secs = started.elapsed().as_secs();
+            let dl_str = crate::utils::format_bytes(downloaded_bytes);
+            let (pct, indeterminate, label) = if let Some(total) = content_len {
+                let ratio = (downloaded_bytes as f64 / total as f64).clamp(0.0, 1.0);
+                let total_str = crate::utils::format_bytes(total as usize);
+                (
+                    Some(((ratio * 10.0) * 10.0).round() / 10.0),
+                    false,
+                    format!("Downloading playlist... {} / {} ({}s)", dl_str, total_str, elapsed_secs),
+                )
+            } else {
+                (
+                    None,
+                    true,
+                    format!("Downloading playlist... {} ({}s)", dl_str, elapsed_secs),
+                )
+            };
+            crate::utils::emit_source_refresh_progress(
+                app,
+                source_id,
+                "downloading",
+                &label,
+                pct,
+                indeterminate,
+                None,
+                None,
+                None,
+            );
+        }
     }
     read_m3u8(app, source, wipe)
 }

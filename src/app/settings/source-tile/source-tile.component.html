@@ -166,24 +166,30 @@
   </div>
 
   <!-- 4. Refresh Progress Bar (when active) -->
-  <div class="source-refresh-container" *ngIf="refreshing || refreshSuccess || refreshError" [class.is-error]="refreshError" [class.is-success]="refreshSuccess">
+  <div class="source-refresh-container" *ngIf="refreshing || refreshSuccess || refreshWarning || refreshError" [class.is-error]="refreshError" [class.is-success]="refreshSuccess" [class.is-warning]="refreshWarning">
     <div class="progress-header-row">
       <div class="progress-status-info">
-        <span *ngIf="refreshing && !progress?.indeterminate && !refreshSuccess" class="progress-pulse-dot"></span>
-        <span *ngIf="refreshing && progress?.indeterminate" class="progress-spinner-mini"></span>
+        <span *ngIf="refreshing && !progress?.indeterminate && !refreshSuccess && !refreshWarning" class="progress-pulse-dot"></span>
+        <span *ngIf="refreshing && progress?.indeterminate && !refreshWarning" class="progress-spinner-mini"></span>
         <svg *ngIf="refreshSuccess" class="progress-icon-svg text-success" viewBox="0 0 24 24" fill="currentColor">
           <path d="M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z"/>
+        </svg>
+        <svg *ngIf="refreshWarning" class="progress-icon-svg text-warning" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M13,14H11V10H13M13,18H11V16H13M1,21H23L12,2L1,21Z"/>
         </svg>
         <svg *ngIf="refreshError" class="progress-icon-svg text-danger" viewBox="0 0 24 24" fill="currentColor">
           <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
         </svg>
-        <span class="progress-status-text">{{ progressStatusText }}</span>
+        <span class="progress-status-text" [title]="progressStatusText">{{ progressStatusText }}</span>
       </div>
 
       <div class="progress-meta-row">
         <span class="progress-percent-label" *ngIf="displayPercent !== null">
           {{ displayPercent }}%
         </span>
+        <button *ngIf="refreshing && !refreshSuccess && !refreshWarning" type="button" class="btn-cancel-glass" [disabled]="cancelling" (click)="cancelRefresh()">
+          <span>{{ cancelling ? 'Cancelling...' : 'Cancel' }}</span>
+        </button>
         <button *ngIf="refreshError" type="button" class="btn-retry-glass" (click)="retryRefresh()">
           <svg viewBox="0 0 24 24" fill="currentColor" class="retry-svg">
             <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
@@ -194,11 +200,12 @@
     </div>
 
     <!-- Progress Track & Fill -->
-    <div class="progress-track-glass" [class.indeterminate]="progress?.indeterminate && refreshing && !refreshSuccess">
+    <div class="progress-track-glass" [class.indeterminate]="progress?.indeterminate && refreshing && !refreshSuccess && !refreshWarning">
       <div 
         class="progress-fill-glow" 
-        [class.indeterminate]="progress?.indeterminate && refreshing && !refreshSuccess"
+        [class.indeterminate]="progress?.indeterminate && refreshing && !refreshSuccess && !refreshWarning"
         [class.is-success]="refreshSuccess"
+        [class.is-warning]="refreshWarning"
         [class.is-error]="refreshError"
         [style.width.%]="displayPercent !== null ? displayPercent : (refreshError ? 100 : 0)">
       </div>

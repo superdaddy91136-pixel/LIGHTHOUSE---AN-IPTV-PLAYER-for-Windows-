@@ -106,6 +106,8 @@ pub fn run() {
             bulk_update,
             get_xtream,
             refresh_source,
+            cancel_source_refresh,
+            get_active_source_refresh,
             get_episodes,
             favorite_channel,
             unfavorite_channel,
@@ -448,6 +450,16 @@ async fn refresh_source(app: AppHandle, source: Source) -> Result<(), String> {
     utils::refresh_source(&app, source)
         .await
         .map_err(map_err_frontend)
+}
+
+#[tauri::command]
+fn cancel_source_refresh(source_id: Option<i64>) -> bool {
+    utils::cancel_source_refresh(source_id)
+}
+
+#[tauri::command]
+fn get_active_source_refresh() -> Option<types::ActiveSourceRefresh> {
+    utils::get_active_source_refresh()
 }
 
 #[tauri::command]
