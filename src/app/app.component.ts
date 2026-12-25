@@ -56,11 +56,34 @@ export class AppComponent implements OnInit, OnDestroy {
 
   @HostListener("document:contextmenu", ["$event"])
   onRightClick(event: MouseEvent) {
-    const target = event.target as HTMLElement;
-    if (this.isInsideMenuTrigger(target)) {
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (this.isInsideMenuTrigger(target) || this.isEditableElement(target))
+    ) {
       return;
     }
     event.preventDefault();
+  }
+
+  private isEditableElement(element: HTMLElement): boolean {
+    if (element instanceof HTMLTextAreaElement || element.isContentEditable) {
+      return true;
+    }
+    if (element instanceof HTMLInputElement) {
+      const nonTextTypes = new Set([
+        "checkbox",
+        "radio",
+        "button",
+        "submit",
+        "reset",
+        "range",
+        "color",
+        "file",
+      ]);
+      return !nonTextTypes.has(element.type);
+    }
+    return false;
   }
 
   private isInsideMenuTrigger(element: HTMLElement): boolean {
