@@ -1,5 +1,101 @@
 :host {
-    background-color: #292b2c;
-    color: white;
-    border-radius: 20px;
+  display: block;
+  padding: 1.5rem 1.5rem 1.35rem;
+  color: #ffffff;
+}
+
+.setup-confirm-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.setup-confirm-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+}
+
+.setup-confirm-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.setup-confirm-title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #ffffff;
+}
+
+.setup-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.setup-confirm-body code {
+  padding: 0.1rem 0.35rem;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 0.82rem;
+}
+
+.setup-confirm-note {
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 0.8rem;
+}
+
+.setup-confirm-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1.35rem;
+}
+
+.setup-confirm-btn {
+  appearance: none;
+  border-radius: 10px;
+  padding: 0.55rem 0.95rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.setup-confirm-btn--secondary {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.setup-confirm-btn--secondary:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.setup-confirm-btn--primary {
+  border: 1px solid transparent;
+  background: var(--lh-accent, #ff4d6d);
+  color: var(--lh-accent-contrast, #ffffff);
+  box-shadow: 0 6px 18px rgba(var(--lh-accent-rgb, 255, 77, 109), 0.28);
+}
+
+.setup-confirm-btn--primary:hover {
+  background: var(--lh-accent-hover, #ff758f);
+  transform: translateY(-1px);
 }

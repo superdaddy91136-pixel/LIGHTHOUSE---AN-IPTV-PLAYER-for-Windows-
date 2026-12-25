@@ -1,19 +1,38 @@
-<div class="modal-header">
-    <h4 class="modal-title">Is this the right URL?</h4>
+<div class="setup-confirm-header">
+  <div class="setup-confirm-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+      <line x1="12" y1="9" x2="12" y2="13" />
+      <line x1="12" y1="17" x2="12.01" y2="17" />
+    </svg>
+  </div>
+  <h4 class="setup-confirm-title">Is this the right URL?</h4>
 </div>
-<div class="modal-body">
-    <p>
-        It seems your URL is not pointing to an Xtream API server.
-        You can proceed anyway, but if you get an error
-        we can correct the URL for you automatically on your next attempt.
-    </p>
-    <p>
-        If the automatic URL correction still fails, please contact your provider to obtain
-        its proper Xtream API URL or proper credentials.
-    </p>
+
+<div class="setup-confirm-body">
+  <p>
+    It seems your URL is not pointing to an Xtream API server. You can proceed anyway, or we can
+    append <code>/player_api.php</code> automatically for you.
+  </p>
+  <p class="setup-confirm-note">
+    If automatic correction still fails, check your Xtream API URL and credentials with your
+    provider.
+  </p>
 </div>
-<div class="modal-footer">
-    <button type="button" class="btn btn-warning" (click)="activeModal.close('ignore')">Proceed anyway</button>
-    <button type="button" class="btn btn-primary" (click)="activeModal.close('correct')">Correct URL
-        automatically</button>
+
+<div class="setup-confirm-footer">
+  <button
+    type="button"
+    class="setup-confirm-btn setup-confirm-btn--secondary"
+    (click)="activeModal.close('ignore')"
+  >
+    Proceed anyway
+  </button>
+  <button
+    type="button"
+    class="setup-confirm-btn setup-confirm-btn--primary"
+    (click)="activeModal.close('correct')"
+  >
+    Correct URL automatically
+  </button>
 </div>

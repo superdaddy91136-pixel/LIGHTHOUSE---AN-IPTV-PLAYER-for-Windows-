@@ -1,131 +1,406 @@
-<button *ngIf="memory.AddingAdditionalSource" type="button" class="lh-back-btn setup-back-btn" (click)="goBack()" title="Go back" aria-label="Go back">
+<div class="setup-page">
+  <div class="setup-ambient setup-ambient--accent" aria-hidden="true"></div>
+  <div class="setup-ambient setup-ambient--cool" aria-hidden="true"></div>
+
+  <button
+    *ngIf="memory.AddingAdditionalSource"
+    type="button"
+    class="lh-back-btn setup-back-btn"
+    (click)="goBack()"
+    title="Go back"
+    aria-label="Go back"
+  >
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M15 18l-6-6 6-6" />
+      <path d="M15 18l-6-6 6-6" />
     </svg>
-</button>
-<div class="container mt-5">
-    <ng-container *ngIf="!loading">
-        <h2 class="text-center" *ngIf="!memory.AddingAdditionalSource">Let's add your first source</h2>
-        <h2 class="text-center" *ngIf="memory.AddingAdditionalSource">Let's add another source</h2>
-        <div class="btn-group mx-auto mb-4 mt-4" style="width: fit-content; display: block;">
-            <button (click)="switchMode(sourceTypeEnum.M3U)" class="btn btn-secondary"
-                [ngbTooltip]="'Use this option if you only have an M3U file. If the file was obtained through an URL given to you by your IPTV provider, the M3U URL option is better'"
-                triggers="hover" [ngClass]="{'active': source.source_type == sourceTypeEnum.M3U}">M3U File</button>
-            <button (click)="switchMode(sourceTypeEnum.M3ULink)" class="btn btn-secondary"
-                [ngbTooltip]="'If you want to have the option to automatically refresh your channels list with new channels that gets added by your IPTV Provider, this option is recommended over the M3U File'"
-                triggers="hover" [ngClass]="{'active': source.source_type == sourceTypeEnum.M3ULink}">M3U URL</button>
-            <button (click)="switchMode(sourceTypeEnum.Xtream)" class="btn btn-secondary"
-                [ngClass]="{'active': source.source_type == sourceTypeEnum.Xtream}">Xtream</button>
-            <button class="btn btn-secondary" (click)="switchMode(sourceTypeEnum.Custom)"
-                [ngClass]="{'active': source.source_type == sourceTypeEnum.Custom}">Custom</button>
-            <button class="btn btn-secondary" (click)="switchMode(sourceTypeEnum.CustomImport)"
-                [ngClass]="{'active': source.source_type == sourceTypeEnum.CustomImport}">Custom Import</button>
+  </button>
+
+  <div class="setup-shell">
+    <div class="setup-card" [class.setup-card--loading]="loading">
+      <div class="setup-header">
+        <div class="setup-logo-wrap">
+          <img src="assets/logo.png" alt="Lighthouse" class="setup-logo" />
         </div>
-        <form name="setupForm" #form="ngForm" (ngSubmit)="submit()">
-            <div class="row mt-2 justify-content-center">
-                <div class="col-lg-6 col-md-8">
-                    <input tabindex="0" autocomplete="off" #name="ngModel"
-                        [emptyDisabled]="source.source_type == sourceTypeEnum.CustomImport" source-name-exists
-                        name="name" empty class="form-control" [(ngModel)]="source.name"
-                        placeholder="Nickname for this source">
-                </div>
+        <h1 class="setup-title" *ngIf="!memory.AddingAdditionalSource">Let's add your first source</h1>
+        <h1 class="setup-title" *ngIf="memory.AddingAdditionalSource">Let's add another source</h1>
+        <p class="setup-subtitle" *ngIf="!memory.AddingAdditionalSource">
+          Connect your IPTV provider or playlist to start watching.
+        </p>
+        <p class="setup-subtitle" *ngIf="memory.AddingAdditionalSource">
+          Add another provider or playlist to your Lighthouse library.
+        </p>
+      </div>
+
+      <div class="setup-loading-state" *ngIf="loading" role="status" aria-live="polite">
+        <div class="setup-spinner" aria-hidden="true"></div>
+        <div class="setup-loading-title">{{ loadingLabel }}</div>
+        <div class="setup-loading-sub">This may take a moment for large playlists.</div>
+      </div>
+
+      <ng-container *ngIf="!loading">
+        <div class="source-tabs-wrap">
+          <div class="source-tabs" role="tablist" aria-label="Source type">
+            <button
+              type="button"
+              role="tab"
+              class="source-tab"
+              [class.active]="source.source_type == sourceTypeEnum.Xtream"
+              [attr.aria-selected]="source.source_type == sourceTypeEnum.Xtream"
+              (click)="switchMode(sourceTypeEnum.Xtream)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="4" width="20" height="16" rx="2.5" />
+                <path d="M10 9l5 3-5 3V9z" />
+              </svg>
+              <span>Xtream</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              class="source-tab"
+              [class.active]="source.source_type == sourceTypeEnum.M3ULink"
+              [attr.aria-selected]="source.source_type == sourceTypeEnum.M3ULink"
+              (click)="switchMode(sourceTypeEnum.M3ULink)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+              </svg>
+              <span>M3U URL</span>
+            </button>
+
+            <button
+              type="button"
+              class="source-tab source-tab--more"
+              [class.active]="isSecondarySourceType"
+              [class.open]="moreMenuOpen"
+              [attr.aria-expanded]="moreMenuOpen"
+              aria-haspopup="menu"
+              (click)="toggleMoreMenu($event)"
+            >
+              <span>{{ moreTabLabel }}</span>
+              <svg class="source-tab-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+          </div>
+
+          <div
+            class="source-more-menu"
+            *ngIf="moreMenuOpen"
+            role="menu"
+            (click)="$event.stopPropagation()"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              class="source-more-item"
+              [class.selected]="source.source_type == sourceTypeEnum.M3U"
+              (click)="switchMode(sourceTypeEnum.M3U)"
+            >
+              <span class="source-more-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                </svg>
+              </span>
+              <span class="source-more-text">
+                <span class="source-more-title">M3U File</span>
+                <span class="source-more-desc">Load a local .m3u or .m3u8 file</span>
+              </span>
+              <svg *ngIf="source.source_type == sourceTypeEnum.M3U" class="source-more-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              class="source-more-item"
+              [class.selected]="source.source_type == sourceTypeEnum.Custom"
+              (click)="switchMode(sourceTypeEnum.Custom)"
+            >
+              <span class="source-more-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
+              </span>
+              <span class="source-more-text">
+                <span class="source-more-title">Custom</span>
+                <span class="source-more-desc">Empty source for manual channels</span>
+              </span>
+              <svg *ngIf="source.source_type == sourceTypeEnum.Custom" class="source-more-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              class="source-more-item"
+              [class.selected]="source.source_type == sourceTypeEnum.CustomImport"
+              (click)="switchMode(sourceTypeEnum.CustomImport)"
+            >
+              <span class="source-more-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              </span>
+              <span class="source-more-text">
+                <span class="source-more-title">Import backup</span>
+                <span class="source-more-desc">Restore a Lighthouse .otvp export</span>
+              </span>
+              <svg *ngIf="source.source_type == sourceTypeEnum.CustomImport" class="source-more-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <p class="source-type-hint">{{ sourceTypeHint }}</p>
+
+        <form class="setup-form" name="setupForm" #form="ngForm" (ngSubmit)="submit()">
+          <div class="setup-field">
+            <label class="setup-label" for="setup-name">
+              <span>Source nickname</span>
+              <span class="setup-label-optional" *ngIf="source.source_type == sourceTypeEnum.CustomImport">Optional</span>
+            </label>
+            <input
+              id="setup-name"
+              tabindex="0"
+              autocomplete="off"
+              #name="ngModel"
+              [emptyDisabled]="source.source_type == sourceTypeEnum.CustomImport"
+              source-name-exists
+              name="name"
+              empty
+              class="setup-input"
+              [class.setup-input--error]="name.errors?.['sourceNameExists']"
+              [(ngModel)]="source.name"
+              placeholder="e.g. Living Room IPTV"
+            />
+            <div *ngIf="name.errors?.['sourceNameExists']" class="setup-error">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+              <span>This source name is already taken</span>
             </div>
-            <div *ngIf="name.errors?.['sourceNameExists']" class="row mt-1 ps-3">
-                <div class="col-lg-6 col-md-8 text-danger text-center">
-                    This source name is already taken
-                </div>
-            </div>
-            <div
-                *ngIf="source.source_type != sourceTypeEnum.M3U && source.source_type != sourceTypeEnum.Custom && source.source_type != sourceTypeEnum.CustomImport">
-                <div class="row justify-content-center mt-2">
-                    <div class="col-lg-6 col-md-8">
-                        <input autocomplete="off" name="url" empty class="form-control" [(ngModel)]="source.url"
-                            placeholder="URL">
-                    </div>
-                </div>
-            </div>
-            <div *ngIf="source.source_type == sourceTypeEnum.M3ULink || source.source_type == sourceTypeEnum.Xtream"
-                class="row mt-2 justify-content-center">
-                <div class="col-lg-6 col-md-8">
-                    <input autocomplete="off" name="user-agent" class="form-control" [(ngModel)]="source.user_agent"
-                        placeholder="User-Agent (optional)">
-                </div>
+          </div>
+
+          <div
+            class="setup-field"
+            *ngIf="
+              source.source_type != sourceTypeEnum.M3U &&
+              source.source_type != sourceTypeEnum.Custom &&
+              source.source_type != sourceTypeEnum.CustomImport
+            "
+          >
+            <label class="setup-label" for="setup-url">
+              {{ source.source_type == sourceTypeEnum.Xtream ? "Server URL" : "Playlist URL" }}
+            </label>
+            <input
+              id="setup-url"
+              autocomplete="off"
+              name="url"
+              empty
+              class="setup-input"
+              [(ngModel)]="source.url"
+              [placeholder]="
+                source.source_type == sourceTypeEnum.Xtream
+                  ? 'http://provider.com:8080'
+                  : 'https://provider.com/playlist.m3u'
+              "
+            />
+          </div>
+
+          <div class="setup-row-2" *ngIf="source.source_type == sourceTypeEnum.Xtream">
+            <div class="setup-field">
+              <label class="setup-label" for="setup-username">Username</label>
+              <input
+                id="setup-username"
+                autocomplete="off"
+                name="username"
+                empty
+                class="setup-input"
+                [(ngModel)]="source.username"
+                placeholder="Enter username"
+              />
             </div>
 
-            <div *ngIf="source.source_type == sourceTypeEnum.M3U || source.source_type == sourceTypeEnum.M3ULink"
-                class="row mt-2 justify-content-center">
-                <div class="col-lg-6 col-md-8">
-                    <div class="form-check form-switch">
-                        <input name="use-tvg-id" [(ngModel)]="source.use_tvg_id" id="use-tvg-id"
-                            class="form-check-input" type="checkbox">
-                        <label class="form-check-label" for="use-tvg-id">Use TVG-ID for names when TVG-NAME is
-                            unavailable</label>
-                    </div>
-                </div>
-            </div>
-            <div *ngIf="source.source_type == sourceTypeEnum.Xtream">
-                <div class="row mt-2 justify-content-center">
-                    <div class="col-lg-6 col-md-8">
-                        <input autocomplete="off" name="username" empty class="form-control"
-                            [(ngModel)]="source.username" placeholder="Username">
-                    </div>
-                </div>
-                <div class="row mt-2 justify-content-center">
-                    <div class="col-lg-6 col-md-8">
-                        <input autocomplete="off" name="password" empty class="form-control"
-                            [(ngModel)]="source.password" placeholder="Password">
-                    </div>
-                </div>
-            </div>
-            <div class="mt-3 text-center">
-                <button [disabled]="!form.valid" class="btn btn-primary d-inline-flex align-items-center">
-                    <ng-container *ngIf="source.source_type == sourceTypeEnum.M3U">
-                        <span>Select file</span>
-                        <svg class="anim-svg ms-1" viewBox="0 0 24 24" fill="currentColor">
-                            <path
-                                d="M14,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M18,20H6V4H13V9H18V20Z" />
-                        </svg>
-                    </ng-container>
-                    <ng-container *ngIf="source.source_type == sourceTypeEnum.M3ULink">
-                        <span>Fetch</span>
-                        <svg class="anim-svg ms-1" viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z" />
-                        </svg>
-                    </ng-container>
-                    <ng-container *ngIf="source.source_type == sourceTypeEnum.Xtream">
-                        <span>Login</span>
-                        <svg class="anim-svg ms-1" viewBox="0 0 24 24" fill="currentColor">
-                            <path
-                                d="M19,3H5C3.89,3 3,3.89 3,5V9H5V5H19V19H5V15H3V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3M10.08,15.58L11.5,17L16.5,12L11.5,7L10.08,8.41L12.67,11H3V13H12.67L10.08,15.58Z" />
-                        </svg>
-                    </ng-container>
-                    <ng-container *ngIf="source.source_type == sourceTypeEnum.Custom">
-                        <span>
-                            Add custom source
-                        </span>
-                        <svg class="pen ms-1" fill="currentColor" viewBox="0 0 24 24">
-                            <path
-                                d="M20.7,7C20.4,7.4 20,7.7 20,8C20,8.3 20.3,8.6 20.6,9C21.1,9.5 21.6,9.9 21.5,10.4C21.5,10.9 21,11.4 20.5,11.9L16.4,16L15,14.7L19.2,10.5L18.2,9.5L16.8,10.9L13,7.1L17,3.3C17.4,2.9 18,2.9 18.4,3.3L20.7,5.6C21.1,6 21.1,6.7 20.7,7M3,17.2L12.6,7.6L16.3,11.4L6.8,21H3V17.2M7,2V5H10V7H7V10H5V7H2V5H5V2H7Z" />
-                        </svg>
-                    </ng-container>
-                    <ng-container *ngIf="source.source_type == sourceTypeEnum.CustomImport">
-                        <span>
-                            Import custom source
-                        </span>
-                        <svg fill="currentColor" class="pen ms-1" viewBox="0 0 24 24">
-                            <path
-                                d="M6,2C4.89,2 4,2.9 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V8L14,2M13,3.5L18.5,9H13M10.05,11.22L12.88,14.05L15,11.93V19H7.93L10.05,16.88L7.22,14.05" />
-                        </svg>
-                    </ng-container>
+            <div class="setup-field">
+              <label class="setup-label" for="setup-password">Password</label>
+              <div class="setup-password-wrap">
+                <input
+                  id="setup-password"
+                  [type]="showPassword ? 'text' : 'password'"
+                  autocomplete="off"
+                  name="password"
+                  empty
+                  class="setup-input setup-input--password"
+                  [(ngModel)]="source.password"
+                  placeholder="Enter password"
+                />
+                <button
+                  type="button"
+                  class="setup-password-toggle"
+                  (click)="togglePassword()"
+                  [attr.aria-label]="showPassword ? 'Hide password' : 'Show password'"
+                  [title]="showPassword ? 'Hide password' : 'Show password'"
+                >
+                  <svg *ngIf="!showPassword" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                  <svg *ngIf="showPassword" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <line x1="1" y1="1" x2="23" y2="23" />
+                    <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                  </svg>
                 </button>
+              </div>
             </div>
+          </div>
+
+          <div class="setup-advanced" *ngIf="showAdvancedSection">
+            <button
+              type="button"
+              class="setup-advanced-toggle"
+              (click)="toggleAdvanced()"
+              [attr.aria-expanded]="showAdvanced"
+            >
+              <span class="setup-advanced-label">
+                <span>Advanced options</span>
+                <span class="setup-advanced-dot" *ngIf="hasAdvancedValues && !showAdvanced" title="Custom options active"></span>
+              </span>
+              <svg
+                class="setup-advanced-chevron"
+                [class.open]="showAdvanced"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+
+            <div class="setup-advanced-body" *ngIf="showAdvanced">
+              <div
+                class="setup-field"
+                *ngIf="source.source_type == sourceTypeEnum.M3ULink || source.source_type == sourceTypeEnum.Xtream"
+              >
+                <label class="setup-label" for="setup-user-agent">
+                  <span>User-Agent</span>
+                  <span class="setup-label-optional">Optional</span>
+                </label>
+                <input
+                  id="setup-user-agent"
+                  autocomplete="off"
+                  name="user-agent"
+                  class="setup-input"
+                  [(ngModel)]="source.user_agent"
+                  placeholder="Leave blank for default"
+                />
+              </div>
+
+              <label
+                class="setup-switch-row"
+                for="use-tvg-id"
+                *ngIf="source.source_type == sourceTypeEnum.M3U || source.source_type == sourceTypeEnum.M3ULink"
+              >
+                <span class="setup-switch-text">
+                  <span class="setup-switch-title">Use TVG-ID for missing names</span>
+                  <span class="setup-switch-desc">Fallback to TVG-ID when TVG-NAME is unavailable</span>
+                </span>
+                <span class="setup-switch">
+                  <input
+                    name="use-tvg-id"
+                    [(ngModel)]="source.use_tvg_id"
+                    id="use-tvg-id"
+                    type="checkbox"
+                  />
+                  <span class="setup-switch-track">
+                    <span class="setup-switch-thumb"></span>
+                  </span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <button type="submit" [disabled]="!form.valid" class="setup-submit-btn">
+            <ng-container *ngIf="source.source_type == sourceTypeEnum.M3U">
+              <span>Select file</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="12" y1="18" x2="12" y2="12" />
+                <polyline points="9 15 12 12 15 15" />
+              </svg>
+            </ng-container>
+
+            <ng-container *ngIf="source.source_type == sourceTypeEnum.M3ULink">
+              <span>Fetch playlist</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </ng-container>
+
+            <ng-container *ngIf="source.source_type == sourceTypeEnum.Xtream">
+              <span>Login</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="5" y1="12" x2="19" y2="12" />
+                <polyline points="12 5 19 12 12 19" />
+              </svg>
+            </ng-container>
+
+            <ng-container *ngIf="source.source_type == sourceTypeEnum.Custom">
+              <span>Add custom source</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            </ng-container>
+
+            <ng-container *ngIf="source.source_type == sourceTypeEnum.CustomImport">
+              <span>Import custom source</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+            </ng-container>
+          </button>
         </form>
-    </ng-container>
-    <app-loading *ngIf="loading" [center]="false"></app-loading>
+      </ng-container>
+    </div>
+
+    <div class="setup-footer" *ngIf="!memory.AddingAdditionalSource && !loading">
+      <button
+        type="button"
+        class="setup-reset-btn"
+        (click)="nuke()"
+        title="Delete all local sources and reset Lighthouse data"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 6 5 6 21 6" />
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+          <path d="M10 11v6" />
+          <path d="M14 11v6" />
+          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+        </svg>
+        <span>Reset app data</span>
+      </button>
+    </div>
+  </div>
 </div>
-<button (click)="nuke()" class="btn text-bg-danger nuke-btn" *ngIf="!memory.AddingAdditionalSource">
-    <svg class="nuke" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-        <path fill="currentColor"
-            d="M14.04,12H10V11H5.5A3.5,3.5 0 0,1 2,7.5A3.5,3.5 0 0,1 5.5,4C6.53,4 7.45,4.44 8.09,5.15C8.5,3.35 10.08,2 12,2C13.92,2 15.5,3.35 15.91,5.15C16.55,4.44 17.47,4 18.5,4A3.5,3.5 0 0,1 22,7.5A3.5,3.5 0 0,1 18.5,11H14.04V12M10,16.9V15.76H5V13.76H19V15.76H14.04V16.92L20,19.08C20.58,19.29 21,19.84 21,20.5A1.5,1.5 0 0,1 19.5,22H4.5A1.5,1.5 0 0,1 3,20.5C3,19.84 3.42,19.29 4,19.08L10,16.9Z" />
-    </svg>
-</button>
