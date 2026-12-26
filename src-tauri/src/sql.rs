@@ -419,6 +419,22 @@ fn apply_migrations_on_conn(sql: &mut rusqlite::Connection) -> Result<()> {
               ANALYZE channels;
             "#,
         ),
+        M::up(
+            r#"
+              CREATE TABLE IF NOT EXISTS "channel_playback_overrides" (
+                "channel_id" INTEGER PRIMARY KEY,
+                "brightness" INTEGER NOT NULL DEFAULT 0,
+                "contrast" INTEGER NOT NULL DEFAULT 0,
+                "gamma" INTEGER NOT NULL DEFAULT 0,
+                "saturation" INTEGER NOT NULL DEFAULT 0,
+                "audio_delay" REAL NOT NULL DEFAULT 0,
+                "aspect_mode" TEXT NOT NULL DEFAULT 'auto',
+                "deinterlace_mode" TEXT NOT NULL DEFAULT 'default',
+                "updated_at" INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
+              );
+            "#,
+        ),
     ]);
     migrations.to_latest(sql)?;
     Ok(())

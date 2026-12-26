@@ -1208,6 +1208,21 @@ export class EmbeddedPlayerService implements OnDestroy {
       return;
     }
 
+    if (
+      (event.key === 'a' || event.key === 'A' || event.code === 'KeyA') &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      if (!event.repeat) {
+        emit('player-cycle-aspect-ratio').catch(console.warn);
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
     if (this.currentMode === 'live') {
       if (this.appPreferences.matchesAction(event, 'nextChannel') || event.key === 'ChannelUp') {
         emit('player-channel-next').catch(console.warn);
