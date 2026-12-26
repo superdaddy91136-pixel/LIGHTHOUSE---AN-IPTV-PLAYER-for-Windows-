@@ -3026,6 +3026,57 @@
       padding: 2px 6px;
       border-radius: 3px;
       letter-spacing: 0.04em;
+      flex-shrink: 0;
+    }
+
+    .ch-row-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .ch-action-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.55);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      opacity: 0.42;
+      transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .channel-row:hover .ch-action-btn,
+    .channel-row.kb-focused .ch-action-btn,
+    .channel-row:focus-within .ch-action-btn {
+      opacity: 0.92;
+    }
+
+    .ch-action-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.18);
+      color: #ffffff;
+      opacity: 1;
+    }
+
+    .ch-action-btn.is-pinned {
+      opacity: 1;
+      color: #60a5fa;
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(59, 130, 246, 0.35);
+    }
+
+    .ch-action-btn.is-favorited {
+      opacity: 1;
+      color: #f43f5e;
+      background: rgba(244, 63, 94, 0.16);
+      border-color: rgba(244, 63, 94, 0.35);
     }
 
     .drawer-empty {
@@ -4316,6 +4367,7 @@
         openEpoch: 0,
         matchingFolders: [],
         matchingChannels: [],
+        pinnedChannelIds: new Set(),
       };
 
       // NERD STATS (TECHNICAL DETAILS) STATE
@@ -8820,8 +8872,81 @@
         }
       }
 
+      function isChannelPinnedInSwitcher(channelId) {
+        return channelId != null && channelSwitcherState.pinnedChannelIds.has(Number(channelId));
+      }
+
+      function updateChannelRowActionButtons(row, ch) {
+        if (!row || !ch) return;
+        const pinBtn = row.querySelector('.ch-pin-btn');
+        if (pinBtn) {
+          const pinned = isChannelPinnedInSwitcher(ch.id);
+          pinBtn.classList.toggle('is-pinned', pinned);
+          pinBtn.title = pinned ? 'Unpin channel' : 'Pin channel';
+          pinBtn.setAttribute('aria-label', pinBtn.title);
+          pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+        }
+        const favBtn = row.querySelector('.ch-fav-btn');
+        if (favBtn) {
+          const fav = !!ch.favorite;
+          favBtn.classList.toggle('is-favorited', fav);
+          favBtn.title = fav ? 'Remove from favorites' : 'Add to favorites';
+          favBtn.setAttribute('aria-label', favBtn.title);
+          favBtn.setAttribute('aria-pressed', fav ? 'true' : 'false');
+          const path = favBtn.querySelector('path');
+          if (path) {
+            path.setAttribute(
+              'd',
+              fav
+                ? 'M12,21.35L10.55,20.03C5.4,15.36 2,12.27 2,8.5C2,5.41 4.42,3 7.5,3C9.24,3 10.91,3.81 12,5.08C13.09,3.81 14.76,3 16.5,3C19.58,3 22,5.41 22,8.5C22,12.27 18.6,15.36 13.45,20.03L12,21.35Z'
+                : 'M12.1,18.55L12,18.65L11.89,18.55C7.14,14.24 4,11.39 4,8.5C4,6.5 5.5,5 7.5,5C9.04,5 10.54,6 11.07,7.36H12.93C13.46,6 14.96,5 16.5,5C18.5,5 20,6.5 20,8.5C20,11.39 16.86,14.24 12.1,18.55M16.5,3C14.76,3 13.09,3.81 12,5.08C10.91,3.81 9.24,3 7.5,3C4.42,3 2,5.41 2,8.5C2,12.27 5.4,15.36 10.55,20.03L12,21.35L13.45,20.03C18.6,15.36 22,12.27 22,8.5C22,5.41 19.58,3 16.5,3Z',
+            );
+          }
+        }
+      }
+
+      function syncAllVisibleChannelPinStates() {
+        if (!channelListContainer) return;
+        channelListContainer.querySelectorAll('.channel-row').forEach((row) => {
+          const chId = Number(row.dataset.channelId);
+          const pinBtn = row.querySelector('.ch-pin-btn');
+          if (!pinBtn || !Number.isFinite(chId)) return;
+          const pinned = isChannelPinnedInSwitcher(chId);
+          pinBtn.classList.toggle('is-pinned', pinned);
+          pinBtn.title = pinned ? 'Unpin channel' : 'Pin channel';
+          pinBtn.setAttribute('aria-label', pinBtn.title);
+          pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+        });
+      }
+
+      function syncChannelFavoriteState(channelId, isFavorite) {
+        const numId = Number(channelId);
+        const updateList = (arr) => {
+          if (!Array.isArray(arr)) return;
+          for (const item of arr) {
+            if (item && Number(item.id) === numId) {
+              item.favorite = !!isFavorite;
+            }
+          }
+        };
+        updateList(channelSwitcherState.channels);
+        updateList(channelSwitcherState.matchingChannels);
+        updateList(channelsData.channels);
+        if (channelSwitcherState.currentChannelObj && Number(channelSwitcherState.currentChannelObj.id) === numId) {
+          channelSwitcherState.currentChannelObj.favorite = !!isFavorite;
+        }
+        if (!channelListContainer) return;
+        channelListContainer.querySelectorAll('.channel-row').forEach((row) => {
+          if (Number(row.dataset.channelId) === numId) {
+            updateChannelRowActionButtons(row, { id: numId, favorite: !!isFavorite });
+          }
+        });
+      }
+
       function buildChannelRow(ch) {
         const isCurrent = ch.id === channelSwitcherState.currentChannelId;
+        const isPinned = isChannelPinnedInSwitcher(ch.id);
+        const isFav = !!ch.favorite;
         const row = document.createElement('div');
         row.className = `channel-row ${isCurrent ? 'current' : ''}`;
         row.dataset.channelId = String(ch.id);
@@ -8835,6 +8960,9 @@
         const logoContent = safeImage
           ? `<img class="ch-logo-img" src="${safeImage}" alt="${safeName}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" /><div class="ch-logo-fallback" style="display:none;"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg></div>`
           : `<div class="ch-logo-fallback"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg></div>`;
+        const heartPath = isFav
+          ? 'M12,21.35L10.55,20.03C5.4,15.36 2,12.27 2,8.5C2,5.41 4.42,3 7.5,3C9.24,3 10.91,3.81 12,5.08C13.09,3.81 14.76,3 16.5,3C19.58,3 22,5.41 22,8.5C22,12.27 18.6,15.36 13.45,20.03L12,21.35Z'
+          : 'M12.1,18.55L12,18.65L11.89,18.55C7.14,14.24 4,11.39 4,8.5C4,6.5 5.5,5 7.5,5C9.04,5 10.54,6 11.07,7.36H12.93C13.46,6 14.96,5 16.5,5C18.5,5 20,6.5 20,8.5C20,11.39 16.86,14.24 12.1,18.55M16.5,3C14.76,3 13.09,3.81 12,5.08C10.91,3.81 9.24,3 7.5,3C4.42,3 2,5.41 2,8.5C2,12.27 5.4,15.36 10.55,20.03L12,21.35L13.45,20.03C18.6,15.36 22,12.27 22,8.5C22,5.41 19.58,3 16.5,3Z';
 
         row.innerHTML = `
           <div class="ch-logo-box">
@@ -8844,8 +8972,45 @@
             <span class="ch-name">${safeName}</span>
             ${safeGroup ? `<span class="ch-group">${safeGroup}</span>` : ''}
           </div>
+          <div class="ch-row-actions">
+            <button type="button" class="ch-action-btn ch-pin-btn ${isPinned ? 'is-pinned' : ''}" title="${isPinned ? 'Unpin channel' : 'Pin channel'}" aria-label="${isPinned ? 'Unpin channel' : 'Pin channel'}" aria-pressed="${isPinned ? 'true' : 'false'}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12Z"/>
+              </svg>
+            </button>
+            <button type="button" class="ch-action-btn ch-fav-btn ${isFav ? 'is-favorited' : ''}" title="${isFav ? 'Remove from favorites' : 'Add to favorites'}" aria-label="${isFav ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${isFav ? 'true' : 'false'}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                <path d="${heartPath}"/>
+              </svg>
+            </button>
+          </div>
           ${isCurrent ? '<div class="ch-playing-badge"><span class="live-badge-dot"></span><span>LIVE</span></div>' : ''}
         `;
+
+        const pinBtn = row.querySelector('.ch-pin-btn');
+        if (pinBtn) {
+          pinBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const numId = Number(ch.id);
+            if (channelSwitcherState.pinnedChannelIds.has(numId)) {
+              channelSwitcherState.pinnedChannelIds.delete(numId);
+            } else {
+              channelSwitcherState.pinnedChannelIds.add(numId);
+            }
+            updateChannelRowActionButtons(row, ch);
+            tauriEmit('toggle-player-channel-pin', { channel: ch });
+          });
+        }
+
+        const favBtn = row.querySelector('.ch-fav-btn');
+        if (favBtn) {
+          favBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const nextFav = !ch.favorite;
+            syncChannelFavoriteState(ch.id, nextFav);
+            tauriEmit('toggle-player-channel-favorite', { channel: { ...ch, favorite: !nextFav } });
+          });
+        }
 
         row.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -9421,6 +9586,7 @@
 
         if (!channelsData.channels || channelsData.channels.length === 0) {
           tauriEmit('request-player-channels');
+          tauriEmit('request-player-pinned-channels');
         }
 
         const targetFolderId = channelSwitcherState.currentGroupId != null
@@ -10113,6 +10279,21 @@
 
       tauriListen('failover-candidate', (event) => {
         showFailoverCandidateUI(event?.payload || null);
+      });
+
+      tauriListen('player-pinned-channels-updated', (event) => {
+        const ids = Array.isArray(event?.payload?.pinnedChannelIds)
+          ? event.payload.pinnedChannelIds
+          : [];
+        channelSwitcherState.pinnedChannelIds = new Set(ids.map((id) => Number(id)));
+        syncAllVisibleChannelPinStates();
+      });
+
+      tauriListen('player-channel-favorite-updated', (event) => {
+        const payload = event?.payload;
+        if (payload?.channelId != null) {
+          syncChannelFavoriteState(payload.channelId, !!payload.isFavorite);
+        }
       });
 
       tauriListen('player-speed-up', () => {
@@ -11619,6 +11800,7 @@
           tauriEmit('request-player-episodes');
         } else if (currentContentMode === 'live' && (!channelsData.channels || channelsData.channels.length === 0)) {
           tauriEmit('request-player-channels');
+          tauriEmit('request-player-pinned-channels');
         } else if (currentContentMode === 'movie') {
           tauriEmit('request-movie-recommendations');
         }

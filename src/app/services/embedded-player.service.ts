@@ -29,6 +29,9 @@ import { HomeDiscoveryStateService } from './home-discovery-state.service';
 import { TmdbEnrichmentService } from './tmdb-enrichment.service';
 import { PlaybackSegmentService, ResolveSegmentOptions } from './playback-segment.service';
 import { AppPreferencesService } from './app-preferences.service';
+import { FavoritesService } from './favorites.service';
+import { PinService } from './pin.service';
+import { NavTab } from '../models/navTab';
 import { Settings } from '../models/settings';
 
 export type ContentMode = 'movie' | 'episode' | 'live';
@@ -259,7 +262,11 @@ export class EmbeddedPlayerService implements OnDestroy {
   private unlistenRequestFailover?: UnlistenFn;
   private unlistenSwitchFailover?: UnlistenFn;
   private unlistenDismissFailover?: UnlistenFn;
+  private unlistenRequestPinnedChannels?: UnlistenFn;
+  private unlistenToggleChannelFavorite?: UnlistenFn;
+  private unlistenToggleChannelPin?: UnlistenFn;
   private unlistenPocEvent?: UnlistenFn;
+  private pinAndFavSubscriptions: Subscription[] = [];
 
   private triedFailoverChannelIds = new Set<number>();
   private dismissedFailoverChannelIds = new Set<number>();
@@ -306,8 +313,32 @@ export class EmbeddedPlayerService implements OnDestroy {
     private tmdbEnrichment: TmdbEnrichmentService,
     private playbackSegmentService: PlaybackSegmentService,
     private appPreferences: AppPreferencesService,
+    private favoritesService: FavoritesService,
+    private pinService: PinService,
   ) {
     this.initGlobalListeners();
+    this.pinAndFavSubscriptions.push(
+      this.pinService.pinnedItems$.subscribe(() => {
+        if (this.isPlayingEmbedded) {
+          this.emitPinnedLiveChannelIds();
+        }
+      }),
+      this.favoritesService.favoriteChanged$.subscribe((event) => {
+        const match = this.liveChannels.find((c) => Number(c.id) === Number(event.channelId));
+        if (match?.channel) {
+          match.channel.favorite = event.isFavorite;
+        }
+        if (this.currentChannel && Number(this.currentChannel.id) === Number(event.channelId)) {
+          this.currentChannel.favorite = event.isFavorite;
+        }
+        if (this.isPlayingEmbedded) {
+          emit('player-channel-favorite-updated', {
+            channelId: Number(event.channelId),
+            isFavorite: !!event.isFavorite,
+          }).catch(console.warn);
+        }
+      }),
+    );
     this.routerSubscription = this.router.events
       .pipe(filter((event) => event instanceof NavigationStart))
       .subscribe(() => {
@@ -680,11 +711,38 @@ export class EmbeddedPlayerService implements OnDestroy {
 
     // Listen for live channels request from overlay
     this.unlistenRequestChannels = await listen('request-player-channels', async () => {
+      this.emitPinnedLiveChannelIds();
       if (this.liveChannels.length === 0) {
         await this.loadLiveChannels();
       } else {
         this.emitChannelsData();
       }
+    });
+
+    this.unlistenRequestPinnedChannels = await listen('request-player-pinned-channels', () => {
+      this.emitPinnedLiveChannelIds();
+    });
+
+    this.unlistenToggleChannelFavorite = await listen('toggle-player-channel-favorite', (event: any) => {
+      const ch: Channel | undefined = event?.payload?.channel;
+      if (!ch || ch.id == null) return;
+      this.ngZone.run(() => {
+        const known = this.liveChannels.find((c) => Number(c.id) === Number(ch.id))?.channel;
+        const target: Channel = known ? { ...known, favorite: ch.favorite } : { ...ch };
+        this.favoritesService.toggleFavorite(target);
+      });
+    });
+
+    this.unlistenToggleChannelPin = await listen('toggle-player-channel-pin', (event: any) => {
+      const ch: Channel | undefined = event?.payload?.channel;
+      if (!ch || ch.id == null) return;
+      this.ngZone.run(() => {
+        const target: Channel = {
+          ...ch,
+          media_type: ch.media_type ?? MediaType.livestream,
+        };
+        this.pinService.togglePin(target, NavTab.LiveTV);
+      });
     });
 
     // Listen for channel selection from overlay
@@ -4249,6 +4307,14 @@ export class EmbeddedPlayerService implements OnDestroy {
     });
   }
 
+  private emitPinnedLiveChannelIds(): void {
+    const pinnedIds = this.pinService
+      .getPinnedChannelsForTab(NavTab.LiveTV)
+      .filter((ch) => ch.media_type !== MediaType.group && ch.id != null)
+      .map((ch) => Number(ch.id));
+    emit('player-pinned-channels-updated', { pinnedChannelIds: pinnedIds }).catch(console.warn);
+  }
+
   private resetFailoverState(): void {
     this.failoverLookupSeq++;
     this.triedFailoverChannelIds.clear();
@@ -4487,6 +4553,11 @@ export class EmbeddedPlayerService implements OnDestroy {
     if (this.unlistenRequestFailover) this.unlistenRequestFailover();
     if (this.unlistenSwitchFailover) this.unlistenSwitchFailover();
     if (this.unlistenDismissFailover) this.unlistenDismissFailover();
+    if (this.unlistenRequestPinnedChannels) this.unlistenRequestPinnedChannels();
+    if (this.unlistenToggleChannelFavorite) this.unlistenToggleChannelFavorite();
+    if (this.unlistenToggleChannelPin) this.unlistenToggleChannelPin();
     if (this.unlistenPocEvent) this.unlistenPocEvent();
+    this.pinAndFavSubscriptions.forEach((s) => s.unsubscribe());
+    this.pinAndFavSubscriptions = [];
   }
 }
