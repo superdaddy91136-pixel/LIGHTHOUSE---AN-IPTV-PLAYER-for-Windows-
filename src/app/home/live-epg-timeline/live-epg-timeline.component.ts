@@ -502,40 +502,129 @@ export class LiveEpgTimelineComponent
     }
   }
 
+  private resolveNonOverlappingPrograms(programs: EPG[]): Array<{
+    epg: EPG;
+    displayStart: number;
+    displayStop: number;
+  }> {
+    const valid = programs
+      .filter(
+        (epg) =>
+          epg &&
+          epg.stop_timestamp > epg.start_timestamp &&
+          epg.stop_timestamp > this.windowStartSec &&
+          epg.start_timestamp < this.windowEndSec,
+      )
+      .slice()
+      .sort((a, b) => {
+        if (a.start_timestamp !== b.start_timestamp) {
+          return a.start_timestamp - b.start_timestamp;
+        }
+        // Prefer the provider-flagged live show, then richer metadata
+        if (!!a.now_playing !== !!b.now_playing) {
+          return a.now_playing ? -1 : 1;
+        }
+        const aDesc = a.description?.trim().length || 0;
+        const bDesc = b.description?.trim().length || 0;
+        if (aDesc !== bDesc) return bDesc - aDesc;
+        return b.stop_timestamp - a.stop_timestamp;
+      });
+
+    const resolved: Array<{ epg: EPG; displayStart: number; displayStop: number }> = [];
+
+    for (const curr of valid) {
+      let start = curr.start_timestamp;
+      const stop = curr.stop_timestamp;
+
+      if (resolved.length === 0) {
+        resolved.push({ epg: curr, displayStart: start, displayStop: stop });
+        continue;
+      }
+
+      const prev = resolved[resolved.length - 1];
+
+      // Exact/near-identical duplicate start time (within 60s): keep the better listing
+      if (Math.abs(start - prev.displayStart) <= 60) {
+        const currBetter =
+          (!!curr.now_playing && !prev.epg.now_playing) ||
+          (!!curr.now_playing === !!prev.epg.now_playing &&
+            (curr.description?.trim().length || 0) > (prev.epg.description?.trim().length || 0));
+        if (currBetter) {
+          resolved[resolved.length - 1] = { epg: curr, displayStart: start, displayStop: stop };
+        }
+        continue;
+      }
+
+      // No overlap
+      if (start >= prev.displayStop) {
+        resolved.push({ epg: curr, displayStart: start, displayStop: stop });
+        continue;
+      }
+
+      // Partial or full overlap: honor now_playing when only one entry is flagged live
+      if (curr.now_playing && !prev.epg.now_playing) {
+        prev.displayStop = start;
+        if (prev.displayStop <= prev.displayStart) {
+          resolved.pop();
+        }
+        resolved.push({ epg: curr, displayStart: start, displayStop: stop });
+      } else if (prev.epg.now_playing && !curr.now_playing) {
+        start = prev.displayStop;
+        if (stop > start) {
+          resolved.push({ epg: curr, displayStart: start, displayStop: stop });
+        }
+      } else {
+        // Default: trim the earlier show at the next show's start so both stay legible without overlap
+        prev.displayStop = start;
+        if (prev.displayStop <= prev.displayStart) {
+          resolved.pop();
+        }
+        resolved.push({ epg: curr, displayStart: start, displayStop: stop });
+      }
+    }
+
+    return resolved;
+  }
+
   private buildBlocksForSchedule(programs: EPG[]): TimelineProgramBlock[] {
     const nowSec = Math.floor(Date.now() / 1000);
     const out: TimelineProgramBlock[] = [];
+    const normalized = this.resolveNonOverlappingPrograms(programs);
+    let minNextLeftPx = 0;
 
-    for (const epg of programs) {
-      if (epg.stop_timestamp <= this.windowStartSec || epg.start_timestamp >= this.windowEndSec) {
-        continue;
+    for (const item of normalized) {
+      const { epg, displayStart, displayStop } = item;
+      const clampedStart = Math.max(displayStart, this.windowStartSec);
+      const clampedStop = Math.min(displayStop, this.windowEndSec);
+      let leftPx = Math.round((clampedStart - this.windowStartSec) * this.pxPerSec);
+      let rightPx = Math.round((clampedStop - this.windowStartSec) * this.pxPerSec);
+      if (leftPx < minNextLeftPx) {
+        leftPx = minNextLeftPx;
       }
-      const clampedStart = Math.max(epg.start_timestamp, this.windowStartSec);
-      const clampedStop = Math.min(epg.stop_timestamp, this.windowEndSec);
-      const leftPx = Math.round((clampedStart - this.windowStartSec) * this.pxPerSec);
-      const rawWidth = Math.round((clampedStop - clampedStart) * this.pxPerSec);
+      const rawWidth = rightPx - leftPx;
       if (rawWidth < 2) continue;
+      minNextLeftPx = rightPx;
 
-      const isLive = epg.start_timestamp <= nowSec && nowSec < epg.stop_timestamp;
-      const isPast = epg.stop_timestamp <= nowSec;
-      const isFuture = epg.start_timestamp > nowSec;
+      const isLive = displayStart <= nowSec && nowSec < displayStop;
+      const isPast = displayStop <= nowSec;
+      const isFuture = displayStart > nowSec;
       let progressPct = 0;
-      if (isLive && epg.stop_timestamp > epg.start_timestamp) {
+      if (isLive && displayStop > displayStart) {
         progressPct = Math.min(
           100,
           Math.max(
             0,
-            Math.round(((nowSec - epg.start_timestamp) / (epg.stop_timestamp - epg.start_timestamp)) * 100),
+            Math.round(((nowSec - displayStart) / (displayStop - displayStart)) * 100),
           ),
         );
       }
 
-      const durationMin = Math.max(1, Math.round((epg.stop_timestamp - epg.start_timestamp) / 60));
+      const durationMin = Math.max(1, Math.round((displayStop - displayStart) / 60));
       out.push({
         epg,
         leftPx,
         widthPx: rawWidth,
-        timeLabel: `${this.formatTime(epg.start_timestamp)} – ${this.formatTime(epg.stop_timestamp)}`,
+        timeLabel: `${this.formatTime(displayStart)} – ${this.formatTime(displayStop)}`,
         durationLabel:
           durationMin >= 60
             ? `${Math.floor(durationMin / 60)}h ${durationMin % 60 > 0 ? `${durationMin % 60}m` : ''}`.trim()

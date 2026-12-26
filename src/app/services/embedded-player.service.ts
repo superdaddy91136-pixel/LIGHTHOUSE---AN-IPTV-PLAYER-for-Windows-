@@ -256,7 +256,21 @@ export class EmbeddedPlayerService implements OnDestroy {
   private unlistenPlayRecommendedMovie?: UnlistenFn;
   private unlistenRequestSegments?: UnlistenFn;
   private unlistenContextualAction?: UnlistenFn;
+  private unlistenRequestFailover?: UnlistenFn;
+  private unlistenSwitchFailover?: UnlistenFn;
+  private unlistenDismissFailover?: UnlistenFn;
   private unlistenPocEvent?: UnlistenFn;
+
+  private triedFailoverChannelIds = new Set<number>();
+  private dismissedFailoverChannelIds = new Set<number>();
+  private activeFailoverCandidate: {
+    sourceChannelId: number;
+    targetChannel: Channel;
+    label: string;
+    reason: 'error' | 'stall';
+  } | null = null;
+  private lastFailoverTargetId: number | null = null;
+  private failoverLookupSeq: number = 0;
 
   private autoReconnectEnabled: boolean = true;
   private reconnectMaxAttempts: number = 3;
@@ -385,6 +399,9 @@ export class EmbeddedPlayerService implements OnDestroy {
       isError: true,
       isReconnect: false,
     }).catch(console.warn);
+    if (this.currentChannel?.id != null) {
+      void this.resolveAndEmitFailoverCandidate(this.currentChannel, 'live', 'error');
+    }
   }
 
   private handleLiveStreamError(): void {
@@ -764,6 +781,44 @@ export class EmbeddedPlayerService implements OnDestroy {
       this.currentContextualAction = event?.payload?.action || null;
     });
 
+    // Smart failover listeners from overlay
+    this.unlistenRequestFailover = await listen('request-failover-candidate', (event: any) => {
+      const payload = event?.payload;
+      if (!this.isPlayingEmbedded || !this.currentChannel?.id) return;
+      if (payload?.channelId != null && Number(payload.channelId) !== Number(this.currentChannel.id)) {
+        return;
+      }
+      const reason: 'error' | 'stall' = payload?.reason === 'error' ? 'error' : 'stall';
+      if (this.currentMode === 'live' || this.currentMode === 'movie') {
+        void this.resolveAndEmitFailoverCandidate(this.currentChannel, this.currentMode, reason);
+      }
+    });
+
+    this.unlistenSwitchFailover = await listen('switch-to-failover-version', (event: any) => {
+      const payload = event?.payload;
+      if (!this.isPlayingEmbedded || !this.currentChannel?.id) return;
+      const candidate = this.activeFailoverCandidate;
+      if (!candidate) return;
+      if (
+        payload?.targetChannelId != null &&
+        Number(payload.targetChannelId) !== Number(candidate.targetChannel.id)
+      ) {
+        return;
+      }
+      this.ngZone.run(() => {
+        void this.executeFailoverSwitch(candidate.targetChannel);
+      });
+    });
+
+    this.unlistenDismissFailover = await listen('dismiss-failover-candidate', (event: any) => {
+      const chId = event?.payload?.channelId ?? this.currentChannel?.id;
+      if (chId != null) {
+        this.dismissedFailoverChannelIds.add(Number(chId));
+      }
+      this.activeFailoverCandidate = null;
+      emit('failover-candidate', null).catch(console.warn);
+    });
+
     // Listen for raw MPV IPC events to track playback progress outside Angular zone
     // to prevent high-frequency IPC events from triggering application-wide change detection.
     let lastProgressEmitTime = 0;
@@ -782,6 +837,9 @@ export class EmbeddedPlayerService implements OnDestroy {
               } else if (this.isPlayingEmbedded && !this.isRestartingPlayer) {
                 this.ngZone.run(() => {
                   void this.flushCurrentProgress(this.currentChannel?.id);
+                  if (this.currentMode === 'movie' && this.currentChannel?.id != null) {
+                    void this.resolveAndEmitFailoverCandidate(this.currentChannel, 'movie', 'error');
+                  }
                 });
               }
               return;
@@ -1392,6 +1450,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     }
     const exitedFullscreen = this.wasRecentlyFullscreen();
     this.cancelPendingReconnect(false);
+    this.resetFailoverState();
     this.hasHandledLiveFailureStop = false;
     void this.flushCurrentProgress();
     this.cleanupVideoResizeObserver();
@@ -1412,6 +1471,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     this.isStoppingPlayer = true;
     const exitedFullscreen = !immediateReveal && this.wasRecentlyFullscreen();
     this.cancelPendingReconnect(true);
+    this.resetFailoverState();
     this.epgRequestSeq++;
     this.clearActiveChannelEpgTimers();
     this.emitActiveChannelEpg(undefined, null, null);
@@ -4189,6 +4249,215 @@ export class EmbeddedPlayerService implements OnDestroy {
     });
   }
 
+  private resetFailoverState(): void {
+    this.failoverLookupSeq++;
+    this.triedFailoverChannelIds.clear();
+    this.dismissedFailoverChannelIds.clear();
+    this.activeFailoverCandidate = null;
+    this.lastFailoverTargetId = null;
+  }
+
+  private getQualityTierRank(name?: string | null): number {
+    const s = (name || '').toUpperCase();
+    if (/\b(4K|UHD|2160P?)\b/.test(s)) return 4;
+    if (/\b(FHD|1080P?)\b/.test(s)) return 3;
+    if (/\b(HD|720P?)\b/.test(s)) return 2;
+    if (/\b(SD|480P?|360P?)\b/.test(s)) return 1;
+    return 2;
+  }
+
+  private normalizeLiveChannelKey(name?: string | null): string {
+    return (name || '')
+      .toLowerCase()
+      .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+      .replace(/^[a-z]{2,3}\s*[:|–-]\s*/i, '')
+      .replace(/\b(4k|uhd|fhd|hd|sd|hevc|h\.?265|h\.?264|raw|50fps|60fps|25fps|30fps|multi|vip|backup|alt|low|high|1080p?|720p?|2160p?|480p?)\b/gi, ' ')
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private formatFailoverLabel(channel: Channel, fallbackLabel?: string): string {
+    if (fallbackLabel && fallbackLabel.trim()) {
+      return fallbackLabel.trim();
+    }
+    const sourceName =
+      channel.source_id != null
+        ? this.memory.Sources.get(channel.source_id)?.name
+        : undefined;
+    const raw = (channel.name || '').toUpperCase();
+    let quality = '';
+    if (/\b(4K|UHD|2160P?)\b/.test(raw)) quality = '4K';
+    else if (/\b(FHD|1080P?)\b/.test(raw)) quality = 'FHD';
+    else if (/\b(HD|720P?)\b/.test(raw)) quality = 'HD';
+    else if (/\b(SD|480P?)\b/.test(raw)) quality = 'SD';
+    const parts = [sourceName, quality].filter(Boolean);
+    return parts.length > 0 ? parts.join(' · ') : (channel.name || 'alternate version');
+  }
+
+  private pickBestFailoverCandidate(
+    current: Channel,
+    options: Array<{ channel: Channel; label: string }>,
+    reason: 'error' | 'stall',
+  ): { channel: Channel; label: string } | null {
+    const currentId = Number(current.id);
+    const currentTier = this.getQualityTierRank(current.name);
+    const filtered = options.filter((opt) => {
+      const id = opt.channel?.id;
+      if (id == null) return false;
+      const numId = Number(id);
+      return numId !== currentId && !this.triedFailoverChannelIds.has(numId);
+    });
+    if (filtered.length === 0) return null;
+
+    filtered.sort((a, b) => {
+      const aDiffSrc = a.channel.source_id !== current.source_id ? 1 : 0;
+      const bDiffSrc = b.channel.source_id !== current.source_id ? 1 : 0;
+      const aTier = this.getQualityTierRank(a.channel.name || a.label);
+      const bTier = this.getQualityTierRank(b.channel.name || b.label);
+
+      if (reason === 'stall') {
+        const aLowerOrSame = aTier <= currentTier ? 1 : 0;
+        const bLowerOrSame = bTier <= currentTier ? 1 : 0;
+        if (aLowerOrSame !== bLowerOrSame) return bLowerOrSame - aLowerOrSame;
+        if (aDiffSrc !== bDiffSrc) return bDiffSrc - aDiffSrc;
+        return aTier - bTier;
+      }
+      if (aDiffSrc !== bDiffSrc) return bDiffSrc - aDiffSrc;
+      return bTier - aTier;
+    });
+
+    return filtered[0];
+  }
+
+  private async resolveAndEmitFailoverCandidate(
+    channel: Channel,
+    mode: 'live' | 'movie',
+    reason: 'error' | 'stall',
+  ): Promise<void> {
+    if (!channel?.id) return;
+    const chId = Number(channel.id);
+    if (this.lastFailoverTargetId !== chId) {
+      // Fresh playback session for a different channel resets prior failover history
+      if (this.lastFailoverTargetId !== null) {
+        this.triedFailoverChannelIds.clear();
+        this.dismissedFailoverChannelIds.clear();
+      }
+      this.lastFailoverTargetId = null;
+    }
+    if (reason === 'stall' && this.dismissedFailoverChannelIds.has(chId)) {
+      return;
+    }
+
+    const seq = ++this.failoverLookupSeq;
+    let options: Array<{ channel: Channel; label: string }> = [];
+
+    try {
+      if (mode === 'movie') {
+        const versions = await this.versionMatching.findVersions(channel);
+        options = (versions || [])
+          .filter((v) => v?.channel?.id != null)
+          .map((v) => ({
+            channel: v.channel,
+            label: this.formatFailoverLabel(v.channel, v.badgeLabel),
+          }));
+      } else if (mode === 'live') {
+        const targetKey = this.normalizeLiveChannelKey(channel.name);
+        if (!targetKey) return;
+        const sourceIdSet = new Set<number>(Array.from(this.memory.Sources.keys()));
+        if (channel.source_id != null) sourceIdSet.add(channel.source_id);
+        const sourceIds = Array.from(sourceIdSet);
+        if (sourceIds.length === 0) return;
+        const keywords = targetKey
+          .split(' ')
+          .filter((w) => w.length > 1)
+          .sort((a, b) => b.length - a.length)
+          .slice(0, 3);
+        if (keywords.length === 0) keywords.push(targetKey);
+        const candidates = (await invoke('find_title_candidates', {
+          sourceIds,
+          mediaType: MediaType.livestream,
+          keywords,
+          hidden: false,
+        })) as Channel[];
+        options = (candidates || [])
+          .filter((c) => c?.id != null && this.normalizeLiveChannelKey(c.name) === targetKey)
+          .map((c) => ({
+            channel: c,
+            label: this.formatFailoverLabel(c),
+          }));
+      }
+    } catch (err) {
+      console.warn('Failover candidate lookup failed:', err);
+      return;
+    }
+
+    if (
+      seq !== this.failoverLookupSeq ||
+      !this.isPlayingEmbedded ||
+      Number(this.currentChannel?.id) !== chId
+    ) {
+      return;
+    }
+
+    const best = this.pickBestFailoverCandidate(channel, options, reason);
+    if (!best || best.channel.id == null) {
+      this.activeFailoverCandidate = null;
+      emit('failover-candidate', null).catch(console.warn);
+      return;
+    }
+
+    this.activeFailoverCandidate = {
+      sourceChannelId: chId,
+      targetChannel: { ...best.channel, favorite: !!channel.favorite },
+      label: best.label,
+      reason,
+    };
+
+    emit('failover-candidate', {
+      channelId: chId,
+      targetChannelId: Number(best.channel.id),
+      label: best.label,
+      reason,
+    }).catch(console.warn);
+  }
+
+  private async executeFailoverSwitch(targetChannel: Channel): Promise<void> {
+    if (!this.isPlayingEmbedded || !targetChannel?.id) return;
+    const outgoingId = this.currentChannel?.id;
+    if (outgoingId != null) {
+      this.triedFailoverChannelIds.add(Number(outgoingId));
+    }
+    this.activeFailoverCandidate = null;
+    this.lastFailoverTargetId = Number(targetChannel.id);
+    emit('failover-candidate', null).catch(console.warn);
+
+    try {
+      if (this.currentMode === 'live') {
+        await this.switchChannel(targetChannel);
+      } else if (this.currentMode === 'movie') {
+        const resumeTime = Math.floor(this.playbackProgress$.value.time || 0);
+        this.isRestartingPlayer = true;
+        await this.startPlayer(targetChannel, this.hostTarget || this.resolveVideoCanvasId(), {
+          ...this.lastPlayerOptions,
+          mode: 'movie',
+          startTime: resumeTime > 5 ? resumeTime : undefined,
+          skipHistory: false,
+        });
+      }
+    } catch (err) {
+      console.warn('Failover switch failed:', err);
+      if (this.currentMode === 'live') {
+        this.handleLiveStreamError();
+      } else {
+        const detail = typeof err === 'string' ? err : (err as any)?.message || '';
+        emit('vod-playback-error', { detail }).catch(console.warn);
+      }
+    } finally {
+      this.isRestartingPlayer = false;
+    }
+  }
+
   ngOnDestroy(): void {
     this.cancelReveal();
     this.epgRequestSeq++;
@@ -4215,6 +4484,9 @@ export class EmbeddedPlayerService implements OnDestroy {
     if (this.unlistenPlayRecommendedMovie) this.unlistenPlayRecommendedMovie();
     if (this.unlistenRequestSegments) this.unlistenRequestSegments();
     if (this.unlistenContextualAction) this.unlistenContextualAction();
+    if (this.unlistenRequestFailover) this.unlistenRequestFailover();
+    if (this.unlistenSwitchFailover) this.unlistenSwitchFailover();
+    if (this.unlistenDismissFailover) this.unlistenDismissFailover();
     if (this.unlistenPocEvent) this.unlistenPocEvent();
   }
 }

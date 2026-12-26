@@ -722,6 +722,82 @@
       border-color: #f40612;
     }
 
+    /* SMART FAILOVER PROMPT PILL */
+    .failover-banner {
+      position: absolute;
+      bottom: 126px;
+      left: 50%;
+      transform: translateX(-50%) translateY(8px);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 9px 10px 9px 15px;
+      border-radius: 9999px;
+      background: rgba(18, 20, 26, 0.90);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      z-index: 125;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.18s ease, visibility 0.18s ease, transform 0.18s ease;
+    }
+
+    .failover-banner.visible {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .failover-banner-text strong {
+      font-weight: 700;
+    }
+
+    .failover-switch-btn {
+      padding: 5px 13px;
+      border-radius: 9999px;
+      border: 1px solid var(--lh-accent);
+      background: var(--lh-accent);
+      color: var(--lh-accent-contrast);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .failover-switch-btn:hover {
+      background: var(--lh-accent-hover);
+      border-color: var(--lh-accent-hover);
+    }
+
+    .failover-dismiss-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(255, 255, 255, 0.1);
+      color: rgba(255, 255, 255, 0.85);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+
+    .failover-dismiss-btn:hover {
+      background: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+    }
+
     .sub-sync-toast-content {
       display: flex;
       flex-direction: column;
@@ -3598,9 +3674,17 @@
       <div class="vod-error-title">Playback Failed</div>
       <div class="vod-error-detail" id="vodErrorDetail">Could not play this stream. Please retry or refresh your source library.</div>
       <div class="vod-error-actions">
+        <button type="button" class="vod-error-btn primary" id="btnVodErrorSwitch" style="display: none;">Switch Version</button>
         <button type="button" class="vod-error-btn primary" id="btnVodErrorRetry">Retry</button>
         <button type="button" class="vod-error-btn" id="btnVodErrorClose">Close</button>
       </div>
+    </div>
+
+    <!-- SMART FAILOVER PROMPT PILL (STALL / LIVE ERROR) -->
+    <div class="failover-banner" id="failoverBanner" role="status" aria-live="polite">
+      <span class="failover-banner-text" id="failoverBannerText"></span>
+      <button type="button" class="failover-switch-btn" id="btnFailoverSwitch">Switch</button>
+      <button type="button" class="failover-dismiss-btn" id="btnFailoverDismiss" title="Dismiss" aria-label="Dismiss">×</button>
     </div>
 
     <!-- SCREENSHOT FEEDBACK TOAST -->
@@ -4272,9 +4356,130 @@
       const holdSpeedPill = document.getElementById('holdSpeedPill');
       const vodErrorCard = document.getElementById('vodErrorCard');
       const vodErrorDetail = document.getElementById('vodErrorDetail');
+      const btnVodErrorSwitch = document.getElementById('btnVodErrorSwitch');
       const btnVodErrorRetry = document.getElementById('btnVodErrorRetry');
       const btnVodErrorClose = document.getElementById('btnVodErrorClose');
+      const failoverBanner = document.getElementById('failoverBanner');
+      const failoverBannerText = document.getElementById('failoverBannerText');
+      const btnFailoverSwitch = document.getElementById('btnFailoverSwitch');
+      const btnFailoverDismiss = document.getElementById('btnFailoverDismiss');
       let speedToastTimer = null;
+
+      // SMART FAILOVER STATE
+      const FAILOVER_STALL_MS = 8000;
+      let failoverStallTimer = null;
+      let currentFailoverCandidate = null;
+
+      function clearFailoverStallTimer() {
+        if (failoverStallTimer) {
+          clearTimeout(failoverStallTimer);
+          failoverStallTimer = null;
+        }
+      }
+
+      function hideFailoverPrompt() {
+        currentFailoverCandidate = null;
+        if (failoverBanner) failoverBanner.classList.remove('visible');
+        if (btnVodErrorSwitch) btnVodErrorSwitch.style.display = 'none';
+        if (btnVodErrorRetry) btnVodErrorRetry.classList.add('primary');
+      }
+
+      function resetFailoverPrompt() {
+        clearFailoverStallTimer();
+        hideFailoverPrompt();
+      }
+
+      function scheduleFailoverStallCheck() {
+        clearFailoverStallTimer();
+        if (
+          isPaused ||
+          !pausedForCache ||
+          (currentContentMode !== 'live' && currentContentMode !== 'movie') ||
+          currentActiveChannelId == null
+        ) {
+          return;
+        }
+        const chId = currentActiveChannelId;
+        failoverStallTimer = setTimeout(() => {
+          failoverStallTimer = null;
+          if (
+            !isPaused &&
+            pausedForCache &&
+            currentActiveChannelId === chId &&
+            (currentContentMode === 'live' || currentContentMode === 'movie')
+          ) {
+            tauriEmit('request-failover-candidate', {
+              channelId: chId,
+              reason: 'stall',
+            });
+          }
+        }, FAILOVER_STALL_MS);
+      }
+
+      function showFailoverCandidateUI(candidate) {
+        if (!candidate || !candidate.targetChannelId) {
+          hideFailoverPrompt();
+          return;
+        }
+        currentFailoverCandidate = candidate;
+        const label = candidate.label || 'alternate version';
+        const isVodErrVisible =
+          currentContentMode === 'movie' &&
+          vodErrorCard &&
+          vodErrorCard.classList.contains('visible');
+        if (isVodErrVisible && btnVodErrorSwitch) {
+          btnVodErrorSwitch.textContent = `Switch to ${label}`;
+          btnVodErrorSwitch.style.display = '';
+          if (btnVodErrorRetry) btnVodErrorRetry.classList.remove('primary');
+          if (failoverBanner) failoverBanner.classList.remove('visible');
+          return;
+        }
+        if (failoverBanner && failoverBannerText) {
+          failoverBannerText.textContent = '';
+          const prefix = document.createTextNode(
+            candidate.reason === 'error' ? 'Stream failed — Switch to ' : 'Stream stalled — Switch to '
+          );
+          const strong = document.createElement('strong');
+          strong.textContent = label;
+          const suffix = document.createTextNode('?');
+          failoverBannerText.appendChild(prefix);
+          failoverBannerText.appendChild(strong);
+          failoverBannerText.appendChild(suffix);
+          failoverBanner.classList.add('visible');
+        }
+      }
+
+      function triggerFailoverSwitch() {
+        if (!currentFailoverCandidate) return;
+        const target = currentFailoverCandidate;
+        resetFailoverPrompt();
+        hideVodError();
+        tauriEmit('switch-to-failover-version', {
+          channelId: target.channelId,
+          targetChannelId: target.targetChannelId,
+        });
+      }
+
+      if (btnVodErrorSwitch) {
+        btnVodErrorSwitch.addEventListener('click', (e) => {
+          e.stopPropagation();
+          triggerFailoverSwitch();
+        });
+      }
+      if (btnFailoverSwitch) {
+        btnFailoverSwitch.addEventListener('click', (e) => {
+          e.stopPropagation();
+          triggerFailoverSwitch();
+        });
+      }
+      if (btnFailoverDismiss) {
+        btnFailoverDismiss.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const chId = currentFailoverCandidate?.channelId ?? currentActiveChannelId;
+          resetFailoverPrompt();
+          tauriEmit('dismiss-failover-candidate', { channelId: chId });
+        });
+      }
 
       function showVodError(reasonText) {
         if (!vodErrorCard) return;
@@ -4290,6 +4495,8 @@
 
       function hideVodError() {
         if (vodErrorCard) vodErrorCard.classList.remove('visible');
+        if (btnVodErrorSwitch) btnVodErrorSwitch.style.display = 'none';
+        if (btnVodErrorRetry) btnVodErrorRetry.classList.add('primary');
       }
 
       if (btnVodErrorRetry) {
@@ -9904,6 +10111,10 @@
         cycleAspectRatio();
       });
 
+      tauriListen('failover-candidate', (event) => {
+        showFailoverCandidateUI(event?.payload || null);
+      });
+
       tauriListen('player-speed-up', () => {
         adjustPlaybackSpeed(0.25);
       });
@@ -10657,6 +10868,10 @@
                 isPaused = !!parsed.data;
                 if (isPaused) {
                   clearRebufferState();
+                  clearFailoverStallTimer();
+                  if (currentFailoverCandidate && currentFailoverCandidate.reason === 'stall') {
+                    hideFailoverPrompt();
+                  }
                   if (holdSpeedActive || holdSpeedTimer) {
                     cancelHoldSpeed(true, false);
                     holdSpeedIgnoreRelease = true;
@@ -10744,6 +10959,14 @@
               case 'paused-for-cache':
                 pausedForCache = !!parsed.data;
                 updateRebufferUI();
+                if (pausedForCache) {
+                  scheduleFailoverStallCheck();
+                } else {
+                  clearFailoverStallTimer();
+                  if (currentFailoverCandidate && currentFailoverCandidate.reason === 'stall') {
+                    hideFailoverPrompt();
+                  }
+                }
                 break;
               case 'cache-buffering-state':
                 cacheBufferingState = typeof parsed.data === 'number' ? parsed.data : null;
@@ -11268,6 +11491,9 @@
 
         if (chId != null) {
           currentActiveChannelId = chId;
+          if (isDifferentChannel) {
+            resetFailoverPrompt();
+          }
         }
 
         if (event?.payload?.mode) {
@@ -11440,6 +11666,7 @@
         clearTimeout(aspectRatioToastTimer);
         if (aspectRatioToast) aspectRatioToast.classList.remove('visible');
         aspectRatioIndex = 0;
+        resetFailoverPrompt();
         pendingResumeTime = 0;
         hasResumedForCurrentMedia = false;
         hasAppliedSubPreferenceForCurrentMedia = false;
