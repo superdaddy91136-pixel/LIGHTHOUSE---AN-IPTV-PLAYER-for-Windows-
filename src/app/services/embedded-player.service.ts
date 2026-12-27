@@ -27,6 +27,7 @@ import { MovieDetailService } from './movie-detail.service';
 import { TvDetailService } from './tv-detail.service';
 import { HomeDiscoveryStateService } from './home-discovery-state.service';
 import { TmdbEnrichmentService } from './tmdb-enrichment.service';
+import { getTmdbStillUrl } from '../utils/tmdb-image';
 import { PlaybackSegmentService, ResolveSegmentOptions } from './playback-segment.service';
 import { AppPreferencesService } from './app-preferences.service';
 import { FavoritesService } from './favorites.service';
@@ -225,6 +226,9 @@ export class EmbeddedPlayerService implements OnDestroy {
   private currentSeasonNum: number = 1;
   private currentEpisodeNum?: number;
   private episodes: SwitcherEpisodeData[] = [];
+  private episodesLoadSeq: number = 0;
+  private inFlightSeriesLoad: { key: string; promise: Promise<void> } | null = null;
+  private inFlightSeasonLoad: { key: string; promise: Promise<void> } | null = null;
   private onSwitchEpisodeCallback?: (channel: Channel) => void | Promise<void>;
   private lastPlayerOptions?: EmbeddedPlayerOptions;
 
@@ -265,6 +269,7 @@ export class EmbeddedPlayerService implements OnDestroy {
   private unlistenRequestPinnedChannels?: UnlistenFn;
   private unlistenToggleChannelFavorite?: UnlistenFn;
   private unlistenToggleChannelPin?: UnlistenFn;
+  private unlistenToggleFolderPin?: UnlistenFn;
   private unlistenPocEvent?: UnlistenFn;
   private pinAndFavSubscriptions: Subscription[] = [];
 
@@ -577,7 +582,11 @@ export class EmbeddedPlayerService implements OnDestroy {
     // Listen for episodes request from overlay
     this.unlistenRequestEpisodes = await listen('request-player-episodes', async () => {
       if (this.currentMode === 'episode') {
-        if (this.episodes.length === 0) {
+        if (this.inFlightSeriesLoad) {
+          await this.inFlightSeriesLoad.promise.catch(console.warn);
+        } else if (this.inFlightSeasonLoad) {
+          await this.inFlightSeasonLoad.promise.catch(console.warn);
+        } else if (this.episodes.length === 0) {
           if (this.seasons.length === 0 && this.currentChannel) {
             await this.loadSeriesAndSeasons(this.currentChannel, this.currentSeasonNum);
           } else if (this.seasons.length > 0) {
@@ -740,6 +749,20 @@ export class EmbeddedPlayerService implements OnDestroy {
         const target: Channel = {
           ...ch,
           media_type: ch.media_type ?? MediaType.livestream,
+        };
+        this.pinService.togglePin(target, NavTab.LiveTV);
+      });
+    });
+
+    this.unlistenToggleFolderPin = await listen('toggle-player-folder-pin', (event: any) => {
+      const group: Channel | undefined = event?.payload?.group;
+      if (!group || group.id == null || !group.name) return;
+      this.ngZone.run(() => {
+        const target: Channel = {
+          id: Number(group.id),
+          name: group.name,
+          media_type: MediaType.group,
+          source_id: group.source_id,
         };
         this.pinService.togglePin(target, NavTab.LiveTV);
       });
@@ -1483,9 +1506,22 @@ export class EmbeddedPlayerService implements OnDestroy {
     this.lastPlayerOptions = undefined;
     this.seasons = [];
     this.episodes = [];
+    this.episodesLoadSeq++;
+    this.inFlightSeriesLoad = null;
+    this.inFlightSeasonLoad = null;
     this.onSwitchEpisodeCallback = undefined;
     this.liveChannels = [];
     this.onSwitchChannelCallback = undefined;
+    emit('embedded-player-episodes-data', {
+      reset: true,
+      seriesTitle: '',
+      seriesPoster: '',
+      seasons: [],
+      currentSeasonNum: 1,
+      currentEpisodeId: null,
+      episodes: [],
+      nextEpisode: null,
+    }).catch(console.warn);
   }
 
   private wasRecentlyFullscreen(): boolean {
@@ -1624,13 +1660,53 @@ export class EmbeddedPlayerService implements OnDestroy {
       await this.setupTauriListeners();
     }
 
+    // TV episode switcher options
+    const prevSeriesId = this.seriesChannel?.stream_id ??
+      (this.seriesChannel?.url && /^\d+$/.test(this.seriesChannel.url.trim())
+        ? parseInt(this.seriesChannel.url.trim(), 10)
+        : this.seriesChannel?.series_id ?? this.currentChannel?.series_id);
+    const incomingSeriesId = channel?.series_id ??
+      (channel?.url && /^\d+$/.test(channel.url.trim())
+        ? parseInt(channel.url.trim(), 10)
+        : undefined);
+    const incomingSeriesTitle = options?.seriesTitle ? sanitizeShowTitle(options.seriesTitle) : undefined;
+    const isDifferentSeries =
+      resolvedMode === 'episode' &&
+      !(options?.episodes && options.episodes.length > 0) &&
+      (
+        !wasAlreadyPlaying ||
+        prevIsLive ||
+        this.currentMode !== 'episode' ||
+        (prevSeriesId != null && incomingSeriesId != null && prevSeriesId !== incomingSeriesId) ||
+        (!!this.seriesTitle && !!incomingSeriesTitle && this.seriesTitle.toLowerCase() !== incomingSeriesTitle.toLowerCase())
+      );
+
+    if (isDifferentSeries) {
+      this.seriesChannel = undefined;
+      this.seriesTitle = undefined;
+      this.seasons = [];
+      this.episodes = [];
+      this.episodesLoadSeq++;
+      this.inFlightSeriesLoad = null;
+      this.inFlightSeasonLoad = null;
+      emit('embedded-player-episodes-data', {
+        reset: true,
+        seriesTitle: '',
+        seriesPoster: '',
+        seasons: [],
+        currentSeasonNum: options?.currentSeasonNum || 1,
+        currentEpisodeId: channel?.id ?? null,
+        episodes: [],
+        nextEpisode: null,
+      }).catch(console.warn);
+    }
+
     this.currentChannel = channel;
     this.currentMode = resolvedMode;
 
-    // TV episode switcher options
     if (options?.seriesChannel) this.seriesChannel = options.seriesChannel;
-    if (options?.seriesTitle) {
-      this.seriesTitle = sanitizeShowTitle(options.seriesTitle);
+    if (incomingSeriesTitle) {
+      this.seriesTitle = incomingSeriesTitle;
     } else if (this.currentMode === 'episode' && !this.seriesTitle) {
       this.seriesTitle = this.extractSeriesTitle(channel);
     }
@@ -2345,79 +2421,160 @@ export class EmbeddedPlayerService implements OnDestroy {
     }, 150);
   }
 
-  public async loadEpisodesForSeason(seasonId: number, seasonNum: number): Promise<void> {
+  public async loadEpisodesForSeason(
+    seasonId: number,
+    seasonNum: number,
+    expectedSeq?: number,
+  ): Promise<void> {
     const seriesChannel = this.seriesChannel || this.currentChannel;
     if (!seriesChannel) return;
-    try {
-      const seriesId =
-        seriesChannel.series_id ||
-        (seriesChannel.url && /^\d+$/.test(seriesChannel.url.trim())
-          ? parseInt(seriesChannel.url.trim(), 10)
-          : seriesChannel.id);
-      const sourceIds = seriesChannel.source_id
-        ? [seriesChannel.source_id]
-        : Array.from(this.memory.Sources.keys());
+    const seriesId =
+      this.currentChannel?.series_id ||
+      seriesChannel.series_id ||
+      seriesChannel.stream_id ||
+      (seriesChannel.url && /^\d+$/.test(seriesChannel.url.trim())
+        ? parseInt(seriesChannel.url.trim(), 10)
+        : seriesChannel.id);
+    const sourceIds = seriesChannel.source_id
+      ? [seriesChannel.source_id]
+      : Array.from(this.memory.Sources.keys());
+    const loadKey = `${sourceIds.join(',')}:${seriesId}:${seasonId}:${seasonNum}`;
+    if (this.inFlightSeasonLoad?.key === loadKey) {
+      return this.inFlightSeasonLoad.promise;
+    }
+    const seq = expectedSeq ?? ++this.episodesLoadSeq;
 
-      const filters = {
-        source_ids: sourceIds,
-        series_id: seriesId,
-        season: seasonId,
-        media_types: [MediaType.movie],
-        view_type: ViewMode.All,
-        use_keywords: false,
-        page: 1,
-        sort: SortType.alphabeticalAscending,
-      };
-
-      const episodeChannels = (await invoke('search', { filters })) as Channel[];
-      if (episodeChannels && episodeChannels.length > 0) {
-        const epIds = episodeChannels.map((c) => c.id).filter((id): id is number => id != null);
-        const dbByChId = new Map<number, WatchProgressRecord>();
-        if (epIds.length > 0) {
-          try {
-            const batch = await this.invokeIpc<WatchProgressRecord[]>(
-              'get_watch_progress_batch',
-              { channelIds: epIds },
-            );
-            if (Array.isArray(batch) && batch.length > 0) {
-              this.seedCachedProgressRecords(batch);
-              for (const rec of batch) {
-                if (rec.channel_id != null) {
-                  dbByChId.set(rec.channel_id, rec);
-                }
-              }
-            }
-          } catch {}
+    const run = async (): Promise<void> => {
+      try {
+        const episodeChannels: Channel[] = [];
+        const pageSize = 36;
+        for (let page = 1; page <= 20; page++) {
+          const filters = {
+            source_ids: sourceIds,
+            series_id: seriesId,
+            season: seasonId,
+            media_types: [MediaType.movie],
+            view_type: ViewMode.All,
+            use_keywords: false,
+            page,
+            sort: SortType.alphabeticalAscending,
+          };
+          const batch = (await invoke('search', { filters })) as Channel[];
+          if (seq !== this.episodesLoadSeq) return;
+          if (!Array.isArray(batch) || batch.length === 0) break;
+          episodeChannels.push(...batch);
+          if (batch.length < pageSize) break;
         }
 
-        this.currentSeasonNum = seasonNum;
-        this.episodes = episodeChannels.map((ch, idx) => {
-          const epNum = ch.episode_num ?? (idx + 1);
-          const dbRec = ch.id != null ? dbByChId.get(ch.id) : undefined;
-          const isWatchedFromDb = Boolean(
-            dbRec &&
-              (dbRec.completed ||
-                dbRec.position_sec > 0 ||
-                dbRec.progress_percent > 0 ||
-                dbRec.last_watched > 0),
-          );
+        if (episodeChannels.length > 0) {
+          const epIds = episodeChannels.map((c) => c.id).filter((id): id is number => id != null);
+          const dbByChId = new Map<number, WatchProgressRecord>();
+          if (epIds.length > 0) {
+            try {
+              const batch = await this.invokeIpc<WatchProgressRecord[]>(
+                'get_watch_progress_batch',
+                { channelIds: epIds },
+              );
+              if (seq !== this.episodesLoadSeq) return;
+              if (Array.isArray(batch) && batch.length > 0) {
+                this.seedCachedProgressRecords(batch);
+                for (const rec of batch) {
+                  if (rec.channel_id != null) {
+                    dbByChId.set(rec.channel_id, rec);
+                  }
+                }
+              }
+            } catch {}
+          }
+
+          if (seq !== this.episodesLoadSeq) return;
+          this.currentSeasonNum = seasonNum;
+          this.episodes = episodeChannels.map((ch, idx) => {
+            const epNum = ch.episode_num ?? this.extractEpisodeNumber(ch.name, idx + 1);
+            const dbRec = ch.id != null ? dbByChId.get(ch.id) : undefined;
+            const isWatchedFromDb = Boolean(
+              dbRec &&
+                (dbRec.completed ||
+                  dbRec.position_sec > 0 ||
+                  dbRec.progress_percent > 0 ||
+                  dbRec.last_watched > 0),
+            );
+            return {
+              id: ch.id!,
+              channel: ch,
+              episodeNum: epNum,
+              seasonNum: seasonNum,
+              title: sanitizeEpisodeTitle(ch.name, this.seriesTitle, epNum, seasonNum) || `Episode ${epNum}`,
+              stillUrl: ch.image,
+              isWatched: isWatchedFromDb || (ch as any).last_watched != null,
+              isCurrent: ch.id === this.currentChannel?.id,
+            };
+          });
+          this.episodes.sort((a, b) => {
+            if (a.episodeNum !== b.episodeNum) return a.episodeNum - b.episodeNum;
+            return a.title.localeCompare(b.title, undefined, { numeric: true });
+          });
+          this.emitEpisodesData();
+          void this.enrichLoadedEpisodesWithTmdb(seq, seasonNum);
+        } else if (this.episodes.length > 0) {
+          this.emitEpisodesData();
+        }
+      } catch (e) {
+        console.warn('Failed to load episodes for season in embedded player:', e);
+      } finally {
+        if (this.inFlightSeasonLoad?.key === loadKey) {
+          this.inFlightSeasonLoad = null;
+        }
+      }
+    };
+
+    const promise = run();
+    this.inFlightSeasonLoad = { key: loadKey, promise };
+    return promise;
+  }
+
+  private async enrichLoadedEpisodesWithTmdb(seq: number, seasonNum: number): Promise<void> {
+    if (!this.seriesChannel || this.seriesChannel.season_id != null) return;
+    try {
+      const cached = this.tmdbEnrichment.getEnrichmentSync(this.seriesChannel);
+      const enrichment = cached?.tmdbId
+        ? cached
+        : await this.tmdbEnrichment.getEnrichment(this.seriesChannel, true, 'high');
+      if (seq !== this.episodesLoadSeq || this.currentSeasonNum !== seasonNum) return;
+      const tmdbId = enrichment?.tmdbId;
+      if (!tmdbId) return;
+
+      const tmdbSeason = await this.tmdbEnrichment.getSeasonDetails(tmdbId, seasonNum);
+      if (seq !== this.episodesLoadSeq || this.currentSeasonNum !== seasonNum) return;
+      if (!tmdbSeason?.episodes?.length || this.episodes.length === 0) return;
+
+      const tmdbByEpNum = new Map(tmdbSeason.episodes.map((ep) => [ep.episodeNumber, ep]));
+      let changed = false;
+      this.episodes = this.episodes.map((ep) => {
+        const tmdbEp = tmdbByEpNum.get(ep.episodeNum);
+        if (!tmdbEp) return ep;
+        const nextTitle = tmdbEp.name
+          ? sanitizeEpisodeTitle(tmdbEp.name, this.seriesTitle, ep.episodeNum, seasonNum) || tmdbEp.name
+          : ep.title;
+        const nextStillUrl = tmdbEp.stillPath
+          ? getTmdbStillUrl(tmdbEp.stillPath, 'original')
+          : ep.stillUrl;
+        if (nextTitle !== ep.title || nextStillUrl !== ep.stillUrl) {
+          changed = true;
           return {
-            id: ch.id!,
-            channel: ch,
-            episodeNum: epNum,
-            seasonNum: seasonNum,
-            title: sanitizeEpisodeTitle(ch.name, this.seriesTitle, epNum, seasonNum) || `Episode ${epNum}`,
-            stillUrl: ch.image,
-            isWatched: isWatchedFromDb || (ch as any).last_watched != null,
-            isCurrent: ch.id === this.currentChannel?.id,
+            ...ep,
+            title: nextTitle,
+            stillUrl: nextStillUrl,
+            isCurrent: ep.id === this.currentChannel?.id,
           };
-        });
-        this.emitEpisodesData();
-      } else if (this.episodes.length > 0) {
+        }
+        return ep;
+      });
+      if (changed) {
         this.emitEpisodesData();
       }
     } catch (e) {
-      console.warn('Failed to load episodes for season in embedded player:', e);
+      console.warn('Failed to enrich embedded player episodes with TMDB metadata:', e);
     }
   }
 
@@ -2501,68 +2658,101 @@ export class EmbeddedPlayerService implements OnDestroy {
   }
 
   public async loadSeriesAndSeasons(channel: Channel, targetSeasonNum: number): Promise<void> {
-    try {
-      const seriesId = channel.series_id || (channel.url && /^\d+$/.test(channel.url.trim()) ? parseInt(channel.url.trim(), 10) : undefined);
-      if (!seriesId) return;
-
-      if (!this.seriesTitle || !this.seriesChannel) {
-        if (!this.seriesTitle) {
-          this.seriesTitle = this.extractSeriesTitle(channel);
-        }
-        try {
-          const sourceIds = channel.source_id
-            ? [channel.source_id]
-            : Array.from(this.memory.Sources.keys());
-          const seriesList = (await invoke('search', {
-            filters: {
-              source_ids: sourceIds,
-              series_id: undefined,
-              media_types: [MediaType.serie],
-              view_type: ViewMode.All,
-              use_keywords: false,
-              query: String(seriesId),
-              page: 1,
-              sort: SortType.alphabeticalAscending,
-            },
-          })) as Channel[];
-          const matchedSeries = seriesList.find((s) => s.url === String(seriesId) || s.id === seriesId);
-          if (matchedSeries) {
-            this.seriesChannel = matchedSeries;
-            this.seriesTitle = sanitizeShowTitle(matchedSeries.name || '') || this.seriesTitle;
-          }
-        } catch {}
-      }
-
-      const sourceIds = channel.source_id
-        ? [channel.source_id]
-        : Array.from(this.memory.Sources.keys());
-      const filters = {
-        source_ids: sourceIds,
-        series_id: seriesId,
-        media_types: [MediaType.serie],
-        view_type: ViewMode.All,
-        use_keywords: false,
-        page: 1,
-        sort: SortType.alphabeticalAscending,
-      };
-      const seasonChannels = (await invoke('search', { filters })) as Channel[];
-      if (seasonChannels && seasonChannels.length > 0) {
-        this.seasons = seasonChannels.map((s, idx) => {
-          const sMatch = s.name?.match(/(\d+)/);
-          return {
-            id: s.id!,
-            seasonNum: sMatch ? parseInt(sMatch[1], 10) : idx + 1,
-            name: s.name || `Season ${idx + 1}`,
-          };
-        });
-        const targetSeason = this.seasons.find((s) => s.seasonNum === targetSeasonNum) || this.seasons[0];
-        if (targetSeason) {
-          await this.loadEpisodesForSeason(targetSeason.id, targetSeason.seasonNum);
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to load series and seasons in embedded player:', e);
+    const seriesId = channel.series_id || (channel.url && /^\d+$/.test(channel.url.trim()) ? parseInt(channel.url.trim(), 10) : undefined);
+    if (!seriesId) return;
+    const loadKey = `${channel.source_id ?? ''}:${seriesId}:${targetSeasonNum}`;
+    if (this.inFlightSeriesLoad?.key === loadKey) {
+      return this.inFlightSeriesLoad.promise;
     }
+    const loadSeq = ++this.episodesLoadSeq;
+
+    const run = async (): Promise<void> => {
+      try {
+        const extractedTitle = this.extractSeriesTitle(channel);
+        if (!this.seriesTitle) {
+          this.seriesTitle = extractedTitle;
+        }
+        const sourceIds = channel.source_id
+          ? [channel.source_id]
+          : Array.from(this.memory.Sources.keys());
+
+        if (!this.seriesChannel || this.seriesChannel.season_id != null || this.seriesChannel.series_id != null) {
+          const lookupTitle = sanitizeShowTitle(this.seriesTitle || extractedTitle || '').trim();
+          if (lookupTitle) {
+            try {
+              const seriesList = (await invoke('search', {
+                filters: {
+                  source_ids: sourceIds,
+                  series_id: undefined,
+                  media_types: [MediaType.serie],
+                  view_type: ViewMode.All,
+                  use_keywords: false,
+                  query: lookupTitle,
+                  page: 1,
+                  sort: SortType.alphabeticalAscending,
+                },
+              })) as Channel[];
+              if (loadSeq !== this.episodesLoadSeq) return;
+              const sidStr = String(seriesId);
+              const normTarget = lookupTitle.toLowerCase();
+              const isSeriesIdMatch = (s: Channel) =>
+                s.stream_id === seriesId || s.url === sidStr || s.id === seriesId;
+              const matchedSeries =
+                seriesList.find((s) => channel.source_id != null && s.source_id === channel.source_id && isSeriesIdMatch(s)) ||
+                seriesList.find(isSeriesIdMatch) ||
+                (() => {
+                  const titleMatches = seriesList.filter(
+                    (s) =>
+                      (channel.source_id == null || s.source_id === channel.source_id) &&
+                      sanitizeShowTitle(s.name || '').trim().toLowerCase() === normTarget,
+                  );
+                  return titleMatches.length === 1 ? titleMatches[0] : undefined;
+                })();
+              if (matchedSeries) {
+                this.seriesChannel = matchedSeries;
+                this.seriesTitle = sanitizeShowTitle(matchedSeries.name || '') || this.seriesTitle;
+              }
+            } catch {}
+          }
+        }
+
+        const filters = {
+          source_ids: sourceIds,
+          series_id: seriesId,
+          media_types: [MediaType.serie],
+          view_type: ViewMode.All,
+          use_keywords: false,
+          page: 1,
+          sort: SortType.alphabeticalAscending,
+        };
+        const seasonChannels = (await invoke('search', { filters })) as Channel[];
+        if (loadSeq !== this.episodesLoadSeq) return;
+        if (seasonChannels && seasonChannels.length > 0) {
+          this.seasons = seasonChannels.map((s, idx) => {
+            const sMatch = s.name?.match(/(\d+)/);
+            return {
+              id: s.id!,
+              seasonNum: sMatch ? parseInt(sMatch[1], 10) : idx + 1,
+              name: s.name || `Season ${idx + 1}`,
+            };
+          });
+          const targetSeason = this.seasons.find((s) => s.seasonNum === targetSeasonNum) || this.seasons[0];
+          if (targetSeason) {
+            await this.loadEpisodesForSeason(targetSeason.id, targetSeason.seasonNum, loadSeq);
+          }
+        }
+      } catch (e) {
+        console.warn('Failed to load series and seasons in embedded player:', e);
+      } finally {
+        if (this.inFlightSeriesLoad?.key === loadKey) {
+          this.inFlightSeriesLoad = null;
+        }
+      }
+    };
+
+    const promise = run();
+    this.inFlightSeriesLoad = { key: loadKey, promise };
+    return promise;
   }
 
   public async loadLiveChannels(): Promise<void> {
@@ -4308,11 +4498,22 @@ export class EmbeddedPlayerService implements OnDestroy {
   }
 
   private emitPinnedLiveChannelIds(): void {
-    const pinnedIds = this.pinService
-      .getPinnedChannelsForTab(NavTab.LiveTV)
+    const pinnedItems = this.pinService.getPinnedChannelsForTab(NavTab.LiveTV);
+    const pinnedIds = pinnedItems
       .filter((ch) => ch.media_type !== MediaType.group && ch.id != null)
       .map((ch) => Number(ch.id));
-    emit('player-pinned-channels-updated', { pinnedChannelIds: pinnedIds }).catch(console.warn);
+    const pinnedFolders = pinnedItems.filter((ch) => ch.media_type === MediaType.group);
+    const pinnedFolderIds = pinnedFolders
+      .filter((ch) => ch.id != null)
+      .map((ch) => Number(ch.id));
+    const pinnedFolderNames = pinnedFolders
+      .map((ch) => (ch.name || '').trim().toLowerCase())
+      .filter((name) => name.length > 0);
+    emit('player-pinned-channels-updated', {
+      pinnedChannelIds: pinnedIds,
+      pinnedFolderIds,
+      pinnedFolderNames,
+    }).catch(console.warn);
   }
 
   private resetFailoverState(): void {
@@ -4556,6 +4757,7 @@ export class EmbeddedPlayerService implements OnDestroy {
     if (this.unlistenRequestPinnedChannels) this.unlistenRequestPinnedChannels();
     if (this.unlistenToggleChannelFavorite) this.unlistenToggleChannelFavorite();
     if (this.unlistenToggleChannelPin) this.unlistenToggleChannelPin();
+    if (this.unlistenToggleFolderPin) this.unlistenToggleFolderPin();
     if (this.unlistenPocEvent) this.unlistenPocEvent();
     this.pinAndFavSubscriptions.forEach((s) => s.unsubscribe());
     this.pinAndFavSubscriptions = [];

@@ -1,8 +1,9 @@
-import { Injectable, NgZone, OnDestroy } from '@angular/core';
+import { Injectable, NgZone, OnDestroy, Optional } from '@angular/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
-import { Subject } from 'rxjs';
+import { Subject, Subscription, distinctUntilChanged, skip } from 'rxjs';
 import { Channel } from '../models/channel';
 import { DiscoveryRow, HeroItem } from '../models/discovery';
+import { TmdbConfigService } from './tmdb-config.service';
 
 export type DiscoveryPipelineStatus = 'idle' | 'loading' | 'success' | 'refreshing' | 'error';
 
@@ -58,6 +59,7 @@ export class HomeDiscoveryStateService {
 
   private unlistenSourceRefreshComplete?: UnlistenFn;
   private unlistenSourceDeleted?: UnlistenFn;
+  private tmdbConfigSub?: Subscription;
 
   /** Five-minute freshness TTL for the Home discovery snapshot. */
   public readonly CACHE_TTL_MS = 5 * 60 * 1000;
@@ -80,14 +82,35 @@ export class HomeDiscoveryStateService {
   private currentRunId: number = 0;
   private lastSourceKey: string = '';
 
-  constructor(private ngZone: NgZone) {
+  constructor(
+    private ngZone: NgZone,
+    @Optional() private tmdbConfig?: TmdbConfigService,
+  ) {
     this.hydrateFromStorage();
     this.setupSourceEventListeners();
+    this.setupTmdbConfigListener();
   }
 
   ngOnDestroy(): void {
     this.unlistenSourceRefreshComplete?.();
     this.unlistenSourceDeleted?.();
+    this.tmdbConfigSub?.unsubscribe();
+  }
+
+  private setupTmdbConfigListener(): void {
+    if (!this.tmdbConfig) return;
+    this.tmdbConfigSub = this.tmdbConfig.config$
+      .pipe(
+        distinctUntilChanged(
+          (a, b) => a.enabled === b.enabled && (a.token || '').trim() === (b.token || '').trim(),
+        ),
+        skip(1),
+      )
+      .subscribe(() => {
+        this.ngZone.run(() => {
+          this.clearCache();
+        });
+      });
   }
 
   private setupSourceEventListeners(): void {
@@ -340,7 +363,8 @@ export class HomeDiscoveryStateService {
     heroPool: HeroItem[],
     recommended: Channel[],
     movies: Channel[],
-    series: Channel[]
+    series: Channel[],
+    partial: boolean = false
   ): void {
     this.snapshot = {
       snapshotVersion: HOME_DISCOVERY_SNAPSHOT_VERSION,
@@ -351,7 +375,7 @@ export class HomeDiscoveryStateService {
       allRecommended: [...recommended],
       allLoadedMovies: [...movies],
       allLoadedSeries: [...series],
-      timestamp: Date.now(),
+      timestamp: partial ? 0 : Date.now(),
       status: 'success',
     };
     this.persistSnapshot();
@@ -436,6 +460,12 @@ export class HomeDiscoveryStateService {
 
   public setInFlightPipeline(promise: Promise<void> | null): void {
     this.inFlightPipelinePromise = promise;
+  }
+
+  public clearInFlightPipelineIfRun(runId: number): void {
+    if (this.currentRunId === runId) {
+      this.inFlightPipelinePromise = null;
+    }
   }
 
   public startNewRun(): number {

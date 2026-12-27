@@ -2917,9 +2917,47 @@
 
     .folder-name {
       flex: 1;
+      min-width: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .folder-pin-btn {
+      width: 22px;
+      height: 22px;
+      flex-shrink: 0;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.5);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      opacity: 0;
+      transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .folder-item:hover .folder-pin-btn,
+    .folder-item.kb-focused .folder-pin-btn,
+    .folder-item:focus-within .folder-pin-btn {
+      opacity: 0.9;
+    }
+
+    .folder-pin-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(255, 255, 255, 0.18);
+      color: #ffffff;
+      opacity: 1;
+    }
+
+    .folder-pin-btn.is-pinned {
+      opacity: 1;
+      color: #60a5fa;
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(59, 130, 246, 0.35);
     }
 
     .channels-list {
@@ -4323,11 +4361,13 @@
       // EPISODES & CHANNELS STATE
       let episodesData = {
         seriesTitle: '',
+        seriesPoster: '',
         seasons: [],
         currentSeasonNum: 1,
         currentEpisodeId: null,
         episodes: []
       };
+      let lastRenderedEpisodesScrollKey = '';
 
       let channelsData = {
         currentChannelId: null,
@@ -4368,6 +4408,8 @@
         matchingFolders: [],
         matchingChannels: [],
         pinnedChannelIds: new Set(),
+        pinnedFolderIds: new Set(),
+        pinnedFolderNames: new Set(),
       };
 
       // NERD STATS (TECHNICAL DETAILS) STATE
@@ -7282,6 +7324,10 @@
         }
 
         // Render Episode Cards
+        const prevScrollTop = episodeListContainer.scrollTop;
+        const renderScrollKey = `${curSeasonNum}:${episodesData.currentEpisodeId ?? currentActiveChannelId ?? ''}:${(episodesData.episodes || []).map((e) => e.id).join(',')}`;
+        const shouldAutoScroll = renderScrollKey !== lastRenderedEpisodesScrollKey;
+        lastRenderedEpisodesScrollKey = renderScrollKey;
         episodeListContainer.innerHTML = '';
         if (!episodesData.episodes || episodesData.episodes.length === 0) {
           const empty = document.createElement('div');
@@ -7338,12 +7384,17 @@
           episodeListContainer.appendChild(card);
         });
 
-        // Auto-scroll to the currently playing episode card
-        const currentCard = episodeListContainer.querySelector('.episode-card.current');
-        if (currentCard) {
-          requestAnimationFrame(() => {
-            currentCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          });
+        // Auto-scroll to the currently playing episode card only when list/selection changes;
+        // preserve scroll position on metadata refreshes (e.g. TMDB titles/thumbnails arriving).
+        if (shouldAutoScroll) {
+          const currentCard = episodeListContainer.querySelector('.episode-card.current');
+          if (currentCard) {
+            requestAnimationFrame(() => {
+              currentCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            });
+          }
+        } else {
+          episodeListContainer.scrollTop = prevScrollTop;
         }
 
         updateNextEpisodeBtnState();
@@ -8746,9 +8797,11 @@
 
         foldersToRender.forEach((group) => {
           const isSelected = channelSwitcherState.selectedFolderId === group.id;
+          const isFolderPinned = isFolderPinnedInSwitcher(group);
           const item = document.createElement('div');
           item.className = `folder-item ${isSelected ? 'active' : ''}`;
           item.dataset.groupId = String(group.id);
+          item.dataset.groupName = String(group.name || '').trim().toLowerCase();
           item.tabIndex = 0;
           item.setAttribute('role', 'option');
           item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
@@ -8757,7 +8810,37 @@
               <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
             </svg>
             <span class="folder-name">${escapeHtml(group.name)}</span>
+            <button type="button" class="folder-pin-btn ${isFolderPinned ? 'is-pinned' : ''}" title="${isFolderPinned ? 'Unpin folder' : 'Pin folder'}" aria-label="${isFolderPinned ? 'Unpin folder' : 'Pin folder'}" aria-pressed="${isFolderPinned ? 'true' : 'false'}">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12Z"/>
+              </svg>
+            </button>
           `;
+          const pinBtn = item.querySelector('.folder-pin-btn');
+          if (pinBtn) {
+            pinBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              const numId = Number(group.id);
+              const normName = String(group.name || '').trim().toLowerCase();
+              const currentlyPinned = isFolderPinnedInSwitcher(group);
+              if (currentlyPinned) {
+                channelSwitcherState.pinnedFolderIds.delete(numId);
+                if (normName) channelSwitcherState.pinnedFolderNames.delete(normName);
+              } else {
+                if (Number.isFinite(numId)) channelSwitcherState.pinnedFolderIds.add(numId);
+                if (normName) channelSwitcherState.pinnedFolderNames.add(normName);
+              }
+              syncFolderPinButtonState(item, group);
+              tauriEmit('toggle-player-folder-pin', {
+                group: {
+                  id: group.id,
+                  name: group.name,
+                  source_id: group.source_id,
+                },
+              });
+            });
+          }
           item.addEventListener('click', (e) => {
             e.stopPropagation();
             if (channelSwitcherState.isSearching) {
@@ -8870,6 +8953,36 @@
         } finally {
           channelSwitcherState.channelsLoading = false;
         }
+      }
+
+      function isFolderPinnedInSwitcher(group) {
+        if (!group) return false;
+        const numId = Number(group.id);
+        if (Number.isFinite(numId) && channelSwitcherState.pinnedFolderIds.has(numId)) {
+          return true;
+        }
+        const normName = String(group.name || '').trim().toLowerCase();
+        return !!normName && channelSwitcherState.pinnedFolderNames.has(normName);
+      }
+
+      function syncFolderPinButtonState(item, group) {
+        const pinBtn = item ? item.querySelector('.folder-pin-btn') : null;
+        if (!pinBtn) return;
+        const pinned = isFolderPinnedInSwitcher(group);
+        pinBtn.classList.toggle('is-pinned', pinned);
+        pinBtn.title = pinned ? 'Unpin folder' : 'Pin folder';
+        pinBtn.setAttribute('aria-label', pinBtn.title);
+        pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+      }
+
+      function syncAllVisibleFolderPinStates() {
+        if (!foldersListContainer) return;
+        foldersListContainer.querySelectorAll('.folder-item').forEach((item) => {
+          const gid = item.dataset.groupId;
+          const gname = item.dataset.groupName || '';
+          if (!gid || gid === 'all' || gid === VIRTUAL_FOLDER_FAVORITES || gid === VIRTUAL_FOLDER_RECENT) return;
+          syncFolderPinButtonState(item, { id: Number(gid), name: gname });
+        });
       }
 
       function isChannelPinnedInSwitcher(channelId) {
@@ -10286,7 +10399,18 @@
           ? event.payload.pinnedChannelIds
           : [];
         channelSwitcherState.pinnedChannelIds = new Set(ids.map((id) => Number(id)));
+        const folderIds = Array.isArray(event?.payload?.pinnedFolderIds)
+          ? event.payload.pinnedFolderIds
+          : [];
+        channelSwitcherState.pinnedFolderIds = new Set(folderIds.map((id) => Number(id)));
+        const folderNames = Array.isArray(event?.payload?.pinnedFolderNames)
+          ? event.payload.pinnedFolderNames
+          : [];
+        channelSwitcherState.pinnedFolderNames = new Set(
+          folderNames.map((name) => String(name || '').trim().toLowerCase()).filter(Boolean)
+        );
         syncAllVisibleChannelPinStates();
+        syncAllVisibleFolderPinStates();
       });
 
       tauriListen('player-channel-favorite-updated', (event) => {
@@ -11490,24 +11614,44 @@
 
       tauriListen('embedded-player-episodes-data', (event) => {
         if (event?.payload) {
+          if (event.payload.reset) {
+            episodesData = {
+              seriesTitle: '',
+              seriesPoster: '',
+              seasons: [],
+              currentSeasonNum: 1,
+              currentEpisodeId: null,
+              episodes: []
+            };
+            lastRenderedEpisodesScrollKey = '';
+            upNextState.nextEpisode = null;
+            updateNextEpisodeBtnState();
+            renderEpisodes();
+            return;
+          }
           if (event.payload.currentEpisodeId != null) {
             currentActiveChannelId = event.payload.currentEpisodeId;
           }
           const incomingSeasonNum = event.payload.currentSeasonNum != null
             ? Number(event.payload.currentSeasonNum)
             : (episodesData.currentSeasonNum || 1);
+          const incomingTitle = (event.payload.seriesTitle || '').trim();
+          const prevTitle = (episodesData.seriesTitle || '').trim();
+          const isDifferentSeries = Boolean(
+            incomingTitle && prevTitle && incomingTitle.toLowerCase() !== prevTitle.toLowerCase()
+          );
           const hasIncomingEpisodes = Array.isArray(event.payload.episodes) && event.payload.episodes.length > 0;
-          const keepExisting = !hasIncomingEpisodes && episodesData.episodes && episodesData.episodes.length > 0 &&
+          const keepExisting = !isDifferentSeries && !hasIncomingEpisodes && episodesData.episodes && episodesData.episodes.length > 0 &&
             (incomingSeasonNum === episodesData.currentSeasonNum || !event.payload.episodes);
 
           episodesData = {
-            seriesTitle: event.payload.seriesTitle || episodesData.seriesTitle || '',
-            seriesPoster: event.payload.seriesPoster || episodesData.seriesPoster || '',
+            seriesTitle: event.payload.seriesTitle || (isDifferentSeries ? '' : episodesData.seriesTitle) || '',
+            seriesPoster: event.payload.seriesPoster || (isDifferentSeries ? '' : episodesData.seriesPoster) || '',
             seasons: (Array.isArray(event.payload.seasons) && event.payload.seasons.length > 0)
               ? event.payload.seasons
-              : (episodesData.seasons || []),
+              : (isDifferentSeries ? [] : (episodesData.seasons || [])),
             currentSeasonNum: incomingSeasonNum,
-            currentEpisodeId: event.payload.currentEpisodeId ?? episodesData.currentEpisodeId,
+            currentEpisodeId: event.payload.currentEpisodeId ?? (isDifferentSeries ? null : episodesData.currentEpisodeId),
             episodes: keepExisting ? episodesData.episodes : (event.payload.episodes || [])
           };
           if (event.payload.nextEpisode !== undefined) {

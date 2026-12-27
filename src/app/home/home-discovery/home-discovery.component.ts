@@ -16,7 +16,7 @@ import {
 } from "@angular/core";
 import { invoke } from "@tauri-apps/api/core";
 import { ToastrService } from "ngx-toastr";
-import { Subscription, debounceTime, tap } from "rxjs";
+import { Subscription, debounceTime, distinctUntilChanged, skip, tap } from "rxjs";
 import { MemoryService } from "../../memory.service";
 import { Channel } from "../../models/channel";
 import { DiscoveryRow, HeroItem } from "../../models/discovery";
@@ -379,7 +379,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   // Concurrency limiter for SQLite searches to prevent thrashing Rusqlite/IPC
   private dbSearchConcurrency = 0;
-  private readonly MAX_CONCURRENT_DB_SEARCHES = 2;
+  private readonly MAX_CONCURRENT_DB_SEARCHES = 4;
   private dbSearchQueue: (() => void)[] = [];
 
   // Fast in-memory catalog index to turn candidate searches into instant O(1) lookups
@@ -475,7 +475,22 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private getOrStartHeroTmdbDiscovery(): Promise<HeroTmdbBuckets> {
     if (!this.heroDiscoveryPromise) {
-      this.heroDiscoveryPromise = this.loadHeroTmdbDiscovery();
+      const promise = this.loadHeroTmdbDiscovery().then((buckets) => {
+        const hasAny =
+          buckets.topRatedMovies.length > 0 ||
+          buckets.topRatedTv.length > 0 ||
+          buckets.indianMovies.length > 0 ||
+          buckets.indianTv.length > 0 ||
+          buckets.koreanMovies.length > 0 ||
+          buckets.koreanTv.length > 0 ||
+          buckets.trendingMovies.length > 0 ||
+          buckets.trendingTv.length > 0;
+        if (!hasAny && this.heroDiscoveryPromise === promise) {
+          this.heroDiscoveryPromise = undefined;
+        }
+        return buckets;
+      });
+      this.heroDiscoveryPromise = promise;
     }
     return this.heroDiscoveryPromise;
   }
@@ -485,7 +500,13 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     favorites: Channel[]
   ): Promise<{ items: { item: any; isTv: boolean; fromSeed: boolean }[]; userGenreSet: Set<string> }> {
     if (!this.personalizedDiscoveryPromise) {
-      this.personalizedDiscoveryPromise = this.loadPersonalizedTmdbCandidates(history, favorites);
+      const promise = this.loadPersonalizedTmdbCandidates(history, favorites).then((result) => {
+        if ((!result?.items || result.items.length === 0) && this.personalizedDiscoveryPromise === promise) {
+          this.personalizedDiscoveryPromise = undefined;
+        }
+        return result;
+      });
+      this.personalizedDiscoveryPromise = promise;
     }
     return this.personalizedDiscoveryPromise;
   }
@@ -884,6 +905,28 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         )
         .subscribe(() => {
           if (this.isDestroyed) return;
+          this.loadDiscovery(true);
+        }),
+    );
+
+    // React immediately when TMDB is enabled/disabled or the token changes in Settings
+    this.subs.push(
+      this.tmdbConfig.config$
+        .pipe(
+          distinctUntilChanged(
+            (a, b) => a.enabled === b.enabled && (a.token || "").trim() === (b.token || "").trim(),
+          ),
+          skip(1),
+          debounceTime(350),
+        )
+        .subscribe(() => {
+          if (this.isDestroyed) return;
+          this.heroDiscoveryPromise = undefined;
+          this.personalizedDiscoveryPromise = undefined;
+          this.negativeCatalogMatchKeys.clear();
+          this.inFlightCatalogMatches.clear();
+          this.discoveryState.clearCache();
+          this.tmdbRecommendationsUnavailable = !this.tmdbConfig.isEnabled();
           this.loadDiscovery(true);
         }),
     );
@@ -2832,7 +2875,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       } catch (err) {
         console.warn("TMDB discovery pipeline execution error:", err);
       } finally {
-        this.discoveryState.setInFlightPipeline(null);
+        this.discoveryState.clearInFlightPipelineIfRun(runId);
       }
     })();
 
@@ -3453,55 +3496,73 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         }
       }).catch(() => {});
 
-      // 2. Stage A: Prioritize dynamic hero banner pool preparation
+      // 2. Run Hero discovery and primary recommendation rows concurrently
+      // (TMDB list calls and catalog matches are in-flight deduplicated, so rows no longer wait
+      // behind all 8 hero buckets and Bollywood logo lookups).
+      const isStale = () => runId !== undefined && runId !== this.discoveryState.getCurrentRunId();
+
       const heroPromise = this.refreshHeroPoolFromTmdbDiscovery(
         sourceIds,
         historyRes,
         favoritesRes,
         moviesPool,
-        seriesPool
+        seriesPool,
+        runId
       ).then(() => {
+        if (isStale()) return;
         if (this.currentHero?.imageUrl || !this.tmdbConfig.isEnabled()) {
           this.markHeroReadyAfterDecode(this.currentHero?.imageUrl);
         }
       });
-      await heroPromise;
-      if (runId !== undefined && runId !== this.discoveryState.getCurrentRunId()) return;
 
-      // Yield to UI thread to maintain 60fps
-      await this.yieldToMain();
-
-      // Stage B: Primary visible recommendation rows (Recommended for You + Trending)
-      await Promise.allSettled([
-        this.loadTmdbRecommendedRow(sourceIds, historyRes, favoritesRes, moviesPool, seriesPool),
-        this.loadTrendingMoviesRow(sourceIds, moviesPool),
-        this.loadTrendingTvRow(sourceIds, seriesPool),
+      const primaryRowsPromise = Promise.allSettled([
+        this.loadTmdbRecommendedRow(sourceIds, historyRes, favoritesRes, moviesPool, seriesPool, runId),
+        this.loadTrendingMoviesRow(sourceIds, moviesPool, runId),
+        this.loadTrendingTvRow(sourceIds, seriesPool, runId),
+        this.loadTmdbPopularMoviesRow(sourceIds, moviesPool, runId),
+        this.loadTmdbPopularTvRow(sourceIds, seriesPool, runId),
       ]);
-      if (runId !== undefined && runId !== this.discoveryState.getCurrentRunId()) return;
+
+      await Promise.allSettled([heroPromise, primaryRowsPromise]);
+      if (isStale()) return;
 
       // Yield to UI thread
       await this.yieldToMain();
-
-      // Stage C: Popular movies and TV
-      await Promise.allSettled([
-        this.loadTmdbPopularMoviesRow(sourceIds, moviesPool),
-        this.loadTmdbPopularTvRow(sourceIds, seriesPool),
-      ]);
-      if (runId !== undefined && runId !== this.discoveryState.getCurrentRunId()) return;
-
-      // Yield to UI thread
-      await this.yieldToMain();
+      if (isStale()) return;
 
       // Stage D: Niche rows (Korean & Anime)
       await Promise.allSettled([
-        this.loadKoreanContentRows(sourceIds, seriesPool),
-        this.loadAnimeContentRows(sourceIds, categoriesRes, moviesPool, seriesPool),
+        this.loadKoreanContentRows(sourceIds, seriesPool, runId),
+        this.loadAnimeContentRows(sourceIds, categoriesRes, moviesPool, seriesPool, runId),
       ]);
       await page2Promise;
 
-      if (runId !== undefined && runId !== this.discoveryState.getCurrentRunId()) {
+      if (isStale()) {
         return;
       }
+
+      // One short backoff retry for any primary row that returned empty due to transient 429/timeout
+      const hasRow = (id: string) =>
+        this.masterDiscoveryRows.some((r) => r.id === id && r.items && r.items.length >= 4);
+      const missingPrimaryRows = [
+        { id: "row-trending-movies", run: () => this.loadTrendingMoviesRow(sourceIds, moviesPool, runId) },
+        { id: "row-trending-series", run: () => this.loadTrendingTvRow(sourceIds, seriesPool, runId) },
+        { id: "row-popular-movies", run: () => this.loadTmdbPopularMoviesRow(sourceIds, moviesPool, runId) },
+        { id: "row-popular-series", run: () => this.loadTmdbPopularTvRow(sourceIds, seriesPool, runId) },
+      ].filter((entry) => !hasRow(entry.id));
+
+      if (missingPrimaryRows.length > 0 && missingPrimaryRows.length <= 4) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (isStale()) return;
+        await Promise.allSettled(missingPrimaryRows.map((entry) => entry.run()));
+        if (isStale()) return;
+      }
+
+      const stillMissingPrimary =
+        !hasRow("row-trending-movies") ||
+        !hasRow("row-trending-series") ||
+        !hasRow("row-popular-movies") ||
+        !hasRow("row-popular-series");
 
       // 4. Save completed snapshot to HomeDiscoveryStateService so it survives navigation
       const tmdbRows = this.masterDiscoveryRows.filter(
@@ -3514,7 +3575,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.masterHeroItems,
         this.allRecommended,
         this.allLoadedMovies,
-        this.allLoadedSeries
+        this.allLoadedSeries,
+        stillMissingPrimary
       );
 
       if (tmdbRows.length > 0) {
@@ -3538,8 +3600,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     history: Channel[],
     favorites: Channel[],
     moviesPool: Channel[],
-    seriesPool: Channel[]
+    seriesPool: Channel[],
+    runId?: number
   ): Promise<void> {
+    const isStale = () => runId !== undefined && runId !== this.discoveryState.getCurrentRunId();
     try {
       // 1. If refreshHeroPoolFromTmdbDiscovery already matched personalized recommendations,
       // reuse them immediately with zero duplicate requests or catalog lookups
@@ -3549,7 +3613,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           title: "Recommended for You",
           icon: "sparkles",
           items: this.allRecommended,
-        });
+        }, runId);
         return;
       }
 
@@ -3599,24 +3663,25 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         },
         24,
         (partial) => {
+          if (isStale()) return;
           this.allRecommended = partial;
           this.upsertDiscoveryRow({
             id: "row-recommended",
             title: "Recommended for You",
             icon: "sparkles",
             items: partial,
-          });
+          }, runId);
         }
       );
 
-      if (matchedChannels.length >= 4) {
+      if (!isStale() && matchedChannels.length >= 4) {
         this.allRecommended = matchedChannels;
         this.upsertDiscoveryRow({
           id: "row-recommended",
           title: "Recommended for You",
           icon: "sparkles",
           items: matchedChannels,
-        });
+        }, runId);
       }
     } catch (err) {
       console.warn("Failed to load TMDB recommendations row:", err);
@@ -3625,8 +3690,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private async loadTmdbPopularMoviesRow(
     sourceIds: number[],
-    moviesPool: Channel[]
+    moviesPool: Channel[],
+    runId?: number
   ): Promise<void> {
+    const isStale = () => runId !== undefined && runId !== this.discoveryState.getCurrentRunId();
     try {
       const [page1, page2] = await Promise.allSettled([
         this.tmdbEnrichment.getPopularMovies(1),
@@ -3654,13 +3721,13 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         (item) => this.matchTmdbItemToCatalog(item, false, moviesPool, sourceIds),
         32,
         (partial) => {
-          if (partial.length >= 4) {
+          if (!isStale() && partial.length >= 4) {
             this.upsertDiscoveryRow({
               id: "row-popular-movies",
               title: "Popular Movies",
               icon: "film",
               items: partial.slice(0, 24),
-            });
+            }, runId);
           }
         },
         (matched, item, count) => {
@@ -3686,7 +3753,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           title: "Popular Movies",
           icon: "film",
           items: rotated,
-        });
+        }, runId);
       }
     } catch (err) {
       console.warn("Failed to load TMDB popular movies row:", err);
@@ -3695,8 +3762,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private async loadTmdbPopularTvRow(
     sourceIds: number[],
-    seriesPool: Channel[]
+    seriesPool: Channel[],
+    runId?: number
   ): Promise<void> {
+    const isStale = () => runId !== undefined && runId !== this.discoveryState.getCurrentRunId();
     try {
       const [page1, page2] = await Promise.allSettled([
         this.tmdbEnrichment.getPopularTv(1),
@@ -3723,13 +3792,13 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         (item) => this.matchTmdbItemToCatalog(item, true, seriesPool, sourceIds),
         32,
         (partial) => {
-          if (partial.length >= 4) {
+          if (!isStale() && partial.length >= 4) {
             this.upsertDiscoveryRow({
               id: "row-popular-series",
               title: "Popular TV Shows",
               icon: "tv",
               items: partial.slice(0, 24),
-            });
+            }, runId);
           }
         },
         (matched, item, count) => {
@@ -3754,7 +3823,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           title: "Popular TV Shows",
           icon: "tv",
           items: rotated,
-        });
+        }, runId);
       }
     } catch (err) {
       console.warn("Failed to load TMDB popular series row:", err);
@@ -3766,8 +3835,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     historyRes?: Channel[],
     favoritesRes?: Channel[],
     moviesPool?: Channel[],
-    seriesPool?: Channel[]
+    seriesPool?: Channel[],
+    runId?: number
   ): Promise<void> {
+    const isStale = () => runId !== undefined && runId !== this.discoveryState.getCurrentRunId();
     const sIds = sourceIds && sourceIds.length > 0
       ? sourceIds
       : Array.from(this.memory.Sources.keys());
@@ -3787,6 +3858,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.getOrStartHeroTmdbDiscovery(),
       this.getOrStartPersonalizedDiscovery(history, favorites),
     ]);
+    if (isStale()) return;
 
     const personalizedMatchedMovies: Channel[] = [];
     const personalizedMatchedSeries: Channel[] = [];
@@ -3854,6 +3926,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
 
     // Populate Recommended for You row
+    if (isStale()) return;
     const allMatchedPersonalized = [...personalizedMatchedMovies, ...personalizedMatchedSeries];
     if (allMatchedPersonalized.length >= 4) {
       this.allRecommended = allMatchedPersonalized;
@@ -3862,21 +3935,23 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         title: "Recommended for You",
         icon: "sparkles",
         items: allMatchedPersonalized,
-      });
+      }, runId);
     }
 
     // Helper to match a ranked/ordered TMDB list into catalog channels while preserving order
+    const tmdbIdByChannelId = new Map<number, number>();
     const matchBucketList = async (
       tmdbList: any[],
       isTv: boolean,
-      requireIndianLogo: boolean = false,
       markTrending: boolean = false,
+      onMatchedReady?: (list: Channel[]) => void,
     ): Promise<Channel[]> => {
       const pool = isTv ? sPool : mPool;
       const matchedList: Channel[] = [];
       const seenIds = new Set<number>();
 
       for (let i = 0; i < tmdbList.length; i += 6) {
+        if (isStale()) return matchedList;
         const chunk = tmdbList.slice(i, i + 6);
         const results = await Promise.all(
           chunk.map((item) => this.matchTmdbItemToCatalog(item, isTv, pool, sIds)),
@@ -3885,13 +3960,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           const item = chunk[j];
           const matched = results[j];
           if (!matched?.id || seenIds.has(matched.id)) continue;
-          if (requireIndianLogo || this.isBollywood(matched)) {
-            const logoPath = await this.tmdbEnrichment.resolveChannelLogo(
-              matched,
-              item?.id,
-              isTv,
-            );
-            if (!logoPath) continue;
+          if (item?.id) {
+            tmdbIdByChannelId.set(matched.id, item.id);
           }
           if (markTrending || item?._isTrending) {
             this.heroTrendingChannelIds.add(matched.id);
@@ -3900,15 +3970,19 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           matchedList.push(matched);
         }
       }
+      if (!isStale() && onMatchedReady && matchedList.length >= 4) {
+        onMatchedReady(matchedList);
+      }
       return matchedList;
     };
 
     // 3. Match all 4 discovery categories concurrently in their ranked order
+    // (immediately publish trending rows as soon as matched; check Indian logos concurrently afterwards)
     const [
       matchedTopRatedMovies,
       matchedTopRatedTv,
-      matchedIndianMovies,
-      matchedIndianTv,
+      rawIndianMovies,
+      rawIndianTv,
       matchedKoreanMovies,
       matchedKoreanTv,
       matchedTrendingMovies,
@@ -3916,13 +3990,45 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     ] = await Promise.all([
       matchBucketList(heroBuckets.topRatedMovies, false),
       matchBucketList(heroBuckets.topRatedTv, true),
-      matchBucketList(heroBuckets.indianMovies, false, true),
-      matchBucketList(heroBuckets.indianTv, true, true),
+      matchBucketList(heroBuckets.indianMovies, false),
+      matchBucketList(heroBuckets.indianTv, true),
       matchBucketList(heroBuckets.koreanMovies, false),
       matchBucketList(heroBuckets.koreanTv, true),
-      matchBucketList(heroBuckets.trendingMovies, false, false, true),
-      matchBucketList(heroBuckets.trendingTv, true, false, true),
+      matchBucketList(heroBuckets.trendingMovies, false, true, (list) => {
+        this.upsertDiscoveryRow({
+          id: "row-trending-movies",
+          title: "Top Trending Movies",
+          icon: "film",
+          items: list.slice(0, 24),
+        }, runId);
+      }),
+      matchBucketList(heroBuckets.trendingTv, true, true, (list) => {
+        this.upsertDiscoveryRow({
+          id: "row-trending-series",
+          title: "Top Trending TV Shows",
+          icon: "tv",
+          items: list.slice(0, 24),
+        }, runId);
+      }),
     ]);
+    if (isStale()) return;
+
+    const filterWithLogo = async (items: Channel[], isTv: boolean): Promise<Channel[]> => {
+      if (items.length === 0) return [];
+      const results = await Promise.all(
+        items.slice(0, 16).map(async (matched) => {
+          const tmdbId = matched.id != null ? tmdbIdByChannelId.get(matched.id) : undefined;
+          const logoPath = await this.tmdbEnrichment.resolveChannelLogo(matched, tmdbId, isTv);
+          return logoPath ? matched : null;
+        }),
+      );
+      return results.filter((c): c is Channel => c !== null);
+    };
+    const [matchedIndianMovies, matchedIndianTv] = await Promise.all([
+      filterWithLogo(rawIndianMovies, false),
+      filterWithLogo(rawIndianTv, true),
+    ]);
+    if (isStale()) return;
 
     const hasWatchHistory = (history && history.length > 0) || (favorites && favorites.length > 0);
     const seedMoviesForHero = hasWatchHistory
@@ -4324,7 +4430,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private async loadTrendingMoviesRow(
     sourceIds: number[],
-    moviesPool: Channel[]
+    moviesPool: Channel[],
+    runId?: number
   ): Promise<void> {
     try {
       const trending = await this.tmdbEnrichment.getTrendingMovies("week");
@@ -4341,7 +4448,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
             title: "Top Trending Movies",
             icon: "film",
             items: partial,
-          });
+          }, runId);
         }
       );
 
@@ -4351,7 +4458,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           title: "Top Trending Movies",
           icon: "film",
           items: matchedChannels,
-        });
+        }, runId);
       }
     } catch (err) {
       console.warn("Failed to load trending movies row:", err);
@@ -4360,7 +4467,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private async loadTrendingTvRow(
     sourceIds: number[],
-    seriesPool: Channel[]
+    seriesPool: Channel[],
+    runId?: number
   ): Promise<void> {
     try {
       const trending = await this.tmdbEnrichment.getTrendingTv("week");
@@ -4377,7 +4485,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
             title: "Top Trending TV Shows",
             icon: "tv",
             items: partial,
-          });
+          }, runId);
         }
       );
 
@@ -4387,7 +4495,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           title: "Top Trending TV Shows",
           icon: "tv",
           items: matchedChannels,
-        });
+        }, runId);
       }
     } catch (err) {
       console.warn("Failed to load trending series row:", err);
@@ -4730,7 +4838,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
   }
 
-  private upsertDiscoveryRow(newRow: DiscoveryRow): void {
+  private upsertDiscoveryRow(newRow: DiscoveryRow, runId?: number): void {
+    if (runId !== undefined && runId !== this.discoveryState.getCurrentRunId()) {
+      return;
+    }
     this.tmdbRecommendationsUnavailable = false;
     this.discoveryState.upsertTmdbRow(newRow);
     const existingIdx = this.masterDiscoveryRows.findIndex(
@@ -4873,14 +4984,16 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   private async loadKoreanContentRows(
     sourceIds: number[],
-    seriesPool?: Channel[]
+    seriesPool?: Channel[],
+    runId?: number
   ): Promise<void> {
-    await this.loadKoreanSeriesRow(sourceIds, seriesPool);
+    await this.loadKoreanSeriesRow(sourceIds, seriesPool, runId);
   }
 
   private async loadKoreanSeriesRow(
     sourceIds: number[],
-    seriesPool?: Channel[]
+    seriesPool?: Channel[],
+    runId?: number
   ): Promise<void> {
     try {
       const activeSeriesPool = seriesPool || this.allLoadedSeries;
@@ -4944,7 +5057,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
               title: "Korean Series",
               icon: "tv",
               items: shuffled,
-            });
+            }, runId);
           }
         },
         (matched, item) => {
@@ -4969,7 +5082,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           title: "Korean Series",
           icon: "tv",
           items: shuffled,
-        });
+        }, runId);
 
         // Enqueue visible items for background TMDB enrichment
         for (const item of shuffled.slice(0, 10)) {
@@ -4985,16 +5098,18 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     sourceIds: number[],
     categoriesRes: Channel[],
     moviesPool: Channel[],
-    seriesPool: Channel[]
+    seriesPool: Channel[],
+    runId?: number
   ): Promise<void> {
-    await this.loadAnimeAnimationRow(sourceIds, categoriesRes, moviesPool, seriesPool);
+    await this.loadAnimeAnimationRow(sourceIds, categoriesRes, moviesPool, seriesPool, runId);
   }
 
   private async loadAnimeAnimationRow(
     sourceIds: number[],
     categoriesRes: Channel[],
     moviesPool: Channel[],
-    seriesPool: Channel[]
+    seriesPool: Channel[],
+    runId?: number
   ): Promise<void> {
     try {
       const activeMoviesPool = moviesPool || this.allLoadedMovies;
@@ -5082,7 +5197,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
               title: "Anime and Animation",
               icon: "bookmark",
               items: shuffled,
-            });
+            }, runId);
           }
         },
         (matched, cand) => {
@@ -5110,7 +5225,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           title: "Anime and Animation",
           icon: "bookmark",
           items: shuffled,
-        });
+        }, runId);
 
         // Enqueue visible items for background TMDB enrichment
         for (const item of shuffled.slice(0, 10)) {

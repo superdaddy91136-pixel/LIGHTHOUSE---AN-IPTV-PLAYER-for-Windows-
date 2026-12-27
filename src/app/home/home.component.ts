@@ -2452,9 +2452,18 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       channel.episode_num != null ||
       /\b(?:s\d{1,2}\s*e\d{1,2}|season\s*\d+|\b\d{1,2}x\d{1,2}\b)/i.test(channel.name || "");
 
+    const isEpisode =
+      channel.season_id != null ||
+      channel.episode_num != null ||
+      (channel.series_id != null && channel.media_type !== MediaType.serie) ||
+      (/\b(?:s\d{1,2}\s*e\d{1,2}|season\s*\d+|\b\d{1,2}x\d{1,2}\b)/i.test(channel.name || "") &&
+        channel.media_type !== MediaType.serie);
+
     const playChannel: Channel = {
       ...channel,
-      media_type: isTv ? MediaType.serie : (channel.media_type || MediaType.movie),
+      media_type: isEpisode
+        ? MediaType.movie
+        : (channel.media_type ?? (isTv ? MediaType.serie : MediaType.movie)),
       favorite: !!channel.favorite,
     };
 

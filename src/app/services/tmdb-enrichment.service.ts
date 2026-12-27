@@ -651,6 +651,12 @@ export class TmdbEnrichmentService {
   private recommendationsCache = new Map<string, { data: any[]; timestamp: number }>();
   private discoverMoviesCache = new Map<string, { data: any[]; timestamp: number }>();
   private discoverTvCache = new Map<string, { data: any[]; timestamp: number }>();
+  private inFlightTrendingMovies = new Map<string, Promise<any[]>>();
+  private inFlightTrendingTv = new Map<string, Promise<any[]>>();
+  private inFlightPopularMovies = new Map<number, Promise<any[]>>();
+  private inFlightPopularTv = new Map<number, Promise<any[]>>();
+  private inFlightTopRatedMovies = new Map<number, Promise<any[]>>();
+  private inFlightTopRatedTv = new Map<number, Promise<any[]>>();
   private inFlightDiscoverMovies = new Map<string, Promise<any[]>>();
   private inFlightDiscoverTv = new Map<string, Promise<any[]>>();
   private readonly DISCOVERY_CACHE_TTL = 30 * 60 * 1000; // 30 minutes
@@ -661,7 +667,7 @@ export class TmdbEnrichmentService {
   }
 
   /**
-   * Fetches trending movies from TMDB with memory cache to avoid repeated requests.
+   * Fetches trending movies from TMDB with memory cache and in-flight deduplication.
    */
   async getTrendingMovies(timeWindow: 'day' | 'week' = 'week'): Promise<any[]> {
     if (!this.configService.isEnabled()) return [];
@@ -669,15 +675,25 @@ export class TmdbEnrichmentService {
     if (this.trendingMoviesCache && now - this.trendingMoviesCache.timestamp < this.TRENDING_CACHE_TTL) {
       return this.trendingMoviesCache.data;
     }
-    const results = await this.tmdbService.getTrendingMovies(timeWindow);
-    if (results && results.length > 0) {
-      this.trendingMoviesCache = { data: results, timestamp: now };
-    }
-    return results || [];
+    const inFlight = this.inFlightTrendingMovies.get(timeWindow);
+    if (inFlight) return await inFlight;
+    const req = (async () => {
+      try {
+        const results = await this.tmdbService.getTrendingMovies(timeWindow);
+        if (results && results.length > 0) {
+          this.trendingMoviesCache = { data: results, timestamp: Date.now() };
+        }
+        return results || [];
+      } finally {
+        this.inFlightTrendingMovies.delete(timeWindow);
+      }
+    })();
+    this.inFlightTrendingMovies.set(timeWindow, req);
+    return await req;
   }
 
   /**
-   * Fetches trending TV shows from TMDB with memory cache to avoid repeated requests.
+   * Fetches trending TV shows from TMDB with memory cache and in-flight deduplication.
    */
   async getTrendingTv(timeWindow: 'day' | 'week' = 'week'): Promise<any[]> {
     if (!this.configService.isEnabled()) return [];
@@ -685,15 +701,25 @@ export class TmdbEnrichmentService {
     if (this.trendingTvCache && now - this.trendingTvCache.timestamp < this.TRENDING_CACHE_TTL) {
       return this.trendingTvCache.data;
     }
-    const results = await this.tmdbService.getTrendingTv(timeWindow);
-    if (results && results.length > 0) {
-      this.trendingTvCache = { data: results, timestamp: now };
-    }
-    return results || [];
+    const inFlight = this.inFlightTrendingTv.get(timeWindow);
+    if (inFlight) return await inFlight;
+    const req = (async () => {
+      try {
+        const results = await this.tmdbService.getTrendingTv(timeWindow);
+        if (results && results.length > 0) {
+          this.trendingTvCache = { data: results, timestamp: Date.now() };
+        }
+        return results || [];
+      } finally {
+        this.inFlightTrendingTv.delete(timeWindow);
+      }
+    })();
+    this.inFlightTrendingTv.set(timeWindow, req);
+    return await req;
   }
 
   /**
-   * Fetches popular movies from TMDB with caching.
+   * Fetches popular movies from TMDB with caching and in-flight deduplication.
    */
   async getPopularMovies(page: number = 1): Promise<any[]> {
     if (!this.configService.isEnabled()) return [];
@@ -702,15 +728,25 @@ export class TmdbEnrichmentService {
     if (cached && now - cached.timestamp < this.DISCOVERY_CACHE_TTL) {
       return cached.data;
     }
-    const results = await this.tmdbService.getPopularMovies(page);
-    if (results && results.length > 0) {
-      this.popularMoviesCache.set(page, { data: results, timestamp: now });
-    }
-    return results || [];
+    const inFlight = this.inFlightPopularMovies.get(page);
+    if (inFlight) return await inFlight;
+    const req = (async () => {
+      try {
+        const results = await this.tmdbService.getPopularMovies(page);
+        if (results && results.length > 0) {
+          this.popularMoviesCache.set(page, { data: results, timestamp: Date.now() });
+        }
+        return results || [];
+      } finally {
+        this.inFlightPopularMovies.delete(page);
+      }
+    })();
+    this.inFlightPopularMovies.set(page, req);
+    return await req;
   }
 
   /**
-   * Fetches popular TV shows from TMDB with caching.
+   * Fetches popular TV shows from TMDB with caching and in-flight deduplication.
    */
   async getPopularTv(page: number = 1): Promise<any[]> {
     if (!this.configService.isEnabled()) return [];
@@ -719,15 +755,25 @@ export class TmdbEnrichmentService {
     if (cached && now - cached.timestamp < this.DISCOVERY_CACHE_TTL) {
       return cached.data;
     }
-    const results = await this.tmdbService.getPopularTv(page);
-    if (results && results.length > 0) {
-      this.popularTvCache.set(page, { data: results, timestamp: now });
-    }
-    return results || [];
+    const inFlight = this.inFlightPopularTv.get(page);
+    if (inFlight) return await inFlight;
+    const req = (async () => {
+      try {
+        const results = await this.tmdbService.getPopularTv(page);
+        if (results && results.length > 0) {
+          this.popularTvCache.set(page, { data: results, timestamp: Date.now() });
+        }
+        return results || [];
+      } finally {
+        this.inFlightPopularTv.delete(page);
+      }
+    })();
+    this.inFlightPopularTv.set(page, req);
+    return await req;
   }
 
   /**
-   * Fetches top rated movies from TMDB with caching.
+   * Fetches top rated movies from TMDB with caching and in-flight deduplication.
    */
   async getTopRatedMovies(page: number = 1): Promise<any[]> {
     if (!this.configService.isEnabled()) return [];
@@ -736,15 +782,25 @@ export class TmdbEnrichmentService {
     if (cached && now - cached.timestamp < this.DISCOVERY_CACHE_TTL) {
       return cached.data;
     }
-    const results = await this.tmdbService.getTopRatedMovies(page);
-    if (results && results.length > 0) {
-      this.topRatedMoviesCache.set(page, { data: results, timestamp: now });
-    }
-    return results || [];
+    const inFlight = this.inFlightTopRatedMovies.get(page);
+    if (inFlight) return await inFlight;
+    const req = (async () => {
+      try {
+        const results = await this.tmdbService.getTopRatedMovies(page);
+        if (results && results.length > 0) {
+          this.topRatedMoviesCache.set(page, { data: results, timestamp: Date.now() });
+        }
+        return results || [];
+      } finally {
+        this.inFlightTopRatedMovies.delete(page);
+      }
+    })();
+    this.inFlightTopRatedMovies.set(page, req);
+    return await req;
   }
 
   /**
-   * Fetches top rated TV shows from TMDB with caching.
+   * Fetches top rated TV shows from TMDB with caching and in-flight deduplication.
    */
   async getTopRatedTv(page: number = 1): Promise<any[]> {
     if (!this.configService.isEnabled()) return [];
@@ -753,11 +809,21 @@ export class TmdbEnrichmentService {
     if (cached && now - cached.timestamp < this.DISCOVERY_CACHE_TTL) {
       return cached.data;
     }
-    const results = await this.tmdbService.getTopRatedTv(page);
-    if (results && results.length > 0) {
-      this.topRatedTvCache.set(page, { data: results, timestamp: now });
-    }
-    return results || [];
+    const inFlight = this.inFlightTopRatedTv.get(page);
+    if (inFlight) return await inFlight;
+    const req = (async () => {
+      try {
+        const results = await this.tmdbService.getTopRatedTv(page);
+        if (results && results.length > 0) {
+          this.topRatedTvCache.set(page, { data: results, timestamp: Date.now() });
+        }
+        return results || [];
+      } finally {
+        this.inFlightTopRatedTv.delete(page);
+      }
+    })();
+    this.inFlightTopRatedTv.set(page, req);
+    return await req;
   }
 
   /**
