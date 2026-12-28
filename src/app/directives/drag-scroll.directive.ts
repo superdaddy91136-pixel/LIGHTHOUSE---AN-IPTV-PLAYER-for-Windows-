@@ -16,10 +16,11 @@ export class DragScrollDirective implements OnInit, OnDestroy {
   private dragRafId: number | null = null;
   private momentumRafId: number | null = null;
   private pendingScrollLeft: number | null = null;
-  private lastSampleX = 0;
-  private lastSampleTime = 0;
-  private velocityPxPerMs = 0;
+  private velocitySamples: { x: number; t: number }[] = [];
   private readonly DRAG_THRESHOLD = 6;
+  private readonly VELOCITY_WINDOW_MS = 90;
+  private readonly MAX_RELEASE_VELOCITY = 1.8;
+  private readonly MOMENTUM_DECAY = 0.007;
 
   constructor(
     private elementRef: ElementRef<HTMLElement>,
@@ -43,9 +44,10 @@ export class DragScrollDirective implements OnInit, OnDestroy {
       // Capture phase click listener ensures we intercept clicks BEFORE child card click handlers
       this.el.addEventListener('click', this.onClickCapture, true);
 
-      // Permanent window blur and visibility listeners to guarantee cleanup on focus loss
+      // Permanent safety listeners to guarantee cleanup on focus loss or swallowed release events
       window.addEventListener('blur', this.onWindowBlur);
       document.addEventListener('visibilitychange', this.onVisibilityChange);
+      document.addEventListener('pointerenter', this.onDocumentPointerEnter, true);
     });
   }
 
@@ -62,6 +64,7 @@ export class DragScrollDirective implements OnInit, OnDestroy {
 
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    document.removeEventListener('pointerenter', this.onDocumentPointerEnter, true);
 
     if (this.clearThresholdTimer) {
       clearTimeout(this.clearThresholdTimer);
@@ -75,11 +78,13 @@ export class DragScrollDirective implements OnInit, OnDestroy {
   };
 
   private onPointerDown = (event: PointerEvent) => {
-    // Ignore if already tracking an active pointer
-    if (this.isDown || this.activePointerId !== null) return;
+    // Only handle primary pointer and left mouse button
+    if (!event.isPrimary || event.button !== 0) return;
 
-    // Only drag with primary (left) mouse button
-    if (event.button !== 0) return;
+    // If a stale dragging state ever survived, clear it before starting a new gesture
+    if (this.isDown || this.activePointerId !== null || this.el.classList.contains('is-dragging')) {
+      this.cleanupDrag(true);
+    }
 
     // If click was on an interactive button or control, do not initiate drag unless it's a draggable track item
     const target = event.target as HTMLElement | null;
@@ -102,9 +107,7 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     this.startX = event.clientX;
     this.startY = event.clientY;
     this.startScrollLeft = this.el.scrollLeft;
-    this.lastSampleX = event.clientX;
-    this.lastSampleTime = performance.now();
-    this.velocityPxPerMs = 0;
+    this.velocitySamples = [{ x: event.clientX, t: performance.now() }];
     this.draggedPastThreshold = false;
     this.hasPointerCapture = false;
 
@@ -118,10 +121,17 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     window.addEventListener('pointerup', this.onPointerUp, true);
     window.addEventListener('pointercancel', this.onPointerCancel, true);
     window.addEventListener('mouseup', this.onMouseUpFallback, true);
+    window.addEventListener('contextmenu', this.onContextMenu, true);
+    document.addEventListener('mouseleave', this.onDocumentMouseLeave);
   };
 
   private onPointerMove = (event: PointerEvent) => {
-    if (!this.isDown) return;
+    if (!this.isDown) {
+      if (this.el.classList.contains('is-dragging')) {
+        this.cleanupDrag(true);
+      }
+      return;
+    }
 
     // Ignore unrelated pointers
     if (this.activePointerId !== null && event.pointerId !== this.activePointerId) return;
@@ -139,17 +149,23 @@ export class DragScrollDirective implements OnInit, OnDestroy {
       // If user moved past threshold horizontally, start drag mode
       if (Math.abs(dx) >= this.DRAG_THRESHOLD) {
         this.draggedPastThreshold = true;
-        this.el.classList.add('is-dragging');
+        // Re-anchor origin so drag starts smoothly without an initial threshold jump
+        this.startX = event.clientX;
+        this.startScrollLeft = this.el.scrollLeft;
+        this.velocitySamples = [{ x: event.clientX, t: performance.now() }];
+
         // Disable smooth scroll during active mouse dragging for direct 1:1 response
         this.el.style.scrollBehavior = 'auto';
 
-        // Capture pointer so carousel keeps receiving events even if cursor leaves window/carousel
+        // Capture pointer BEFORE adding .is-dragging (which sets pointer-events: none on cards)
         try {
           this.el.setPointerCapture(event.pointerId);
           this.hasPointerCapture = true;
         } catch {
           this.hasPointerCapture = false;
         }
+
+        this.el.classList.add('is-dragging');
       } else if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > this.DRAG_THRESHOLD) {
         // User is scrolling vertically - cancel horizontal tracking to allow smooth page scroll
         this.cleanupDrag(true);
@@ -159,16 +175,9 @@ export class DragScrollDirective implements OnInit, OnDestroy {
 
     if (this.draggedPastThreshold) {
       const now = performance.now();
-      const dt = now - this.lastSampleTime;
-      if (dt > 0) {
-        const instantVel = (event.clientX - this.lastSampleX) / dt;
-        // Blend velocity for smooth inertial release without single-event spikes
-        this.velocityPxPerMs = this.velocityPxPerMs * 0.35 + instantVel * 0.65;
-        this.lastSampleX = event.clientX;
-        this.lastSampleTime = now;
-      }
+      this.recordVelocitySample(event.clientX, now);
 
-      this.pendingScrollLeft = this.startScrollLeft - dx;
+      this.pendingScrollLeft = this.startScrollLeft - (event.clientX - this.startX);
       if (this.dragRafId === null) {
         this.dragRafId = requestAnimationFrame(() => {
           this.dragRafId = null;
@@ -184,9 +193,10 @@ export class DragScrollDirective implements OnInit, OnDestroy {
 
   private onPointerUp = (event: PointerEvent) => {
     if (this.activePointerId !== null && event.pointerId !== this.activePointerId) return;
+    if (!this.isDown && !this.el.classList.contains('is-dragging')) return;
 
     const wasDragged = this.draggedPastThreshold;
-    const releaseVelocity = this.computeReleaseVelocity();
+    const releaseVelocity = wasDragged ? this.computeReleaseVelocity() : 0;
     this.cleanupDrag();
 
     if (wasDragged) {
@@ -200,72 +210,90 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     }
   };
 
-  private onMouseUpFallback = (event: MouseEvent) => {
-    if (this.isDown) {
-      const wasDragged = this.draggedPastThreshold;
-      const releaseVelocity = this.computeReleaseVelocity();
-      this.cleanupDrag();
+  private onMouseUpFallback = () => {
+    if (!this.isDown && !this.el.classList.contains('is-dragging')) return;
 
-      if (wasDragged) {
-        this.startMomentum(releaseVelocity);
-        this.draggedPastThreshold = true;
-        if (this.clearThresholdTimer) {
-          clearTimeout(this.clearThresholdTimer);
-        }
-        this.clearThresholdTimer = setTimeout(() => {
-          this.draggedPastThreshold = false;
-          this.clearThresholdTimer = null;
-        }, 120);
+    const wasDragged = this.draggedPastThreshold;
+    const releaseVelocity = wasDragged ? this.computeReleaseVelocity() : 0;
+    this.cleanupDrag();
+
+    if (wasDragged) {
+      this.startMomentum(releaseVelocity);
+      this.draggedPastThreshold = true;
+      if (this.clearThresholdTimer) {
+        clearTimeout(this.clearThresholdTimer);
+      }
+      this.clearThresholdTimer = setTimeout(() => {
+        this.draggedPastThreshold = false;
+        this.clearThresholdTimer = null;
+      }, 120);
+    }
+  };
+
+  private onPointerCancel = () => {
+    if (this.isDown || this.el.classList.contains('is-dragging')) {
+      this.cleanupDrag(true);
+    }
+  };
+
+  private onLostPointerCapture = () => {
+    this.hasPointerCapture = false;
+    if (this.isDown || this.el.classList.contains('is-dragging')) {
+      this.cleanupDrag(true);
+    }
+  };
+
+  private onContextMenu = () => {
+    if (this.isDown || this.el.classList.contains('is-dragging')) {
+      this.cleanupDrag(true);
+    }
+  };
+
+  private onDocumentMouseLeave = (event: MouseEvent) => {
+    // Only abort if pointer capture is NOT active (otherwise capture continues delivering pointerup)
+    if (!this.hasPointerCapture && (this.isDown || this.el.classList.contains('is-dragging')) && (event.buttons & 1) === 0) {
+      this.cleanupDrag(true);
+    }
+  };
+
+  private onDocumentPointerEnter = (event: PointerEvent) => {
+    if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
+      if (this.isDown || this.el.classList.contains('is-dragging')) {
+        this.cleanupDrag(true);
       }
     }
   };
 
-  private onPointerCancel = (event: PointerEvent) => {
-    if (this.isDown) {
-      this.cleanupDrag(true);
-    }
-  };
-
-  private onLostPointerCapture = (event: PointerEvent) => {
-    this.hasPointerCapture = false;
-    if (this.isDown) {
-      this.cleanupDrag(true);
-    }
-  };
-
   private onWindowBlur = () => {
-    if (this.isDown) {
+    if (this.isDown || this.el.classList.contains('is-dragging')) {
       this.cleanupDrag(true);
     }
   };
 
   private onVisibilityChange = () => {
-    if (document.hidden && this.isDown) {
+    if (document.hidden && (this.isDown || this.el.classList.contains('is-dragging'))) {
       this.cleanupDrag(true);
     }
   };
 
   private cleanupDrag(resetThreshold = false): void {
-    if (this.hasPointerCapture && this.activePointerId !== null) {
-      try {
-        if (this.el.hasPointerCapture(this.activePointerId)) {
-          this.el.releasePointerCapture(this.activePointerId);
-        }
-      } catch {
-        // ignore
-      }
-    }
+    const pointerId = this.activePointerId;
+    const hadCapture = this.hasPointerCapture;
+
     this.hasPointerCapture = false;
     this.isDown = false;
     this.activePointerId = null;
+    this.velocitySamples = [];
 
-    // Remove window tracking listeners
+    // Remove window tracking listeners and dragging state unconditionally BEFORE releasing capture
+    // so a synchronous lostpointercapture event cannot re-enter cleanupDrag(true) and clear click suppression.
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp, true);
     window.removeEventListener('pointercancel', this.onPointerCancel, true);
     window.removeEventListener('mouseup', this.onMouseUpFallback, true);
+    window.removeEventListener('contextmenu', this.onContextMenu, true);
+    document.removeEventListener('mouseleave', this.onDocumentMouseLeave);
 
-    // Remove dragging classes and flush any pending rAF scroll write
     if (this.dragRafId !== null) {
       cancelAnimationFrame(this.dragRafId);
       this.dragRafId = null;
@@ -276,6 +304,16 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     }
     this.el.classList.remove('is-dragging');
     this.el.style.scrollBehavior = '';
+
+    if (hadCapture && pointerId !== null) {
+      try {
+        if (this.el.hasPointerCapture(pointerId)) {
+          this.el.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignore
+      }
+    }
 
     if (resetThreshold) {
       this.draggedPastThreshold = false;
@@ -304,12 +342,28 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     this.stopMomentum();
   };
 
+  private recordVelocitySample(x: number, now: number): void {
+    this.velocitySamples.push({ x, t: now });
+    const cutoff = now - this.VELOCITY_WINDOW_MS;
+    while (this.velocitySamples.length > 2 && this.velocitySamples[0].t < cutoff) {
+      this.velocitySamples.shift();
+    }
+  }
+
   private computeReleaseVelocity(): number {
-    const idleMs = performance.now() - this.lastSampleTime;
-    if (idleMs > 90) return 0;
+    if (this.velocitySamples.length < 2) return 0;
+    const now = performance.now();
+    const newest = this.velocitySamples[this.velocitySamples.length - 1];
+    if (now - newest.t > 80) return 0;
+
+    // Use the oldest sample in the recent window to eliminate high-polling mouse spikes
+    const oldest = this.velocitySamples[0];
+    const dt = newest.t - oldest.t;
+    if (dt < 8) return 0;
+
     // Scroll direction is opposite pointer delta (dragging left increases scrollLeft)
-    const scrollVel = -this.velocityPxPerMs;
-    return Math.max(-3.2, Math.min(3.2, scrollVel));
+    const scrollVel = -((newest.x - oldest.x) / dt);
+    return Math.max(-this.MAX_RELEASE_VELOCITY, Math.min(this.MAX_RELEASE_VELOCITY, scrollVel));
   }
 
   private startMomentum(initialVelocity: number): void {
@@ -317,22 +371,28 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     if (Math.abs(initialVelocity) < 0.08) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
 
+    const maxScroll = Math.max(0, this.el.scrollWidth - this.el.clientWidth);
+    if (maxScroll <= 0) return;
+
+    // Keep fractional scroll position internally so sub-pixel deltas aren't lost to scrollLeft rounding
+    let currentScroll = this.el.scrollLeft;
     let velocity = initialVelocity;
     let lastTime = performance.now();
     this.el.style.scrollBehavior = 'auto';
+    this.el.classList.add('is-scrolling');
 
     const step = (now: number) => {
       const dt = Math.min(now - lastTime, 32);
       lastTime = now;
 
-      const maxScroll = this.el.scrollWidth - this.el.clientWidth;
-      const next = Math.max(0, Math.min(maxScroll, this.el.scrollLeft + velocity * dt));
-      this.el.scrollLeft = next;
+      currentScroll = Math.max(0, Math.min(maxScroll, currentScroll + velocity * dt));
+      this.el.scrollLeft = currentScroll;
 
-      velocity *= Math.exp(-dt * 0.0055);
+      velocity *= Math.exp(-dt * this.MOMENTUM_DECAY);
 
-      if (Math.abs(velocity) < 0.02 || next <= 0 || next >= maxScroll) {
+      if (Math.abs(velocity) < 0.025 || currentScroll <= 0 || currentScroll >= maxScroll) {
         this.momentumRafId = null;
+        this.el.classList.remove('is-scrolling');
         this.el.style.scrollBehavior = '';
         return;
       }
@@ -346,6 +406,7 @@ export class DragScrollDirective implements OnInit, OnDestroy {
     if (this.momentumRafId !== null) {
       cancelAnimationFrame(this.momentumRafId);
       this.momentumRafId = null;
+      this.el.classList.remove('is-scrolling');
       this.el.style.scrollBehavior = '';
     }
   }

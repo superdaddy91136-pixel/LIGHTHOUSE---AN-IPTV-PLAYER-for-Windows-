@@ -269,10 +269,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   rowCanScrollRight: { [rowId: string]: boolean } = {};
   private resizeObserver?: ResizeObserver;
   private rowScrollHandler?: (event: Event) => void;
-  private rowUserInteractHandler?: (event: Event) => void;
   private rafScrollChecks = new Map<string, number>();
   private initScrollCheckTimers: ReturnType<typeof setTimeout>[] = [];
-  private rowScrollAnimRafs = new Map<string, { rafId: number; targetLeft: number }>();
+  private rowScrollingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private rowCardStepCache = new Map<string, number>();
   private rowPreloadedEndIndex = new Map<string, number>();
 
   // Hero pool state & transition
@@ -1031,6 +1031,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     if (typeof ResizeObserver !== 'undefined') {
       this.ngZone.runOutsideAngular(() => {
         this.resizeObserver = new ResizeObserver(() => {
+          this.rowCardStepCache.clear();
           this.checkAllRowsScrollState();
         });
         const container = document.querySelector('.discovery-rows-container');
@@ -1045,19 +1046,12 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.rowScrollHandler = (event: Event) => {
         const target = event.target as HTMLElement;
         if (!target || !target.classList?.contains('row-track') || !target.id) return;
+        this.markRowScrolling(target.id, target);
         this.scheduleScrollStateCheck(target.id, target);
-      };
-      this.rowUserInteractHandler = (event: Event) => {
-        const track = (event.target as HTMLElement | null)?.closest?.('.row-track') as HTMLElement | null;
-        if (track?.id) {
-          this.cancelRowScrollAnim(track.id);
-        }
       };
       const container = document.querySelector('.discovery-rows-container');
       if (container) {
         container.addEventListener('scroll', this.rowScrollHandler, { passive: true, capture: true });
-        container.addEventListener('pointerdown', this.rowUserInteractHandler, { passive: true, capture: true });
-        container.addEventListener('wheel', this.rowUserInteractHandler, { passive: true, capture: true });
       }
     });
 
@@ -1071,6 +1065,22 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.checkAllRowsScrollState();
       }, 500),
     );
+  }
+
+  private markRowScrolling(rowId: string, el: HTMLElement): void {
+    el.classList.add('is-scrolling');
+    const prevTimer = this.rowScrollingTimers.get(rowId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    const timer = setTimeout(() => {
+      this.rowScrollingTimers.delete(rowId);
+      el.classList.remove('is-scrolling');
+      if (!this.isDestroyed) {
+        this.preloadRowAhead(rowId, el);
+      }
+    }, 120);
+    this.rowScrollingTimers.set(rowId, timer);
   }
 
   private scheduleScrollStateCheck(rowId: string, el: HTMLElement): void {
@@ -1087,7 +1097,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           this.cdr.markForCheck();
         });
       }
-      this.preloadRowAhead(rowId, el);
     });
     this.rafScrollChecks.set(rowId, rafId);
   }
@@ -1108,10 +1117,11 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       clearTimeout(timer);
     }
     this.initScrollCheckTimers = [];
-    for (const anim of this.rowScrollAnimRafs.values()) {
-      cancelAnimationFrame(anim.rafId);
+    for (const timer of this.rowScrollingTimers.values()) {
+      clearTimeout(timer);
     }
-    this.rowScrollAnimRafs.clear();
+    this.rowScrollingTimers.clear();
+    this.rowCardStepCache.clear();
     this.clearTransitionTimers();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -1123,13 +1133,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         rowsContainer.removeEventListener('scroll', this.rowScrollHandler, { capture: true } as any);
       }
       this.rowScrollHandler = undefined;
-    }
-    if (this.rowUserInteractHandler) {
-      if (rowsContainer) {
-        rowsContainer.removeEventListener('pointerdown', this.rowUserInteractHandler, { capture: true } as any);
-        rowsContainer.removeEventListener('wheel', this.rowUserInteractHandler, { capture: true } as any);
-      }
-      this.rowUserInteractHandler = undefined;
     }
     for (const rafId of this.rafScrollChecks.values()) {
       cancelAnimationFrame(rafId);
@@ -2139,88 +2142,38 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.decodedOriginalUrls.clear();
   }
 
-  private cancelRowScrollAnim(rowId: string): void {
-    const existing = this.rowScrollAnimRafs.get(rowId);
-    if (!existing) return;
-    cancelAnimationFrame(existing.rafId);
-    this.rowScrollAnimRafs.delete(rowId);
-    const el = document.getElementById(rowId);
-    if (el) {
-      el.style.scrollBehavior = '';
-    }
+  private getRowCardStep(rowId: string, el: HTMLElement): number {
+    const cached = this.rowCardStepCache.get(rowId);
+    if (cached && cached > 0) return cached;
+    const firstCard = el.querySelector('.media-card') as HTMLElement | null;
+    const fallback = rowId === 'row-continue-watching' ? 296 : 212;
+    const step = firstCard && firstCard.offsetWidth > 0 ? firstCard.offsetWidth + 16 : fallback;
+    this.rowCardStepCache.set(rowId, step);
+    return step;
   }
 
   scrollRow(rowId: string, direction: "left" | "right") {
     const el = document.getElementById(rowId);
     if (!el) return;
 
-    const firstCard = el.querySelector('.media-card') as HTMLElement | null;
-    const trackStyle = getComputedStyle(el);
-    const gap = parseFloat(trackStyle.columnGap || trackStyle.gap || '16') || 16;
-    const padLeft = parseFloat(trackStyle.paddingLeft || '0') || 0;
-    const padRight = parseFloat(trackStyle.paddingRight || '0') || 0;
-    const cardStep = firstCard && firstCard.offsetWidth > 0 ? firstCard.offsetWidth + gap : 212;
-    const visibleWidth = Math.max(el.clientWidth - padLeft - padRight, cardStep);
-    const cardsPerPage = Math.max(1, Math.floor((visibleWidth * 0.68) / cardStep));
+    const cardStep = this.getRowCardStep(rowId, el);
+    const horizPad = window.innerWidth <= 767 ? 102 : 156;
+    const visibleWidth = Math.max(el.clientWidth - horizPad, cardStep);
+    const cardsPerPage = Math.max(1, Math.floor((visibleWidth * 0.58) / cardStep));
     const stepDelta = cardsPerPage * cardStep;
-
-    const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
-    const existing = this.rowScrollAnimRafs.get(rowId);
-    const baseLeft = existing ? existing.targetLeft : el.scrollLeft;
-    const rawTarget = direction === "left" ? baseLeft - stepDelta : baseLeft + stepDelta;
-    const targetLeft = Math.max(0, Math.min(maxScrollLeft, rawTarget));
-
-    if (existing) {
-      cancelAnimationFrame(existing.rafId);
-      this.rowScrollAnimRafs.delete(rowId);
-    }
-
-    if (Math.abs(targetLeft - el.scrollLeft) < 1) {
-      this.updateRowScrollState(rowId);
-      return;
-    }
+    const delta = direction === "left" ? -stepDelta : stepDelta;
 
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
-      el.scrollLeft = targetLeft;
+      el.scrollLeft += delta;
       this.updateRowScrollState(rowId);
       return;
     }
 
-    this.ngZone.runOutsideAngular(() => {
-      const startLeft = el.scrollLeft;
-      const distance = targetLeft - startLeft;
-      const wasRetargeted = !!existing;
-      // Scale duration smoothly with distance so frame-to-frame movement stays ~25-32px/frame at 60Hz
-      const durationMs = Math.min(720, Math.max(480, Math.round(320 + Math.abs(distance) * 0.34)));
-      const startTime = performance.now();
-      el.style.scrollBehavior = 'auto';
-
-      const animState = { rafId: 0, targetLeft };
-      const tick = (now: number) => {
-        if (this.isDestroyed || this.rowScrollAnimRafs.get(rowId) !== animState) return;
-        const t = Math.min(1, (now - startTime) / durationMs);
-        // Smooth symmetric ease-in-out on click; gentle ease-out if extending mid-flight
-        const eased = wasRetargeted
-          ? 1 - Math.pow(1 - t, 2.4)
-          : (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-        el.scrollLeft = startLeft + distance * eased;
-
-        if (t < 1) {
-          animState.rafId = requestAnimationFrame(tick);
-        } else {
-          el.scrollLeft = targetLeft;
-          el.style.scrollBehavior = '';
-          this.rowScrollAnimRafs.delete(rowId);
-          this.ngZone.run(() => {
-            if (!this.isDestroyed) {
-              this.updateRowScrollState(rowId);
-            }
-          });
-        }
-      };
-
-      animState.rafId = requestAnimationFrame(tick);
-      this.rowScrollAnimRafs.set(rowId, animState);
+    this.markRowScrolling(rowId, el);
+    // Use native compositor-driven smooth scrolling (matches touchpad thread)
+    el.scrollBy({
+      left: delta,
+      behavior: "smooth",
     });
   }
 
@@ -8154,6 +8107,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   onCardMouseEnter(event: MouseEvent): void {
     const card = event.currentTarget as HTMLElement;
     if (!card) return;
+    const track = card.closest('.row-track');
+    if (track && (track.classList.contains('is-dragging') || track.classList.contains('is-scrolling'))) {
+      return;
+    }
     const wrap = card.querySelector('.overlay-title-wrap') as HTMLElement;
     const text = card.querySelector('.overlay-title-text') as HTMLElement;
     if (!wrap || !text) return;

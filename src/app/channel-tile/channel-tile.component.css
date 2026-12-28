@@ -24,10 +24,13 @@
 .lh-card.non-clickable { cursor: default; }
 .lh-card.non-clickable:hover { transform: none; }
 .lh-card.non-clickable:hover .poster-container { box-shadow: none; border-color: rgba(255,255,255,.09); }
+.lh-card.non-clickable:hover .poster-container::after { opacity: 0; }
 .lh-card:focus { outline: none; }
 .lh-card:focus-visible .poster-container { border-color: var(--lh-accent, #ff4d6d); box-shadow: 0 0 0 2px var(--lh-accent-border, rgba(255, 77, 109, 0.45)); }
 .poster-container { aspect-ratio: 2/3; width: 100%; border-radius: 12px; overflow: hidden; position: relative; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.09); box-shadow: none; transition: box-shadow .25s, border-color .25s; }
-.lh-card:hover .poster-container { box-shadow: inset 0 0 0 1px rgba(255,255,255,.2); border-color: rgba(255,255,255,.46); }
+.poster-container::after { content: ""; position: absolute; inset: 0; border-radius: 11px; box-shadow: inset 0 0 0 2px var(--lh-accent, #ff4d6d); pointer-events: none; opacity: 0; transition: opacity .25s ease; z-index: 4; }
+.lh-card:hover .poster-container { box-shadow: none; border-color: var(--lh-accent, #ff4d6d); }
+.lh-card:hover .poster-container::after { opacity: 1; }
 .poster-img { width: 100%; height: 100%; object-fit: cover; transition: transform .3s ease; }
 .lh-card:hover .poster-img { transform: scale(1.05); }
 .poster-container.live-poster { aspect-ratio: 16/10; background: rgba(16,20,28,.7); display: flex; align-items: center; justify-content: center; }

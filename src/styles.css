@@ -1020,8 +1020,11 @@ body::-webkit-scrollbar-thumb:active {
 }
 
 .row-track.is-dragging .media-card,
+.row-track.is-scrolling .media-card,
 .cast-track.is-dragging .cast-card,
-.season-selector-track.is-dragging .season-pill-btn {
+.cast-track.is-scrolling .cast-card,
+.season-selector-track.is-dragging .season-pill-btn,
+.season-selector-track.is-scrolling .season-pill-btn {
   pointer-events: none;
 }
 
@@ -1061,9 +1064,23 @@ body::-webkit-scrollbar-thumb:active {
   box-shadow: none;
   transition: box-shadow 0.25s ease, border-color 0.25s ease;
 }
+.poster-container::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 15px;
+  box-shadow: inset 0 0 0 2px var(--lh-accent, #ff4d6d);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  z-index: 4;
+}
 .media-card:hover .poster-container {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.46);
+  box-shadow: none;
+  border-color: var(--lh-accent, #ff4d6d);
+}
+.media-card:hover .poster-container::after {
+  opacity: 1;
 }
 .media-card:focus-visible .poster-container {
   border-color: var(--lh-accent);
@@ -1081,8 +1098,8 @@ body::-webkit-scrollbar-thumb:active {
   transition: box-shadow 0.25s ease, border-color 0.25s ease;
 }
 .media-card.cw-card:hover .poster-container.cw-poster-container {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.46);
+  box-shadow: none;
+  border-color: var(--lh-accent, #ff4d6d);
 }
 .media-card.cw-card:focus-visible .poster-container.cw-poster-container {
   border-color: var(--lh-accent);
@@ -1142,8 +1159,8 @@ body::-webkit-scrollbar-thumb:active {
 }
 
 .media-card.cw-card.cw-next-episode-card:hover .poster-container.cw-poster-container {
-  border-color: rgba(var(--lh-accent-rgb), 0.65);
-  box-shadow: inset 0 0 0 1px rgba(var(--lh-accent-rgb), 0.3);
+  border-color: var(--lh-accent, #ff4d6d);
+  box-shadow: none;
 }
 
 .media-card.cw-card.cw-next-episode-card .card-cw-remove-btn {
