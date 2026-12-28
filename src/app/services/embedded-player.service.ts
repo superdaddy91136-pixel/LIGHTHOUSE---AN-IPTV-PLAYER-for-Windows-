@@ -46,6 +46,7 @@ export interface SwitcherEpisodeData {
   stillUrl?: string;
   isWatched?: boolean;
   isCurrent?: boolean;
+  progressPercent?: number;
 }
 
 export interface SwitcherSeasonData {
@@ -2069,16 +2070,27 @@ export class EmbeddedPlayerService implements OnDestroy {
       }
     }
 
+    const enrichEpisodesForOverlay = () =>
+      this.episodes.map((e) => {
+        const cached = this.authoritativeProgressCache.get(e.id);
+        const pct = cached
+          ? (cached.completed ? 100 : Math.min(100, Math.max(0, Number(cached.progress_percent) || 0)))
+          : e.progressPercent;
+        return {
+          ...e,
+          isCurrent: e.id === this.currentChannel?.id,
+          isWatched: e.isWatched || Boolean(cached && (cached.completed || cached.progress_percent > 0 || cached.position_sec > 0)),
+          progressPercent: pct,
+        };
+      });
+
     emit('embedded-player-episodes-data', {
       seriesTitle: sanitizeShowTitle(this.seriesTitle),
       seriesPoster: this.seriesChannel?.image || this.currentChannel?.image,
       seasons: this.seasons,
       currentSeasonNum: this.currentSeasonNum,
       currentEpisodeId: this.currentChannel?.id,
-      episodes: this.episodes.map((e) => ({
-        ...e,
-        isCurrent: e.id === this.currentChannel?.id,
-      })),
+      episodes: enrichEpisodesForOverlay(),
       nextEpisode: nextEp,
     }).catch(console.warn);
   }
@@ -2499,6 +2511,9 @@ export class EmbeddedPlayerService implements OnDestroy {
                   dbRec.progress_percent > 0 ||
                   dbRec.last_watched > 0),
             );
+            const rawPct = dbRec
+              ? (dbRec.completed ? 100 : Number(dbRec.progress_percent) || 0)
+              : undefined;
             return {
               id: ch.id!,
               channel: ch,
@@ -2508,6 +2523,7 @@ export class EmbeddedPlayerService implements OnDestroy {
               stillUrl: ch.image,
               isWatched: isWatchedFromDb || (ch as any).last_watched != null,
               isCurrent: ch.id === this.currentChannel?.id,
+              progressPercent: rawPct != null ? Math.min(100, Math.max(0, rawPct)) : undefined,
             };
           });
           this.episodes.sort((a, b) => {
@@ -4437,6 +4453,9 @@ export class EmbeddedPlayerService implements OnDestroy {
             db.progress_percent > 0 ||
             db.last_watched > 0),
       );
+      const rawPct = db
+        ? (db.completed ? 100 : Number(db.progress_percent) || 0)
+        : undefined;
       return {
         id: ch.id!,
         channel: ch,
@@ -4446,6 +4465,7 @@ export class EmbeddedPlayerService implements OnDestroy {
         stillUrl: ch.image,
         isWatched: isWatchedDb || (ch as any).last_watched != null,
         isCurrent: ch.id === targetEpisode!.id,
+        progressPercent: rawPct != null ? Math.min(100, Math.max(0, rawPct)) : undefined,
       };
     });
 

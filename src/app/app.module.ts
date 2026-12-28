@@ -37,6 +37,7 @@ import { AmbientBackgroundComponent } from './ambient-background/ambient-backgro
 import { HomeDiscoveryComponent } from './home/home-discovery/home-discovery.component';
 import { MovieDetailComponent } from './movie-detail/movie-detail.component';
 import { TvDetailComponent } from './tv-detail/tv-detail.component';
+import { PersonDetailComponent } from './person-detail/person-detail.component';
 import { DragScrollDirective } from './directives/drag-scroll.directive';
 
 import { SplashScreenComponent } from './splash-screen/splash-screen.component';
@@ -53,6 +54,7 @@ import { TimeUntilPipe } from './pipes/time-until.pipe';
     HomeDiscoveryComponent,
     MovieDetailComponent,
     TvDetailComponent,
+    PersonDetailComponent,
     DragScrollDirective,
 
 

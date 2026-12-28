@@ -4,6 +4,8 @@ import {
   TmdbCrewMember,
   TmdbEpisodeDetail,
   TmdbMediaEnrichment,
+  TmdbPersonCredit,
+  TmdbPersonDetail,
   TmdbSeasonDetail,
   TmdbVideo,
 } from '../models/tmdb';
@@ -552,6 +554,90 @@ export class TmdbService implements OnDestroy {
   async getTvEpisodeExternalIds(tvId: number, seasonNumber: number, episodeNumber: number): Promise<any | null> {
     if (!tvId || seasonNumber == null || episodeNumber == null) return null;
     return await this.safeGet<any>(`/tv/${tvId}/season/${seasonNumber}/episode/${episodeNumber}/external_ids`);
+  }
+
+  /**
+   * Fetch TMDB person details along with deduplicated, top-ranked movie/TV credits.
+   */
+  async getPersonDetails(personId: number, signal?: AbortSignal): Promise<TmdbPersonDetail | null> {
+    if (!personId) return null;
+    const raw = await this.safeGet<any>(
+      `/person/${personId}`,
+      { append_to_response: 'combined_credits' },
+      signal,
+    );
+    if (!raw || !raw.id) return null;
+
+    const creditMap = new Map<string, TmdbPersonCredit>();
+    const extractYear = (dateStr?: string): string | undefined => {
+      if (!dateStr || typeof dateStr !== 'string') return undefined;
+      const match = dateStr.match(/^(\d{4})/);
+      return match ? match[1] : undefined;
+    };
+
+    const addCredit = (item: any, department: 'cast' | 'crew') => {
+      if (!item || !item.id) return;
+      const mediaType: 'movie' | 'tv' | undefined =
+        item.media_type === 'tv' ? 'tv' : item.media_type === 'movie' ? 'movie' : undefined;
+      if (!mediaType) return;
+      const title = (mediaType === 'tv' ? item.name : item.title) || item.original_name || item.original_title;
+      if (!title || typeof title !== 'string' || !title.trim()) return;
+
+      const key = `${mediaType}:${item.id}`;
+      const existing = creditMap.get(key);
+      const role = department === 'cast' ? item.character || undefined : item.job || item.department || undefined;
+      const next: TmdbPersonCredit = {
+        id: Number(item.id),
+        mediaType,
+        title: title.trim(),
+        originalTitle: mediaType === 'tv' ? item.original_name : item.original_title,
+        releaseYear: extractYear(mediaType === 'tv' ? item.first_air_date : item.release_date),
+        posterPath: item.poster_path || undefined,
+        backdropPath: item.backdrop_path || undefined,
+        popularity: Number(item.popularity) || 0,
+        voteCount: Number(item.vote_count) || 0,
+        voteAverage: Number(item.vote_average) || 0,
+        role,
+        department,
+        job: department === 'crew' ? item.job || undefined : undefined,
+      };
+
+      if (!existing) {
+        creditMap.set(key, next);
+        return;
+      }
+
+      // Prefer keeping Director/Creator/Writer job visibility when someone both acted and directed
+      const existingIsDirector = /director|creator/i.test(existing.job || '');
+      const nextIsDirector = /director|creator/i.test(next.job || '');
+      if (nextIsDirector && !existingIsDirector) {
+        creditMap.set(key, next);
+      } else if (department === 'cast' && existing.department === 'crew' && !existingIsDirector) {
+        creditMap.set(key, next);
+      }
+    };
+
+    const rawCast = Array.isArray(raw.combined_credits?.cast) ? raw.combined_credits.cast : [];
+    const rawCrew = Array.isArray(raw.combined_credits?.crew) ? raw.combined_credits.crew : [];
+    for (const c of rawCast) addCredit(c, 'cast');
+    for (const c of rawCrew) addCredit(c, 'crew');
+
+    const scoreCredit = (c: TmdbPersonCredit): number =>
+      (c.voteCount > 0 ? Math.log10(c.voteCount + 1) * 35 : 0) + c.popularity * 0.6;
+
+    const credits = Array.from(creditMap.values()).sort((a, b) => scoreCredit(b) - scoreCredit(a));
+
+    return {
+      id: Number(raw.id),
+      name: raw.name || '',
+      biography: typeof raw.biography === 'string' && raw.biography.trim() ? raw.biography.trim() : undefined,
+      profilePath: raw.profile_path || undefined,
+      birthday: raw.birthday || undefined,
+      deathday: raw.deathday || undefined,
+      placeOfBirth: raw.place_of_birth || undefined,
+      knownForDepartment: raw.known_for_department || undefined,
+      credits,
+    };
   }
 
   /**

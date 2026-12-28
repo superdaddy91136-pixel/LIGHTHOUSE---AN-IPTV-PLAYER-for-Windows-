@@ -291,6 +291,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   private heroOriginalUpgradeUrls = new Set<string>();
   private cwOriginalUpgradeUrls = new Set<string>();
   private decodedOriginalUrls = new Set<string>();
+  private decodedHeroLogoUrls = new Set<string>();
+  private failedHeroLogoUrls = new Set<string>();
+  private pendingHeroLogoLoads = new Map<string, Promise<boolean>>();
   private heroBackdropRotationCache?: Map<number, { idx: number; path: string }>;
   private isWindowFocused: boolean =
     typeof document === 'undefined' || typeof document.hasFocus !== 'function' ? true : document.hasFocus();
@@ -1145,6 +1148,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.heroOriginalUpgradeUrls.clear();
     this.cwOriginalUpgradeUrls.clear();
     this.decodedOriginalUrls.clear();
+    this.decodedHeroLogoUrls.clear();
+    this.failedHeroLogoUrls.clear();
+    this.pendingHeroLogoLoads.clear();
     this.detachActivityListeners();
     this.discoveryState.persistSnapshot();
     this.subs.forEach((s) => s.unsubscribe());
@@ -1503,16 +1509,16 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.hydrateHeroFromCached(hero, cached, true);
       }
 
-      // 2. Preload fast w1280 hero image and logo immediately, then upgrade active/next to original
-      this.preloadImage(hero.imageUrl);
-      this.preloadImage(hero.logoUrl);
+      // 2. Preload & decode fast w1280 hero image and logo immediately; defer original upgrade until ready
+      this.preloadImage(hero.imageUrl, true);
+      this.preloadImage(hero.logoUrl, true);
       const activeBackdropPath =
         hero.backdropPath ||
         (cached?.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION
           ? cached.heroBackdropPath
           : undefined);
       if (k <= 1 && activeBackdropPath) {
-        this.upgradeHeroToOriginal(hero, activeBackdropPath);
+        this.scheduleHeroOriginalUpgrade(hero, activeBackdropPath);
       }
 
       // 3. Skip queueing only when both logo state and high-res hero backdrop selection are verified
@@ -1689,6 +1695,113 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     return getTmdbBackdropUrl(backdropPath, size) || getTmdbBackdropUrl(backdropPath, 'original');
   }
 
+  private loadAndDecodeHeroLogo(url?: string): Promise<boolean> {
+    if (!url || typeof Image === 'undefined') return Promise.resolve(false);
+    if (this.failedHeroLogoUrls.has(url)) return Promise.resolve(false);
+    if (this.decodedHeroLogoUrls.has(url)) return Promise.resolve(true);
+
+    const existing = this.pendingHeroLogoLoads.get(url);
+    if (existing) return existing;
+
+    const promise = new Promise<boolean>((resolve) => {
+      const img = new Image();
+      this.preloadedImages.add(img);
+      const settle = (ok: boolean) => {
+        this.preloadedImages.delete(img);
+        this.pendingHeroLogoLoads.delete(url);
+        if (ok) {
+          this.decodedHeroLogoUrls.add(url);
+          this.preloadedImageUrls.add(url);
+        } else {
+          this.failedHeroLogoUrls.add(url);
+          this.preloadedImageUrls.delete(url);
+        }
+        resolve(ok);
+      };
+      img.onload = () => {
+        if (typeof img.decode === 'function') {
+          img.decode().then(() => settle(true), () => settle(true));
+        } else {
+          settle(true);
+        }
+      };
+      img.onerror = () => settle(false);
+      img.src = url;
+      if (img.complete) {
+        if (img.naturalWidth > 0) {
+          if (typeof img.decode === 'function') {
+            img.decode().then(() => settle(true), () => settle(true));
+          } else {
+            settle(true);
+          }
+        } else {
+          settle(false);
+        }
+      }
+    });
+
+    this.pendingHeroLogoLoads.set(url, promise);
+    return promise;
+  }
+
+  private applyHeroLogoWhenDecoded(
+    hero: HeroItem,
+    logoUrl: string,
+    persistMetadata: boolean = false,
+  ): void {
+    if (!logoUrl || this.failedHeroLogoUrls.has(logoUrl)) return;
+    if (hero.logoUrl === logoUrl) return;
+
+    const commit = () => {
+      if (this.isDestroyed || this.failedHeroLogoUrls.has(logoUrl)) return;
+      if (hero.logoUrl === logoUrl) return;
+      hero.logoUrl = logoUrl;
+      if (persistMetadata && hero.channel?.id) {
+        this.discoveryState.updateHeroItemMetadata(hero.channel.id, { logoUrl });
+      }
+      if (this.currentHero?.channel?.id === hero.channel?.id) {
+        this.cdr.markForCheck();
+      }
+    };
+
+    if (this.decodedHeroLogoUrls.has(logoUrl)) {
+      commit();
+      return;
+    }
+
+    void this.loadAndDecodeHeroLogo(logoUrl).then((ok) => {
+      if (ok) {
+        commit();
+      } else if (this.isBollywood(hero.channel) && !hero.logoUrl) {
+        this.removeHeroItem(hero.channel.id);
+      }
+    });
+  }
+
+  /**
+   * Avoids competing with the active hero's w1280 backdrop and w500 logo downloads
+   * by waiting for logo decode (when present) before upgrading to TMDB 'original'.
+   */
+  private scheduleHeroOriginalUpgrade(
+    hero?: HeroItem,
+    backdropPath?: string,
+    pendingLogoUrl?: string,
+  ): void {
+    if (!hero?.channel?.id || !backdropPath || typeof Image === 'undefined') return;
+    if (this.isDestroyed || this.isPageInactive() || this.isImageBroken(hero.channel.id)) return;
+
+    const logoUrl = pendingLogoUrl || hero.logoUrl;
+    if (!logoUrl || this.decodedHeroLogoUrls.has(logoUrl) || this.failedHeroLogoUrls.has(logoUrl)) {
+      this.upgradeHeroToOriginal(hero, backdropPath);
+      return;
+    }
+
+    void this.loadAndDecodeHeroLogo(logoUrl).then(() => {
+      if (this.isDestroyed || this.isPageInactive() || this.isImageBroken(hero.channel?.id)) return;
+      this.upgradeHeroToOriginal(hero, backdropPath);
+    });
+  }
+
   /**
    * Speed-first progressive upgrade: paints w1280 immediately and seamlessly
    * promotes the active/next hero to TMDB 'original' resolution once decoded.
@@ -1758,8 +1871,15 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       updatedRating = hero.contentRating;
     }
     if (!hero.logoUrl && cached.logoPath && cached.logoVersion === CURRENT_LOGO_ALGO_VERSION) {
-      hero.logoUrl = getTmdbLogoUrl(cached.logoPath, 'w500');
-      updatedLogo = hero.logoUrl;
+      const candidateLogo = getTmdbLogoUrl(cached.logoPath, 'w500');
+      if (candidateLogo && !this.failedHeroLogoUrls.has(candidateLogo)) {
+        if (this.decodedHeroLogoUrls.has(candidateLogo)) {
+          hero.logoUrl = candidateLogo;
+          updatedLogo = candidateLogo;
+        } else {
+          this.applyHeroLogoWhenDecoded(hero, candidateLogo, persistMetadata);
+        }
+      }
     }
 
     if (cached.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION) {
@@ -1878,8 +1998,8 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
     if (preview?.hero) {
       this.hydrateHeroFromSyncCache(preview.hero, true);
-      this.preloadImage(preview.hero.imageUrl);
-      this.preloadImage(preview.hero.logoUrl);
+      this.preloadImage(preview.hero.imageUrl, true);
+      this.preloadImage(preview.hero.logoUrl, true);
       const previewCached = this.tmdbEnrichment.getEnrichmentSync(preview.hero.channel);
       const previewPath =
         preview.hero.backdropPath ||
@@ -1887,7 +2007,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           ? previewCached.heroBackdropPath
           : undefined);
       if (previewPath) {
-        this.upgradeHeroToOriginal(preview.hero, previewPath);
+        this.scheduleHeroOriginalUpgrade(preview.hero, previewPath);
       }
     }
 
@@ -1929,7 +2049,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
             ? activeCached.heroBackdropPath
             : undefined);
         if (this.currentHero && activePath) {
-          this.upgradeHeroToOriginal(this.currentHero, activePath);
+          this.scheduleHeroOriginalUpgrade(this.currentHero, activePath);
         }
         this.cdr.markForCheck();
 
@@ -2140,6 +2260,9 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.heroOriginalUpgradeUrls.clear();
     this.cwOriginalUpgradeUrls.clear();
     this.decodedOriginalUrls.clear();
+    this.decodedHeroLogoUrls.clear();
+    this.failedHeroLogoUrls.clear();
+    this.pendingHeroLogoLoads.clear();
   }
 
   private getRowCardStep(rowId: string, el: HTMLElement): number {
@@ -2175,6 +2298,16 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       left: delta,
       behavior: "smooth",
     });
+  }
+
+  retryTmdbRecommendations(): void {
+    this.heroDiscoveryPromise = undefined;
+    this.personalizedDiscoveryPromise = undefined;
+    this.negativeCatalogMatchKeys.clear();
+    this.inFlightCatalogMatches.clear();
+    this.discoveryState.clearCache();
+    this.tmdbRecommendationsUnavailable = false;
+    this.loadDiscovery(true);
   }
 
   async loadDiscovery(isManualRefresh: boolean = false) {
@@ -6721,7 +6854,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         if (bd) imageUrl = bd;
       }
       if (cached.logoPath && cached.logoVersion === CURRENT_LOGO_ALGO_VERSION) {
-        logoUrl = getTmdbLogoUrl(cached.logoPath, 'w500');
+        const candidateLogo = getTmdbLogoUrl(cached.logoPath, 'w500');
+        if (candidateLogo && !this.failedHeroLogoUrls.has(candidateLogo)) {
+          logoUrl = candidateLogo;
+        }
       }
       if (cached.overview) {
         description = cached.overview;
@@ -7013,6 +7149,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
       let snapshotImageUrl = heroMatch.imageUrl;
       let snapshotBackdropPath = heroMatch.backdropPath;
+      let pendingUpgradePath: string | undefined;
       if (enrichment.heroBackdropVersion === CURRENT_HERO_BACKDROP_ALGO_VERSION) {
         const candidates = this.getHeroBackdropCandidates(enrichment);
         if (candidates.length > 0) {
@@ -7031,9 +7168,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
                 heroMatch.imageUrl = fastBd;
               }
             }
-            if (heroMatch.channel?.id === this.currentHero?.channel?.id) {
-              this.upgradeHeroToOriginal(heroMatch, chosenPath);
-            }
+            pendingUpgradePath = chosenPath;
           }
         } else {
           heroMatch.backdropPath = undefined;
@@ -7048,11 +7183,25 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           snapshotImageUrl = bd;
         }
       }
+      let pendingLogoUrl: string | undefined;
       if (enrichment.logoPath && enrichment.logoVersion === CURRENT_LOGO_ALGO_VERSION) {
-        heroMatch.logoUrl = getTmdbLogoUrl(enrichment.logoPath, 'w500');
-        this.preloadImage(heroMatch.logoUrl);
+        const nextLogoUrl = getTmdbLogoUrl(enrichment.logoPath, 'w500');
+        if (nextLogoUrl && !this.failedHeroLogoUrls.has(nextLogoUrl)) {
+          pendingLogoUrl = nextLogoUrl;
+          if (this.decodedHeroLogoUrls.has(nextLogoUrl)) {
+            heroMatch.logoUrl = nextLogoUrl;
+          } else {
+            this.applyHeroLogoWhenDecoded(heroMatch, nextLogoUrl, true);
+          }
+        } else if (nextLogoUrl && this.failedHeroLogoUrls.has(nextLogoUrl)) {
+          heroMatch.logoUrl = undefined;
+        }
       } else {
         heroMatch.logoUrl = undefined;
+      }
+
+      if (heroMatch.channel?.id === this.currentHero?.channel?.id && pendingUpgradePath) {
+        this.scheduleHeroOriginalUpgrade(heroMatch, pendingUpgradePath, pendingLogoUrl);
       }
       if (enrichment.overview) {
         heroMatch.description = enrichment.overview;
@@ -7089,6 +7238,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
   onHeroLogoError(hero?: HeroItem): void {
     if (!hero) return;
+    if (hero.logoUrl) {
+      this.failedHeroLogoUrls.add(hero.logoUrl);
+      this.decodedHeroLogoUrls.delete(hero.logoUrl);
+    }
     hero.logoUrl = undefined;
     if (hero.channel?.id) {
       this.discoveryState.updateHeroItemMetadata(hero.channel.id, { logoUrl: undefined });

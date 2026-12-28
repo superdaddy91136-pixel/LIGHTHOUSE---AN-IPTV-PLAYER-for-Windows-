@@ -2657,6 +2657,55 @@
       object-fit: cover;
     }
 
+    .ep-progress-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.22);
+      z-index: 2;
+    }
+
+    .ep-progress-fill {
+      height: 100%;
+      background: var(--lh-accent);
+      border-radius: 0 2px 2px 0;
+    }
+
+    @keyframes lhEpShimmer {
+      0% { background-position: -220px 0; }
+      100% { background-position: 220px 0; }
+    }
+
+    .ep-skeleton-card {
+      display: flex;
+      gap: 12px;
+      padding: 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      pointer-events: none;
+    }
+
+    .ep-skeleton-block {
+      background: linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.06) 25%,
+        rgba(255, 255, 255, 0.14) 50%,
+        rgba(255, 255, 255, 0.06) 75%
+      );
+      background-size: 440px 100%;
+      animation: lhEpShimmer 1.3s ease-in-out infinite;
+      border-radius: 4px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ep-skeleton-block {
+        animation: none;
+      }
+    }
+
     .ep-thumb-fallback {
       color: #666666;
       display: flex;
@@ -4368,6 +4417,7 @@
         episodes: []
       };
       let lastRenderedEpisodesScrollKey = '';
+      let episodesLoading = false;
 
       let channelsData = {
         currentChannelId: null,
@@ -4410,6 +4460,9 @@
         pinnedChannelIds: new Set(),
         pinnedFolderIds: new Set(),
         pinnedFolderNames: new Set(),
+        pinnedFolderSortIds: new Set(),
+        pinnedFolderSortNames: new Set(),
+        hasPinnedFolderSortSnapshot: false,
       };
 
       // NERD STATS (TECHNICAL DETAILS) STATE
@@ -7116,6 +7169,10 @@
         drawerEpisodes.classList.add('open');
         btnEpisodes.classList.add('active');
         activeHoverMenu = 'episodes';
+        if (!episodesData.episodes || episodesData.episodes.length === 0) {
+          episodesLoading = true;
+          renderEpisodes();
+        }
         tauriEmit('request-player-episodes');
         setTimeout(() => {
           const currentCard = episodeListContainer ? episodeListContainer.querySelector('.episode-card.current') : null;
@@ -7197,6 +7254,10 @@
           });
         }
         closeSeasonDropdown();
+        episodesLoading = true;
+        episodesData.episodes = [];
+        lastRenderedEpisodesScrollKey = '';
+        renderEpisodes();
         tauriEmit('request-change-season', {
           seasonId: selSeason.id,
           seasonNum: selSeason.seasonNum,
@@ -7330,6 +7391,22 @@
         lastRenderedEpisodesScrollKey = renderScrollKey;
         episodeListContainer.innerHTML = '';
         if (!episodesData.episodes || episodesData.episodes.length === 0) {
+          if (episodesLoading) {
+            for (let i = 0; i < 5; i++) {
+              const skel = document.createElement('div');
+              skel.className = 'ep-skeleton-card';
+              skel.setAttribute('aria-hidden', 'true');
+              skel.innerHTML = `
+                <div class="ep-skeleton-block" style="width:110px;height:64px;flex-shrink:0;"></div>
+                <div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:8px;">
+                  <div class="ep-skeleton-block" style="height:13px;width:${72 + (i % 3) * 10}%;"></div>
+                  <div class="ep-skeleton-block" style="height:11px;width:${40 + (i % 2) * 18}%;"></div>
+                </div>
+              `;
+              episodeListContainer.appendChild(skel);
+            }
+            return;
+          }
           const empty = document.createElement('div');
           empty.className = 'drawer-empty';
           empty.textContent = 'No episodes available';
@@ -7358,9 +7435,16 @@
             ? `<img class="ep-thumb-img" src="${artUrl}" alt="${escapeHtml(displayTitle)}" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" /><div class="ep-thumb-fallback" style="display:none;"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg></div>`
             : `<div class="ep-thumb-fallback"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg></div>`;
 
+          const rawPct = ep.progressPercent != null ? Number(ep.progressPercent) : 0;
+          const hasPartialProgress = Number.isFinite(rawPct) && rawPct > 1 && rawPct < 95;
+          const progressBarHtml = hasPartialProgress
+            ? `<div class="ep-progress-track"><div class="ep-progress-fill" style="width:${Math.min(100, Math.max(0, rawPct)).toFixed(1)}%"></div></div>`
+            : '';
+
           card.innerHTML = `
             <div class="ep-thumb-box">
               ${thumbContent}
+              ${progressBarHtml}
               <div class="ep-play-overlay">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
                   <path d="M8 5v14l11-7z"/>
@@ -7371,7 +7455,8 @@
               <span class="ep-title">${escapeHtml(displayTitle)}</span>
               <div class="ep-badges">
                 ${isCurrent ? '<span class="ep-playing-badge">PLAYING</span>' : ''}
-                ${!isCurrent && ep.isWatched ? '<span class="ep-watched-label">✓ Watched</span>' : ''}
+                ${!isCurrent && ep.isWatched && !hasPartialProgress ? '<span class="ep-watched-label">✓ Watched</span>' : ''}
+                ${!isCurrent && hasPartialProgress ? `<span class="ep-watched-label">${Math.round(rawPct)}% watched</span>` : ''}
               </div>
             </div>
           `;
@@ -8755,9 +8840,23 @@
       function renderFoldersList() {
         if (!foldersListContainer) return;
         foldersListContainer.innerHTML = '';
-        const foldersToRender = channelSwitcherState.isSearching
+        const rawFoldersToRender = channelSwitcherState.isSearching
           ? channelSwitcherState.matchingFolders
           : channelSwitcherState.folders;
+        const isPinnedAtOpen = (group) => {
+          if (!group) return false;
+          const numId = Number(group.id);
+          if (Number.isFinite(numId) && channelSwitcherState.pinnedFolderSortIds.has(numId)) {
+            return true;
+          }
+          const normName = String(group.name || '').trim().toLowerCase();
+          return !!normName && channelSwitcherState.pinnedFolderSortNames.has(normName);
+        };
+        const foldersToRender = [...rawFoldersToRender].sort((a, b) => {
+          const ap = isPinnedAtOpen(a) ? 0 : 1;
+          const bp = isPinnedAtOpen(b) ? 0 : 1;
+          return ap - bp;
+        });
 
         if (foldersCount) {
           foldersCount.textContent = String(foldersToRender.length);
@@ -9694,6 +9793,11 @@
         btnChannels.classList.add('active');
         const epoch = ++channelSwitcherState.openEpoch;
         channelSwitcherState.isOpen = true;
+        channelSwitcherState.pinnedFolderSortIds = new Set(channelSwitcherState.pinnedFolderIds);
+        channelSwitcherState.pinnedFolderSortNames = new Set(channelSwitcherState.pinnedFolderNames);
+        channelSwitcherState.hasPinnedFolderSortSnapshot =
+          channelSwitcherState.pinnedFolderSortIds.size > 0 ||
+          channelSwitcherState.pinnedFolderSortNames.size > 0;
         activeHoverMenu = 'channels';
         resetChannelSearchState();
 
@@ -10409,8 +10513,17 @@
         channelSwitcherState.pinnedFolderNames = new Set(
           folderNames.map((name) => String(name || '').trim().toLowerCase()).filter(Boolean)
         );
+        if (channelSwitcherState.isOpen && !channelSwitcherState.hasPinnedFolderSortSnapshot) {
+          channelSwitcherState.pinnedFolderSortIds = new Set(channelSwitcherState.pinnedFolderIds);
+          channelSwitcherState.pinnedFolderSortNames = new Set(channelSwitcherState.pinnedFolderNames);
+          channelSwitcherState.hasPinnedFolderSortSnapshot =
+            channelSwitcherState.pinnedFolderSortIds.size > 0 ||
+            channelSwitcherState.pinnedFolderSortNames.size > 0;
+          renderFoldersList();
+        } else {
+          syncAllVisibleFolderPinStates();
+        }
         syncAllVisibleChannelPinStates();
-        syncAllVisibleFolderPinStates();
       });
 
       tauriListen('player-channel-favorite-updated', (event) => {
@@ -11615,6 +11728,7 @@
       tauriListen('embedded-player-episodes-data', (event) => {
         if (event?.payload) {
           if (event.payload.reset) {
+            episodesLoading = false;
             episodesData = {
               seriesTitle: '',
               seriesPoster: '',
@@ -11641,6 +11755,9 @@
             incomingTitle && prevTitle && incomingTitle.toLowerCase() !== prevTitle.toLowerCase()
           );
           const hasIncomingEpisodes = Array.isArray(event.payload.episodes) && event.payload.episodes.length > 0;
+          if (hasIncomingEpisodes || Array.isArray(event.payload.episodes)) {
+            episodesLoading = false;
+          }
           const keepExisting = !isDifferentSeries && !hasIncomingEpisodes && episodesData.episodes && episodesData.episodes.length > 0 &&
             (incomingSeasonNum === episodesData.currentSeasonNum || !event.payload.episodes);
 

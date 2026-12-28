@@ -40,6 +40,7 @@ export class TmdbEnrichmentService {
   private crewRequests = new Map<string, Promise<void>>();
   private isPlaybackActive = false;
   private readonly MAX_CONCURRENT = 2;
+  private readonly MAX_URGENT_CONCURRENT = 4;
   private readonly REQUEST_DELAY_MS = 200;
 
   /**
@@ -321,6 +322,7 @@ export class TmdbEnrichmentService {
       if (this.getPriorityWeight(priority) > this.getPriorityWeight(existing.priority)) {
         this.queue.splice(existingIdx, 1);
         this.insertByPriority({ channel, priority });
+        this.processQueue();
       }
       return;
     }
@@ -330,13 +332,20 @@ export class TmdbEnrichmentService {
   }
 
   private processQueue(): void {
-    if (this.activeWorkers >= this.MAX_CONCURRENT || this.queue.length === 0) {
+    if (this.queue.length === 0) {
+      return;
+    }
+
+    const headPriority = this.queue[0]?.priority;
+    const isHighPriority = headPriority === 'urgent' || headPriority === 'high';
+    const maxWorkers = isHighPriority ? this.MAX_URGENT_CONCURRENT : this.MAX_CONCURRENT;
+    if (this.activeWorkers >= maxWorkers) {
       return;
     }
 
     // While video playback is active, suspend nonessential background queue
     // to preserve CPU for smooth video presentation. High priority user requests still execute.
-    if (this.isPlaybackActive && this.queue[0]?.priority !== 'urgent' && this.queue[0]?.priority !== 'high') {
+    if (this.isPlaybackActive && !isHighPriority) {
       return;
     }
 
@@ -354,7 +363,13 @@ export class TmdbEnrichmentService {
       .finally(() => {
         this.inFlightKeys.delete(key);
         this.activeWorkers--;
-        setTimeout(() => this.processQueue(), this.REQUEST_DELAY_MS);
+        const nextPriority = this.queue[0]?.priority;
+        const delay = nextPriority === 'urgent' || nextPriority === 'high' ? 0 : this.REQUEST_DELAY_MS;
+        if (delay === 0) {
+          this.processQueue();
+        } else {
+          setTimeout(() => this.processQueue(), delay);
+        }
       });
   }
 

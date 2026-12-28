@@ -1,0 +1,158 @@
+<div class="person-modal-shell">
+  <!-- Close button -->
+  <button type="button" class="person-modal-close" (click)="close()" aria-label="Close">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="18" y1="6" x2="6" y2="18"></line>
+      <line x1="6" y1="6" x2="18" y2="18"></line>
+    </svg>
+  </button>
+
+  <!-- Compact Header -->
+  <header class="person-modal-header" *ngIf="person">
+    <div class="person-avatar-frame">
+      <img
+        *ngIf="profilePhotoUrl && !profileBroken"
+        [src]="profilePhotoUrl"
+        (error)="onProfileError()"
+        [alt]="person.name"
+        class="person-avatar-img" />
+      <div *ngIf="!profilePhotoUrl || profileBroken" class="person-avatar-fallback">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z" />
+        </svg>
+      </div>
+    </div>
+
+    <div class="person-meta">
+      <h2 class="person-name">{{ personDetail?.name || person.name }}</h2>
+
+      <div class="person-pills">
+        <span class="person-pill person-pill--accent" *ngIf="primaryRoleLabel">{{ primaryRoleLabel }}</span>
+        <span class="person-pill" *ngIf="lifespanText">{{ lifespanText }}</span>
+      </div>
+
+      <div class="person-bio-wrap" *ngIf="personDetail?.biography">
+        <p class="person-bio" [class.clamped]="isBioLong && !isBioExpanded">
+          {{ personDetail?.biography }}
+        </p>
+        <button
+          *ngIf="isBioLong"
+          type="button"
+          class="person-bio-toggle"
+          (click)="toggleBio()">
+          {{ isBioExpanded ? 'Show less' : 'Read more' }}
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Scrollable Works Body -->
+  <div class="person-modal-body">
+    <div class="person-works-header">
+      <div class="d-flex align-items-center gap-2">
+        <h3 class="person-section-title mb-0">Top Work in Library</h3>
+        <span class="person-count-badge" *ngIf="!loading && matchedWorks.length > 0">
+          {{ matchedWorks.length }}
+        </span>
+      </div>
+
+      <div class="person-filter-chips" *ngIf="movieCount > 0 && tvCount > 0">
+        <button
+          type="button"
+          class="person-filter-chip"
+          [class.active]="activeFilter === 'all'"
+          (click)="setFilter('all')">
+          All ({{ matchedWorks.length }})
+        </button>
+        <button
+          type="button"
+          class="person-filter-chip"
+          [class.active]="activeFilter === 'movie'"
+          (click)="setFilter('movie')">
+          Movies ({{ movieCount }})
+        </button>
+        <button
+          type="button"
+          class="person-filter-chip"
+          [class.active]="activeFilter === 'tv'"
+          (click)="setFilter('tv')">
+          TV ({{ tvCount }})
+        </button>
+      </div>
+    </div>
+
+    <div class="person-empty-state" *ngIf="!loading && tmdbDisabled">
+      <p>TMDB is disabled. Enable TMDB in Settings to browse filmography.</p>
+    </div>
+
+    <div class="person-empty-state" *ngIf="!loading && !tmdbDisabled && errorMessage">
+      <p>{{ errorMessage }}</p>
+    </div>
+
+    <div class="person-works-grid" *ngIf="displayedWorks.length > 0">
+      <div
+        class="media-card person-work-card"
+        *ngFor="let work of displayedWorks; trackBy: trackByWork"
+        (click)="openWork(work)"
+        (keydown.enter)="openWork(work)"
+        tabindex="0"
+        role="button">
+        <div class="poster-container">
+          <img
+            *ngIf="work.artworkUrl && !isWorkImageBroken(work.channel.id)"
+            [src]="work.artworkUrl"
+            (error)="onWorkImageError(work.channel.id)"
+            [alt]="work.cleanTitle"
+            class="poster-img"
+            loading="lazy"
+            decoding="async" />
+          <div *ngIf="!work.artworkUrl || isWorkImageBroken(work.channel.id)" class="poster-fallback">
+            <svg class="fallback-icon mb-2" viewBox="0 0 24 24" fill="currentColor">
+              <path *ngIf="work.isTv" d="M21,3H3C1.89,3 1,3.89 1,5V17A2,2 0 0,0 3,19H8V21H16V19H21A2,2 0 0,0 23,17V5C23,3.89 22.1,3 21,3M21,17H3V5H21V17Z" />
+              <path *ngIf="!work.isTv" d="M18,4L20,8H17L15,4H13L15,8H12L10,4H8L10,8H7L5,4H4A2,2 0 0,0 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V4H18Z" />
+            </svg>
+            <span class="fallback-title">{{ work.cleanTitle }}</span>
+          </div>
+
+          <div class="card-hover-overlay">
+            <div class="hover-play-circle" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8,5.14V19.14L19,12.14L8,5.14Z" />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="person-work-info">
+          <div class="person-work-title" [title]="work.cleanTitle">{{ work.cleanTitle }}</div>
+          <div class="person-work-sub">
+            <span *ngIf="work.releaseYear">{{ work.releaseYear }}</span>
+            <span *ngIf="work.releaseYear && work.credit.role"> · </span>
+            <span *ngIf="work.credit.role" [title]="work.credit.role">{{ work.credit.role }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="person-works-grid" *ngIf="loading && displayedWorks.length === 0">
+      <div class="person-skeleton-card" *ngFor="let _ of skeletonPlaceholders"></div>
+    </div>
+
+    <div
+      class="person-empty-state"
+      *ngIf="!loading && !tmdbDisabled && !errorMessage && matchedWorks.length === 0 && !hasMoreCredits">
+      <p>No matching movies or TV shows found in your library for {{ person?.name }}.</p>
+    </div>
+
+    <div class="person-show-more-wrap" *ngIf="!loading && !tmdbDisabled && !errorMessage && hasMoreCredits">
+      <button
+        type="button"
+        class="person-show-more-btn"
+        [disabled]="loadingMore"
+        (click)="loadMore()">
+        <span *ngIf="!loadingMore">Show More</span>
+        <span *ngIf="loadingMore">Searching library…</span>
+      </button>
+    </div>
+  </div>
+</div>

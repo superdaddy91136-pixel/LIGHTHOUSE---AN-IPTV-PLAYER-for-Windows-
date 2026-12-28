@@ -35,6 +35,8 @@ import { TmdbCacheService } from '../services/tmdb-cache.service';
 import { TmdbConfigService } from '../services/tmdb-config.service';
 import { TmdbEnrichmentService } from '../services/tmdb-enrichment.service';
 import { TvDetailService } from '../services/tv-detail.service';
+import { MovieDetailService } from '../services/movie-detail.service';
+import { PersonDetailService } from '../services/person-detail.service';
 import { VersionMatchingService } from '../services/version-matching.service';
 import { FavoritesService } from '../services/favorites.service';
 import { EmbeddedPlayerService } from '../services/embedded-player.service';
@@ -76,6 +78,7 @@ export interface EnrichedEpisode {
   runtimeText?: string;
   rating?: number;
   isWatched?: boolean;
+  progressPercent?: number;
 }
 
 export interface UpcomingEpisode {
@@ -196,6 +199,8 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   constructor(
     private tvDetailService: TvDetailService,
+    private movieDetailService: MovieDetailService,
+    private personDetailService: PersonDetailService,
     private tmdbEnrichment: TmdbEnrichmentService,
     private tmdbCache: TmdbCacheService,
     public tmdbConfig: TmdbConfigService,
@@ -854,6 +859,20 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     return item.key;
   }
 
+  async openPerson(member: TmdbCreditCard): Promise<void> {
+    if (!member?.id) return;
+    const selected = await this.personDetailService.openPersonDetail(member);
+    if (!selected) return;
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      this.embeddedPlayer.stopPlayer().catch(console.warn);
+    }
+    if (selected.isTv) {
+      this.selectSimilarShow(selected.channel);
+    } else {
+      this.movieDetailService.openMovieDetail(selected.channel);
+    }
+  }
+
   onEpisodeImageError(episodeId: number): void {
     this.episodeImageErrors.add(episodeId);
   }
@@ -1229,6 +1248,12 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
           )
         : Boolean((epChannel as any).last_watched != null || this.readLegacyEpisodeProgress(cleanEpChannel.id) > 0);
 
+      const progressPercent = dbEntry
+        ? (dbEntry.completed
+            ? 100
+            : Math.min(100, Math.max(0, Number(dbEntry.progress_percent) || 0)))
+        : undefined;
+
       return {
         channel: cleanEpChannel,
         episodeNum: epNum,
@@ -1240,6 +1265,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         runtimeText: this.formatRuntime(tmdbEp?.runtime),
         rating: tmdbEp?.voteAverage,
         isWatched,
+        progressPercent,
       };
     });
 
@@ -1843,6 +1869,7 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
           stillUrl: e.stillUrl,
           isWatched: e.isWatched,
           isCurrent: e.channel.id === playChannel.id,
+          progressPercent: e.progressPercent,
         })),
         onSwitchEpisode: (ch: Channel) => this.onSwitchEpisode(ch),
       });

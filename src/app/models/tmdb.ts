@@ -33,6 +33,34 @@ export interface TmdbCreditCard {
   profilePath?: string;
 }
 
+export interface TmdbPersonCredit {
+  id: number;
+  mediaType: 'movie' | 'tv';
+  title: string;
+  originalTitle?: string;
+  releaseYear?: string;
+  posterPath?: string;
+  backdropPath?: string;
+  popularity: number;
+  voteCount: number;
+  voteAverage: number;
+  role?: string;
+  department?: 'cast' | 'crew';
+  job?: string;
+}
+
+export interface TmdbPersonDetail {
+  id: number;
+  name: string;
+  biography?: string;
+  profilePath?: string;
+  birthday?: string;
+  deathday?: string;
+  placeOfBirth?: string;
+  knownForDepartment?: string;
+  credits: TmdbPersonCredit[];
+}
+
 export interface TmdbVideo {
   id: string;
   key: string;

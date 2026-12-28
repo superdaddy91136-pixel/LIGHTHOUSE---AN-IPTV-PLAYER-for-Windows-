@@ -323,7 +323,10 @@
     </section>
 
       <div *ngIf="tmdbRecommendationsUnavailable" class="empty-prefs-notice text-center py-5 my-4">
-        <p class="text-secondary mb-0">TMDB recommendations are unavailable right now. Check your TMDB settings or try again later.</p>
+        <p class="text-secondary mb-3">TMDB recommendations are unavailable right now. Check your TMDB settings or try again.</p>
+        <button type="button" class="btn btn-outline-light rounded-pill px-4 py-2" (click)="retryTmdbRecommendations()">
+          Retry
+        </button>
       </div>
 
       <!-- Empty state if all rows filtered out by selected preference -->

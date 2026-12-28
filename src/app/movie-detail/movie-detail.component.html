@@ -259,7 +259,7 @@
 
       <!-- Real Cast & Crew Track -->
       <div class="cast-track progressive-fade-in" appDragScroll *ngIf="castAndCrew.length > 0">
-        <div class="cast-card" *ngFor="let member of castAndCrew; trackBy: trackByCreditKey" tabindex="0">
+        <div class="cast-card" *ngFor="let member of castAndCrew; trackBy: trackByCreditKey" tabindex="0" role="button" (click)="openPerson(member)" (keydown.enter)="openPerson(member)">
           <div class="cast-avatar-wrap">
             <img 
               *ngIf="member.profilePath && !isCastImageBroken(member.id)" 

@@ -31,6 +31,8 @@ import {
 } from '../services/embedded-player.service';
 import { AmbientBackgroundService } from '../services/ambient-background.service';
 import { MovieDetailService } from '../services/movie-detail.service';
+import { PersonDetailService } from '../services/person-detail.service';
+import { TvDetailService } from '../services/tv-detail.service';
 import { TmdbCacheService } from '../services/tmdb-cache.service';
 import { TmdbConfigService } from '../services/tmdb-config.service';
 import { TmdbEnrichmentService } from '../services/tmdb-enrichment.service';
@@ -136,6 +138,8 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   constructor(
     private movieDetailService: MovieDetailService,
+    private tvDetailService: TvDetailService,
+    private personDetailService: PersonDetailService,
     private tmdbEnrichment: TmdbEnrichmentService,
     private tmdbCache: TmdbCacheService,
     public tmdbConfig: TmdbConfigService,
@@ -687,6 +691,20 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
 
   trackByCreditKey(_index: number, item: TmdbCreditCard): string {
     return item.key;
+  }
+
+  async openPerson(member: TmdbCreditCard): Promise<void> {
+    if (!member?.id) return;
+    const selected = await this.personDetailService.openPersonDetail(member);
+    if (!selected) return;
+    if (this.embeddedPlayer.isPlayingEmbedded) {
+      this.embeddedPlayer.stopPlayer().catch(console.warn);
+    }
+    if (selected.isTv) {
+      this.tvDetailService.openTvDetail(selected.channel);
+    } else {
+      this.selectSimilarMovie(selected.channel);
+    }
   }
 
   public async refreshAuthoritativeWatchProgress(forceRefresh: boolean = false): Promise<void> {
