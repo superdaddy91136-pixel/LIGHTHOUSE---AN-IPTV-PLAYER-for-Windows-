@@ -30,10 +30,10 @@
 /* Favorite Icon Button & Immediate Tooltip */
 .btn-detail-favorite {
   position: relative;
-  width: 42px;
-  height: 42px;
-  min-width: 42px;
-  min-height: 42px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0;
   justify-content: center;
   border-radius: 50%;

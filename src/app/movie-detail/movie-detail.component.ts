@@ -33,7 +33,7 @@ import { AmbientBackgroundService } from '../services/ambient-background.service
 import { MovieDetailService } from '../services/movie-detail.service';
 import { PersonDetailService } from '../services/person-detail.service';
 import { TvDetailService } from '../services/tv-detail.service';
-import { TmdbCacheService } from '../services/tmdb-cache.service';
+import { CURRENT_LOGO_ALGO_VERSION, TmdbCacheService } from '../services/tmdb-cache.service';
 import { TmdbConfigService } from '../services/tmdb-config.service';
 import { TmdbEnrichmentService } from '../services/tmdb-enrichment.service';
 import { VersionMatchingService } from '../services/version-matching.service';
@@ -55,6 +55,7 @@ import {
 } from '../utils/detail-page-helpers';
 import {
   getTmdbBackdropUrl,
+  getTmdbLogoUrl,
   getTmdbPosterUrl,
   getTmdbProfileUrl,
 } from '../utils/tmdb-image';
@@ -75,6 +76,9 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   cleanTitle: string = '';
   backdropUrl?: string;
   currentBackdropPath?: string;
+  titleLogoUrl?: string;
+  titleLogoLoaded: boolean = false;
+  titleLogoError: boolean = false;
 
   private updateAmbientBackground(): void {
     const art = (!this.backdropError && this.backdropUrl) ? this.backdropUrl : (this.posterUrl || this.movie?.image);
@@ -329,6 +333,9 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.isBackdropFallback = false;
     this.currentBackdropPath = undefined;
     this.backdropRotationApplied = false;
+    this.titleLogoUrl = undefined;
+    this.titleLogoLoaded = false;
+    this.titleLogoError = false;
     this.castImageErrors.clear();
     this.hasWatchProgress = false;
     this.isMovieWatched = false;
@@ -595,12 +602,23 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         this.isBackdropFallback = false;
         this.backdropError = false;
         this.updateAmbientBackground();
+        this.upgradeBackdropToOriginal(chosenBackdrop, forMovieId ?? this.movie?.id);
       }
     } else {
       this.currentBackdropPath = undefined;
       this.backdropUrl = undefined;
       this.isBackdropFallback = false;
       this.updateAmbientBackground();
+    }
+
+    const candidateLogo =
+      enr.logoPath && enr.logoVersion === CURRENT_LOGO_ALGO_VERSION
+        ? getTmdbLogoUrl(enr.logoPath, 'w500')
+        : undefined;
+    if (candidateLogo !== this.titleLogoUrl) {
+      this.titleLogoUrl = candidateLogo;
+      this.titleLogoLoaded = false;
+      this.titleLogoError = false;
     }
 
     if (enr.posterPath) {
@@ -1159,6 +1177,47 @@ export class MovieDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.posterUrl = this.movie.image;
       this.imageError = false;
     }
+  }
+
+  /**
+   * Speed-first progressive upgrade: paints w1280 immediately and seamlessly
+   * promotes the full-screen backdrop to TMDB 'original' resolution once decoded.
+   */
+  private upgradeBackdropToOriginal(backdropPath: string, forMovieId?: number): void {
+    if (!backdropPath || typeof Image === 'undefined') return;
+    const originalUrl = getTmdbBackdropUrl(backdropPath, 'original');
+    if (!originalUrl || this.backdropUrl === originalUrl) return;
+
+    const reqId = this.enrichmentLoadRequestId;
+    const img = new Image();
+    const apply = () => {
+      if (this.enrichmentLoadRequestId !== reqId) return;
+      if (forMovieId != null && this.movie?.id !== forMovieId) return;
+      if (this.currentBackdropPath !== backdropPath || this.backdropError) return;
+      if (this.backdropUrl !== originalUrl) {
+        this.backdropUrl = originalUrl;
+        this.cdr.markForCheck();
+      }
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(apply, apply);
+      } else {
+        apply();
+      }
+    };
+    img.src = originalUrl;
+  }
+
+  onTitleLogoLoad(): void {
+    this.titleLogoLoaded = true;
+    this.cdr.markForCheck();
+  }
+
+  onTitleLogoError(): void {
+    this.titleLogoError = true;
+    this.titleLogoLoaded = false;
+    this.cdr.markForCheck();
   }
 
   onBackdropError(): void {

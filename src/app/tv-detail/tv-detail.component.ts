@@ -31,7 +31,7 @@ import {
 } from '../models/tmdb';
 import { buildCastAndCrewCards } from '../utils/tmdb-credits';
 import { MediaVersion } from '../models/version';
-import { TmdbCacheService } from '../services/tmdb-cache.service';
+import { CURRENT_LOGO_ALGO_VERSION, TmdbCacheService } from '../services/tmdb-cache.service';
 import { TmdbConfigService } from '../services/tmdb-config.service';
 import { TmdbEnrichmentService } from '../services/tmdb-enrichment.service';
 import { TvDetailService } from '../services/tv-detail.service';
@@ -62,6 +62,7 @@ import {
 } from '../utils/detail-page-helpers';
 import {
   getTmdbBackdropUrl,
+  getTmdbLogoUrl,
   getTmdbPosterUrl,
   getTmdbProfileUrl,
   getTmdbStillUrl,
@@ -111,6 +112,9 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   cleanTitle: string = '';
   backdropUrl?: string;
   currentBackdropPath?: string;
+  titleLogoUrl?: string;
+  titleLogoLoaded: boolean = false;
+  titleLogoError: boolean = false;
 
   private updateAmbientBackground(): void {
     const art = (!this.backdropError && this.backdropUrl) ? this.backdropUrl : (this.posterUrl || this.show?.image);
@@ -432,6 +436,9 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     this.isBackdropFallback = false;
     this.currentBackdropPath = undefined;
     this.backdropRotationApplied = false;
+    this.titleLogoUrl = undefined;
+    this.titleLogoLoaded = false;
+    this.titleLogoError = false;
     this.castImageErrors.clear();
     this.episodeImageErrors.clear();
     this.episodeCache.clear();
@@ -749,12 +756,23 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         this.isBackdropFallback = false;
         this.backdropError = false;
         this.updateAmbientBackground();
+        this.upgradeBackdropToOriginal(chosenBackdrop, forShowId ?? this.show?.id);
       }
     } else {
       this.currentBackdropPath = undefined;
       this.backdropUrl = undefined;
       this.isBackdropFallback = false;
       this.updateAmbientBackground();
+    }
+
+    const candidateLogo =
+      enr.logoPath && enr.logoVersion === CURRENT_LOGO_ALGO_VERSION
+        ? getTmdbLogoUrl(enr.logoPath, 'w500')
+        : undefined;
+    if (candidateLogo !== this.titleLogoUrl) {
+      this.titleLogoUrl = candidateLogo;
+      this.titleLogoLoaded = false;
+      this.titleLogoError = false;
     }
 
     if (enr.posterPath) {
@@ -2034,6 +2052,47 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.posterUrl = this.show.image;
       this.imageError = false;
     }
+  }
+
+  /**
+   * Speed-first progressive upgrade: paints w1280 immediately and seamlessly
+   * promotes the full-screen backdrop to TMDB 'original' resolution once decoded.
+   */
+  private upgradeBackdropToOriginal(backdropPath: string, forShowId?: number): void {
+    if (!backdropPath || typeof Image === 'undefined') return;
+    const originalUrl = getTmdbBackdropUrl(backdropPath, 'original');
+    if (!originalUrl || this.backdropUrl === originalUrl) return;
+
+    const reqId = this.enrichmentLoadRequestId;
+    const img = new Image();
+    const apply = () => {
+      if (this.enrichmentLoadRequestId !== reqId) return;
+      if (forShowId != null && this.show?.id !== forShowId) return;
+      if (this.currentBackdropPath !== backdropPath || this.backdropError) return;
+      if (this.backdropUrl !== originalUrl) {
+        this.backdropUrl = originalUrl;
+        this.cdr.markForCheck();
+      }
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(apply, apply);
+      } else {
+        apply();
+      }
+    };
+    img.src = originalUrl;
+  }
+
+  onTitleLogoLoad(): void {
+    this.titleLogoLoaded = true;
+    this.cdr.markForCheck();
+  }
+
+  onTitleLogoError(): void {
+    this.titleLogoError = true;
+    this.titleLogoLoaded = false;
+    this.cdr.markForCheck();
   }
 
   onBackdropError(): void {

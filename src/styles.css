@@ -1588,7 +1588,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   z-index: 30;
   width: calc(100% + 108px);
   margin-left: -108px;
-  min-height: 480px;
+  min-height: 100vh;
   display: flex;
   align-items: flex-end;
   overflow: visible;
@@ -1601,15 +1601,15 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   pointer-events: none;
   overflow: hidden;
   background: transparent;
-  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 54%, rgba(0, 0, 0, 0.52) 78%, transparent 100%);
-  mask-image: linear-gradient(180deg, #000 0%, #000 54%, rgba(0, 0, 0, 0.52) 78%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 76%, rgba(0, 0, 0, 0.55) 90%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 76%, rgba(0, 0, 0, 0.55) 90%, transparent 100%);
 }
 .movie-backdrop-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: center 20%;
-  filter: brightness(0.90) contrast(1.04) saturate(1.08);
+  filter: brightness(0.92) contrast(1.04) saturate(1.08);
   transform: none;
   image-rendering: auto;
   transition: opacity 0.4s ease, filter 0.3s ease;
@@ -1625,9 +1625,9 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   width: 100%;
   height: 100%;
   background: radial-gradient(
-    ellipse 85% 65% at 65% 35%,
-    rgba(255, 255, 255, 0.06) 0%,
-    rgba(0, 0, 0, 0.25) 45%,
+    ellipse 90% 75% at 62% 45%,
+    rgba(255, 255, 255, 0.07) 0%,
+    rgba(0, 0, 0, 0.22) 50%,
     transparent 100%
   );
   pointer-events: none;
@@ -1639,25 +1639,25 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   background: 
     linear-gradient(
       90deg,
-      rgba(0, 0, 0, 0.78) 0%,
-      rgba(0, 0, 0, 0.68) calc(108px + 2rem),
-      rgba(0, 0, 0, 0.48) 32%,
-      rgba(0, 0, 0, 0.22) 52%,
-      rgba(0, 0, 0, 0.05) 68%,
-      transparent 82%
+      rgba(0, 0, 0, 0.72) 0%,
+      rgba(0, 0, 0, 0.60) calc(108px + 2rem),
+      rgba(0, 0, 0, 0.40) 32%,
+      rgba(0, 0, 0, 0.14) 50%,
+      rgba(0, 0, 0, 0.03) 64%,
+      transparent 76%
     ),
     linear-gradient(
       to top,
-      rgba(0, 0, 0, 0.72) 0%,
-      rgba(0, 0, 0, 0.45) 18%,
-      rgba(0, 0, 0, 0.18) 38%,
-      transparent 65%
+      rgba(0, 0, 0, 0.68) 0%,
+      rgba(0, 0, 0, 0.38) 16%,
+      rgba(0, 0, 0, 0.12) 34%,
+      transparent 55%
     ),
     linear-gradient(
       to bottom,
-      rgba(0, 0, 0, 0.40) 0%,
-      rgba(0, 0, 0, 0.10) 18%,
-      transparent 35%
+      rgba(0, 0, 0, 0.36) 0%,
+      rgba(0, 0, 0, 0.08) 16%,
+      transparent 32%
     );
 }
 .movie-backdrop-vignette {
@@ -1677,7 +1677,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   position: relative;
   z-index: 10;
   width: 100%;
-  padding: 5rem 2.5rem 2rem calc(108px + 2.5rem);
+  padding: 5rem 2.5rem clamp(5rem, 11vh, 7.5rem) calc(108px + 2.5rem);
 }
 .hero-inner {
   display: flex;
@@ -1800,7 +1800,31 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   border: 1px solid rgba(234, 179, 8, 0.28);
 }
 
-/* Title */
+/* Title / TMDB Logo */
+.movie-title-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 2.2rem;
+}
+.movie-detail-logo {
+  position: absolute;
+  max-width: min(400px, 100%);
+  max-height: 96px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  object-position: left center;
+  opacity: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.7)) drop-shadow(0 4px 16px rgba(0, 0, 0, 0.8));
+  transition: opacity 0.28s ease-out;
+}
+.movie-detail-logo.is-loaded {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+}
 .movie-detail-title {
   font-size: clamp(1.6rem, 3vw, 2.5rem);
   font-weight: 800;
@@ -1891,46 +1915,103 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   z-index: 50;
 }
 .btn-detail-play {
-  background: #ffffff;
-  color: #15171d;
-  border: 1px solid #ffffff;
+  position: relative;
+  height: 44px;
+  padding: 0 26px;
+  background: linear-gradient(180deg, #ffffff 0%, #eaedf2 100%);
+  color: #12141a;
+  border: 1px solid rgba(255, 255, 255, 0.92);
   border-radius: 9999px;
-  padding: 10px 26px;
   font-weight: 700;
-  font-size: 0.95rem;
+  font-size: 0.94rem;
+  line-height: 1;
+  letter-spacing: -0.01em;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   cursor: pointer;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  transition: all 0.2s ease;
+  white-space: nowrap;
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  transition:
+    transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.2s ease;
+  user-select: none;
 }
 .btn-detail-play svg {
-  width: 1.15rem;
-  height: 1.15rem;
+  width: 1.12rem;
+  height: 1.12rem;
+  flex-shrink: 0;
+  margin-left: -2px;
   filter: none;
 }
+.btn-detail-play .btn-play-meta {
+  font-weight: 600;
+  opacity: 0.68;
+}
+.btn-detail-play .btn-play-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(18, 20, 26, 0.22);
+  border-top-color: #12141a;
+  border-radius: 50%;
+  flex-shrink: 0;
+  animation: btnPlaySpin 0.65s linear infinite;
+}
+@keyframes btnPlaySpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .btn-detail-play:hover:not(:disabled) {
-  transform: scale(1.03);
-  background: #f1f3f5;
-  border-color: #f1f3f5;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  transform: translateY(-1px) scale(1.02);
+  background: linear-gradient(180deg, #ffffff 0%, #f3f5f8 100%);
+  border-color: #ffffff;
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.48),
+    0 0 22px rgba(255, 255, 255, 0.16),
+    inset 0 1px 0 #ffffff;
+}
+.btn-detail-play:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.btn-detail-play:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 3px rgba(255, 255, 255, 0.4),
+    0 10px 28px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 #ffffff;
 }
 .btn-detail-play:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: not-allowed;
   transform: none;
 }
+.btn-detail-play.is-starting:disabled {
+  opacity: 0.9;
+  cursor: wait;
+}
 .btn-detail-secondary {
+  height: 44px;
   background: rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 9999px;
-  padding: 10px 20px;
+  padding: 0 20px;
   color: #ffffff;
   font-weight: 600;
   font-size: 0.88rem;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -1980,26 +2061,30 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   z-index: 60;
 }
 .btn-detail-versions {
+  height: 44px;
   background: rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 9999px;
-  padding: 10px 18px;
+  padding: 0 18px;
   color: #ffffff;
   font-weight: 600;
   font-size: 0.88rem;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.15);
   transition: all 0.2s ease;
   user-select: none;
 }
 .btn-detail-versions:hover,
 .btn-detail-versions.active {
   background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.3);
+  border-color: rgba(255, 255, 255, 0.32);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 .btn-detail-versions.active .detail-tooltip {
   opacity: 0 !important;
@@ -2207,6 +2292,9 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   padding: 0 2.5rem;
   max-width: 1280px;
   margin: 0 auto;
+}
+.movie-hero-banner + .movie-body-section {
+  padding-top: 2rem;
 }
 .section-block {
   background: rgba(255, 255, 255, 0.03);
@@ -2575,7 +2663,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
 /* ── Responsive: Medium ── */
 @media (max-width: 900px) {
   .movie-hero-content {
-    padding: 5rem 1.5rem 1.5rem calc(108px + 1.5rem);
+    padding: 5rem 1.5rem clamp(4rem, 9vh, 6rem) calc(108px + 1.5rem);
   }
   .hero-poster-col {
     flex: 0 0 160px;
@@ -2617,7 +2705,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
 /* ── Responsive: Small ── */
 @media (max-width: 640px) {
   .movie-hero-content {
-    padding: 4.5rem 1rem 1rem calc(86px + 1rem);
+    padding: 4.5rem 1rem 3rem calc(86px + 1rem);
   }
   .hero-inner {
     flex-direction: column;
@@ -2631,6 +2719,14 @@ body:has(app-tv-detail)::-webkit-scrollbar {
   }
   .hero-info-col {
     align-items: center;
+  }
+  .movie-title-wrap {
+    justify-content: center;
+  }
+  .movie-detail-logo {
+    max-width: min(300px, 100%);
+    max-height: 78px;
+    object-position: center center;
   }
   .hero-badges {
     justify-content: center;
@@ -2688,6 +2784,7 @@ body:has(app-tv-detail)::-webkit-scrollbar {
 /* ── Seasons & Episodes Section ── */
 .episodes-section-block {
   padding: 1.5rem;
+  margin-bottom: 1.5rem;
 }
 
 .seasons-header-row {

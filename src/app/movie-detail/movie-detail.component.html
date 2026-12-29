@@ -92,8 +92,19 @@
             <span class="detail-badge badge-quality" *ngIf="qualityBadge">{{ qualityBadge }}</span>
           </div>
 
-          <!-- Title -->
-          <h1 class="movie-detail-title">{{ cleanTitle }}</h1>
+          <!-- Title / TMDB Logo -->
+          <div class="movie-title-wrap">
+            <img
+              *ngIf="titleLogoUrl && !titleLogoError"
+              [src]="titleLogoUrl"
+              (load)="onTitleLogoLoad()"
+              (error)="onTitleLogoError()"
+              alt="{{ cleanTitle }}"
+              class="movie-detail-logo"
+              [class.is-loaded]="titleLogoLoaded"
+              draggable="false" />
+            <h1 class="movie-detail-title" *ngIf="!titleLogoUrl || titleLogoError || !titleLogoLoaded">{{ cleanTitle }}</h1>
+          </div>
 
           <!-- Tagline -->
           <p class="movie-tagline progressive-fade-in" *ngIf="enrichment?.tagline">"{{ enrichment?.tagline }}"</p>
@@ -140,19 +151,27 @@
           <div class="movie-actions-row">
             <button 
               class="btn-detail-play" 
+              [class.is-starting]="isStartingPlayback"
               (click)="watchNow()" 
               [disabled]="isStartingPlayback">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path *ngIf="!embeddedPlayer.isPlayingEmbedded" d="M8,5.14V19.14L19,12.14L8,5.14Z" />
-                <path *ngIf="embeddedPlayer.isPlayingEmbedded" d="M18,18H6V6H18V18Z" />
+              <span *ngIf="isStartingPlayback" class="btn-play-spinner" aria-hidden="true"></span>
+              <svg *ngIf="!isStartingPlayback && !embeddedPlayer.isPlayingEmbedded" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M6.5 5.2c0-.95 1.03-1.54 1.85-1.06l10.6 6.8a1.23 1.23 0 0 1 0 2.12l-10.6 6.8c-.82.48-1.85-.11-1.85-1.06V5.2z" />
               </svg>
-              <span>{{ isStartingPlayback ? 'Starting...' : (embeddedPlayer.isPlayingEmbedded ? 'Stop' : (hasWatchProgress ? (resumeRemainingText ? 'Resume · ' + resumeRemainingText : 'Resume') : 'Watch Now')) }}</span>
+              <svg *ngIf="!isStartingPlayback && embeddedPlayer.isPlayingEmbedded" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+              </svg>
+              <span *ngIf="isStartingPlayback">Starting...</span>
+              <span *ngIf="!isStartingPlayback && embeddedPlayer.isPlayingEmbedded">Stop</span>
+              <span *ngIf="!isStartingPlayback && !embeddedPlayer.isPlayingEmbedded">
+                {{ hasWatchProgress ? 'Resume' : 'Watch Now' }}<span class="btn-play-meta" *ngIf="hasWatchProgress && resumeRemainingText"> · {{ resumeRemainingText }}</span>
+              </span>
             </button>
 
             <!-- VERSIONS DROPDOWN (Watch Now | Versions (N) ▾) -->
-            <div class="versions-dropdown-container progressive-fade-in" *ngIf="versions.length > 0">
+            <div class="versions-dropdown-container" *ngIf="versions.length > 0">
               <button 
-                class="btn-detail-versions detail-tooltip-trigger" 
+                class="btn-detail-versions detail-tooltip-trigger progressive-fade-in" 
                 [class.active]="showVersionsMenu" 
                 (click)="toggleVersionsMenu($event)"
                 [attr.aria-label]="'Select version (' + versions.length + ' available)'">
@@ -204,7 +223,7 @@
               </div>
             </div>
             <!-- Versions skeleton placeholder while loading versions -->
-            <div class="skeleton-button skeleton-shimmer" style="width: 62px; height: 42px;" *ngIf="loadingVersions && versions.length === 0"></div>
+            <div class="skeleton-button skeleton-shimmer" style="width: 62px; height: 44px;" *ngIf="loadingVersions && versions.length === 0"></div>
 
             <button 
               type="button"
@@ -242,7 +261,7 @@
               </svg>
               <span>Watch Trailer</span>
             </button>
-            <div class="skeleton-button skeleton-shimmer" style="width: 130px; height: 42px;" *ngIf="!trailer && loadingEnrichment"></div>
+            <div class="skeleton-button skeleton-shimmer" style="width: 130px; height: 44px;" *ngIf="!trailer && loadingEnrichment"></div>
           </div>
 
         </div>
@@ -463,8 +482,8 @@
 
           <div class="movie-actions-row">
             <div class="skeleton-button skeleton-shimmer" style="width: 140px; height: 44px;"></div>
-            <div class="skeleton-button skeleton-shimmer" style="width: 72px; height: 42px;"></div>
-            <div class="skeleton-button skeleton-shimmer" style="width: 42px; height: 42px; border-radius: 50%;"></div>
+            <div class="skeleton-button skeleton-shimmer" style="width: 72px; height: 44px;"></div>
+            <div class="skeleton-button skeleton-shimmer" style="width: 44px; height: 44px; border-radius: 50%;"></div>
           </div>
         </div>
       </div>
