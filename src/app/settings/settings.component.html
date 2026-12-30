@@ -1,25 +1,30 @@
 <div class="settings-page">
   <!-- Top Navigation & Header Bar -->
   <header class="settings-nav-header">
-    <button 
-      type="button" 
-      class="lh-back-btn btn-back-glass" 
-      (click)="goBack()" 
-      title="Go back (Esc)" 
+    <button
+      type="button"
+      class="lh-back-btn btn-back-glass"
+      (click)="goBack()"
+      title="Go back (Esc)"
       aria-label="Go back">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M15 18l-6-6 6-6" />
       </svg>
     </button>
     <div class="settings-header-text">
-      <h1 class="settings-main-title">Settings</h1>
-      <p class="settings-main-subtitle">Preferences, playback engine, sources and system configuration</p>
+      <div class="settings-title-line">
+        <h1 class="settings-main-title">Settings</h1>
+        <span class="settings-saved-pill" [class.visible]="showSavedIndicator" aria-live="polite">
+          Saved
+        </span>
+      </div>
+      <p class="settings-main-subtitle">Preferences, playback engine, sources, and data</p>
     </div>
   </header>
 
   <!-- Two-Column Desktop Settings Shell -->
   <div class="settings-shell">
-    <!-- Left Navigation Sidebar -->
+    <!-- Left Navigation Rail -->
     <aside
       class="settings-sidebar"
       role="tablist"
@@ -33,12 +38,14 @@
           <path d="M21 21l-4.35-4.35" />
         </svg>
         <input
+          #settingsSearchInput
           type="text"
           class="sidebar-search-input"
           placeholder="Search settings..."
           aria-label="Search settings"
           [ngModel]="settingsSearch"
           (ngModelChange)="onSettingsSearchChange($event)" />
+        <kbd *ngIf="!settingsSearch" class="sidebar-search-kbd" aria-hidden="true">Ctrl F</kbd>
         <button
           *ngIf="settingsSearch"
           type="button"
@@ -51,7 +58,7 @@
           </svg>
         </button>
       </div>
-      
+
       <div class="sidebar-category-list">
         <button
           type="button"
@@ -77,13 +84,7 @@
       </div>
 
       <div class="sidebar-footer">
-        <button type="button" [disabled]="memory.Loading" (click)="nuke()" class="btn-danger-glass settings-logout-button">
-          <svg viewBox="0 0 24 24" fill="currentColor" class="btn-icon-sm">
-            <path d="M14.04,12H10V11H5.5A3.5,3.5 0 0,1 2,7.5A3.5,3.5 0 0,1 5.5,4C6.53,4 7.45,4.44 8.09,5.15C8.5,3.35 10.08,2 12,2C13.92,2 15.5,3.35 15.91,5.15C16.55,4.44 17.47,4 18.5,4A3.5,3.5 0 0,1 22,7.5A3.5,3.5 0 0,1 18.5,11H14.04V12M10,16.9V15.76H5V13.76H19V15.76H14.04V16.92L20,19.08C20.58,19.29 21,19.84 21,20.5A1.5,1.5 0 0,1 19.5,22H4.5A1.5,1.5 0 0,1 3,20.5C3,19.84 3.42,19.29 4,19.08L10,16.9Z" />
-          </svg>
-          <span>Log Out</span>
-        </button>
-        <span class="sidebar-app-tag">Lighthouse</span>
+        <span class="sidebar-app-tag">{{ appName }} v{{ appVersion }}</span>
       </div>
     </aside>
 
@@ -96,49 +97,71 @@
       tabindex="0"
       [attr.aria-labelledby]="'settings-tab-' + activeCategory">
 
+      <!-- Cross-Category Search Results Header -->
+      <div *ngIf="isSearching" class="search-results-bar">
+        <div class="search-results-meta">
+          <span class="search-results-label">
+            {{ filteredCategories.length > 0
+              ? 'Matches across ' + filteredCategories.length + (filteredCategories.length === 1 ? ' category' : ' categories')
+              : 'No matching settings found for "' + settingsSearch + '"' }}
+          </span>
+          <button type="button" class="btn-reset-section" (click)="clearSettingsSearch()">
+            Clear search
+          </button>
+        </div>
+        <div *ngIf="filteredCategories.length > 1" class="search-results-chips">
+          <button
+            *ngFor="let cat of filteredCategories; trackBy: trackByCategory"
+            type="button"
+            class="search-jump-chip"
+            (click)="scrollToCategory(cat.id)">
+            {{ cat.label }}
+          </button>
+        </div>
+      </div>
+
       <!-- ========================================== -->
-      <!-- 1. GENERAL CATEGORY                        -->
+      <!-- 1. GENERAL                                 -->
       <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'general'">
+      <div id="settings-cat-general" class="settings-category" [hidden]="!isCategoryVisible('general')">
         <div class="category-header">
           <h2 class="category-title">General</h2>
-          <p class="category-subtitle">Startup section, catalog ordering, and interface scale</p>
+          <p class="category-subtitle">Startup page, catalog ordering, Live TV defaults, and interface scale</p>
         </div>
 
         <div class="settings-section" [hidden]="!matchesSearch('general startup page home discovery live tv movies tv shows default catalog sorting')">
           <div class="section-header-row">
             <h3 class="section-title">Startup &amp; Catalog</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('general-startup')">
-              Reset section to default
+            <button type="button" class="btn-reset-section" (click)="resetSection('general-startup')" title="Reset section to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
-            <!-- Startup Page -->
             <div class="setting-item" [hidden]="!matchesSearch('general startup page shown at startup launch home discovery live tv movies tv shows')">
               <div class="setting-meta">
-                <label class="setting-title" for="startupPageSelect">Page Shown at Startup</label>
-                <p class="setting-hint">The primary screen opened when launching Lighthouse</p>
+                <span class="setting-title">Page Shown at Startup</span>
+                <p class="setting-hint">First screen opened when launching {{ appName }}</p>
               </div>
               <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select id="startupPageSelect" class="modern-select" (ngModelChange)="onStartupPageChange()" [(ngModel)]="startupPage">
-                    <option value="home">Home Discovery</option>
-                    <option value="livetv">Live TV</option>
-                    <option value="movies">Movies</option>
-                    <option value="tvshows">TV Shows</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
+                <div class="segmented-control" role="radiogroup" aria-label="Page shown at startup">
+                  <button
+                    *ngFor="let opt of startupPageOptions"
+                    type="button"
+                    class="segmented-btn"
+                    role="radio"
+                    [attr.aria-checked]="startupPage === opt.value"
+                    [class.active]="startupPage === opt.value"
+                    (click)="setStartupPage(opt.value)">
+                    {{ opt.label }}
+                  </button>
                 </div>
               </div>
             </div>
 
-            <!-- Default Sort -->
             <div class="setting-item" [hidden]="!matchesSearch('general default catalog sorting ordering channels movies series')">
               <div class="setting-meta">
                 <label class="setting-title" for="defaultSortSelect">Default Catalog Sorting</label>
-                <p class="setting-hint">Initial ordering applied to channels, movies, and series lists</p>
+                <p class="setting-hint">Initial ordering for channels, movies, and series lists</p>
               </div>
               <div class="setting-control">
                 <div class="modern-select-wrapper">
@@ -156,364 +179,31 @@
           </div>
         </div>
 
-        <div class="settings-section" [hidden]="!matchesSearch('general display scale interface scaling zoom high-dpi')">
-          <div class="section-header-row">
-            <h3 class="section-title">Display &amp; Scale</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('general-display')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <!-- UI Zoom / Scale -->
-            <div class="setting-item">
-              <div class="setting-meta">
-                <label class="setting-title" for="zoomSelect">Interface Scaling</label>
-                <p class="setting-hint">Adjust window zoom level for high-DPI displays and viewing distance</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select id="zoomSelect" class="modern-select" [(ngModel)]="settings.zoom" (ngModelChange)="onZoomChange()">
-                    <option *ngFor="let opt of zoomOptions" [ngValue]="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ========================================== -->
-      <!-- 2. PLAYBACK CATEGORY                       -->
-      <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'playback'">
-        <div class="category-header">
-          <h2 class="category-title">Playback</h2>
-          <p class="category-subtitle">Audio volume, network buffer, and GPU video decoding</p>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('playback audio buffering remember last volume startup volume level stream caching buffer preset low latency balanced smooth auto reconnect stream failure retry count')">
-          <div class="section-header-row">
-            <h3 class="section-title">Audio &amp; Buffering</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('playback-audio')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <!-- Remember Last Volume -->
-            <div class="setting-item" [hidden]="!matchesSearch('playback audio remember last volume overlay')">
-              <div class="setting-meta">
-                <label class="setting-title" for="rememberVolumeSwitch">Remember Last Volume</label>
-                <p class="setting-hint">Automatically save overlay volume changes for future sessions. Turn off to always launch at the fixed startup volume below.</p>
-              </div>
-              <div class="setting-control">
-                <label class="modern-toggle" for="rememberVolumeSwitch">
-                  <input 
-                    id="rememberVolumeSwitch" 
-                    type="checkbox"
-                    [(ngModel)]="settings.remember_volume" 
-                    (ngModelChange)="updateSettings()" />
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <!-- Startup Volume -->
-            <div class="setting-item" [hidden]="!matchesSearch('playback audio startup volume level fixed remembered')">
-              <div class="setting-meta">
-                <label class="setting-title" for="startVolumeSlider">Startup Volume Level</label>
-                <p class="setting-hint">{{ settings.remember_volume ? 'Current remembered audio level (updated automatically from overlay changes). Applies on next playback.' : 'Fixed initial audio level applied when opening streams. Applies on next playback.' }}</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-slider-wrapper">
-                  <svg class="slider-icon" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77zm-2.5 9L7 7H3v10h4l4.5 4.5v-18z" />
-                  </svg>
-                  <input 
-                    id="startVolumeSlider" 
-                    type="range" 
-                    class="modern-range" 
-                    min="0" 
-                    max="100" 
-                    step="1"
-                    [(ngModel)]="settings.volume" 
-                    (ngModelChange)="onVolumeChange()" />
-                  <span class="slider-badge">{{ settings.volume }}%</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- Stream Caching -->
-            <div class="setting-item" [hidden]="!matchesSearch('playback buffering stream caching buffer live delay')">
-              <div class="setting-meta">
-                <label class="setting-title" for="streamCacheSwitch">Stream Caching Buffer</label>
-                <p class="setting-hint">Buffer incoming stream data to prevent playback stutter. Disabling skips large cache buffers and lowers live delay. Applies on next playback.</p>
-              </div>
-              <div class="setting-control">
-                <label class="modern-toggle" for="streamCacheSwitch">
-                  <input 
-                    id="streamCacheSwitch" 
-                    type="checkbox"
-                    [(ngModel)]="settings.use_stream_caching" 
-                    (ngModelChange)="updateSettings()" />
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <!-- Buffer Preset -->
-            <div class="setting-item" [class.opacity-50]="!settings.use_stream_caching" [hidden]="!matchesSearch('playback buffer preset low latency balanced smooth')">
-              <div class="setting-meta">
-                <label class="setting-title" for="bufferPresetSelect">Buffer Size Preset</label>
-                <p class="setting-hint">Choose low-latency zapping or larger readahead for unreliable networks. Applies on next playback.</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select
-                    id="bufferPresetSelect"
-                    class="modern-select"
-                    [disabled]="!settings.use_stream_caching"
-                    [(ngModel)]="settings.buffer_preset"
-                    (ngModelChange)="updateSettings()">
-                    <option *ngFor="let opt of bufferPresetOptions" [value]="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
-                </div>
-              </div>
-            </div>
-
-            <!-- Auto-reconnect on stream failure -->
-            <div class="setting-item" [hidden]="!matchesSearch('playback auto-reconnect auto reconnect stream failure live tv retry')">
-              <div class="setting-meta">
-                <label class="setting-title" for="autoReconnectSwitch">Auto-reconnect on stream failure</label>
-                <p class="setting-hint">Automatically retry failed live TV streams before stopping playback.</p>
-              </div>
-              <div class="setting-control">
-                <label class="modern-toggle" for="autoReconnectSwitch">
-                  <input 
-                    id="autoReconnectSwitch" 
-                    type="checkbox"
-                    [(ngModel)]="settings.auto_reconnect" 
-                    (ngModelChange)="updateSettings()" />
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <!-- Reconnect Retry Count -->
-            <div class="setting-item" [hidden]="!matchesSearch('playback reconnect retry count attempts failure')">
-              <div class="setting-meta">
-                <label class="setting-title" for="reconnectAttemptsSelect">Reconnect Retry Count</label>
-                <p class="setting-hint">Maximum automatic retry attempts before showing an error and stopping.</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select
-                    id="reconnectAttemptsSelect"
-                    class="modern-select"
-                    [(ngModel)]="settings.reconnect_attempts"
-                    (ngModelChange)="updateSettings()">
-                    <option *ngFor="let count of reconnectAttemptOptions" [ngValue]="count">
-                      {{ count }} {{ count === 1 ? 'Retry' : 'Retries' }}
-                    </option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('playback language audio subtitle default deinterlacing deinterlace video processing')">
-          <div class="section-header-row">
-            <h3 class="section-title">Languages &amp; Video Processing</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('playback-lang')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <div class="setting-item" [hidden]="!matchesSearch('playback default audio language alang track')">
-              <div class="setting-meta">
-                <label class="setting-title" for="defaultAudioLangSelect">Default Audio Language</label>
-                <p class="setting-hint">Preferred audio language automatically selected when available. Applies on next playback.</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select
-                    id="defaultAudioLangSelect"
-                    class="modern-select"
-                    [(ngModel)]="settings.default_audio_lang"
-                    (ngModelChange)="updateSettings()">
-                    <option value="">Auto (Original)</option>
-                    <option *ngFor="let lang of languageOptions" [value]="lang.value">{{ lang.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
-                </div>
-              </div>
-            </div>
-
-            <div class="setting-item" [hidden]="!matchesSearch('playback default subtitle language slang track off')">
-              <div class="setting-meta">
-                <label class="setting-title" for="defaultSubtitleLangSelect">Default Subtitle Language</label>
-                <p class="setting-hint">Default subtitle language or Off for new streams. Applies on next playback.</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select
-                    id="defaultSubtitleLangSelect"
-                    class="modern-select"
-                    [(ngModel)]="settings.default_subtitle_lang"
-                    (ngModelChange)="updateSettings()">
-                    <option value="">Follow Last Selection</option>
-                    <option value="off">Off</option>
-                    <option *ngFor="let lang of languageOptions" [value]="lang.value">{{ lang.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
-                </div>
-              </div>
-            </div>
-
-            <div class="setting-item" [hidden]="!matchesSearch('playback deinterlacing deinterlace auto interlaced live tv')">
-              <div class="setting-meta">
-                <label class="setting-title" for="deinterlaceSwitch">Deinterlacing</label>
-                <p class="setting-hint">Automatically deinterlace interlaced broadcast feeds (adds <code>--deinterlace=auto</code> to MPV). Applies on next playback.</p>
-              </div>
-              <div class="setting-control">
-                <label class="modern-toggle" for="deinterlaceSwitch">
-                  <input
-                    id="deinterlaceSwitch"
-                    type="checkbox"
-                    [(ngModel)]="settings.enable_deinterlace"
-                    (ngModelChange)="updateSettings()" />
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('playback hardware acceleration video decoding hwdec modern gpu render pipeline vo gpu-next')">
-          <div class="section-header-row">
-            <h3 class="section-title">Hardware Acceleration</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('playback-hw')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <!-- Hardware Decoding -->
-            <div class="setting-item" [hidden]="!matchesSearch('playback hardware video decoding hwdec gpu cpu')">
-              <div class="setting-meta">
-                <label class="setting-title" for="hwdecSwitch">Hardware Video Decoding</label>
-                <p class="setting-hint">Offload video decoding to your GPU (adds <code>--hwdec=auto-safe</code> to MPV) to reduce CPU usage. Applies on next playback.</p>
-              </div>
-              <div class="setting-control">
-                <label class="modern-toggle" for="hwdecSwitch">
-                  <input 
-                    id="hwdecSwitch" 
-                    type="checkbox"
-                    [(ngModel)]="settings.enable_hwdec" 
-                    (ngModelChange)="updateSettings()" />
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <!-- Modern GPU Pipeline -->
-            <div class="setting-item" [hidden]="!matchesSearch('playback hardware modern gpu render pipeline vo gpu-next hdr shader')">
-              <div class="setting-meta">
-                <label class="setting-title" for="gpuNextSwitch">Modern GPU Render Pipeline</label>
-                <p class="setting-hint">Enable high-performance shader scaling and HDR tone mapping (adds <code>--vo=gpu-next</code> to MPV). Applies on next playback.</p>
-              </div>
-              <div class="setting-control">
-                <label class="modern-toggle" for="gpuNextSwitch">
-                  <input 
-                    id="gpuNextSwitch" 
-                    type="checkbox"
-                    [(ngModel)]="settings.enable_gpu" 
-                    (ngModelChange)="updateSettings()" />
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('playback advanced parameters mpv cli flags custom arguments')">
-          <div class="section-header-row">
-            <h3 class="section-title">Advanced Parameters</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('playback-mpv')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <div class="code-editor-block">
-              <div class="code-editor-header">
-                <span class="code-editor-badge">MPV CLI</span>
-                <span class="code-editor-hint">Custom arguments passed directly to the embedded MPV playback process. Applies on next playback.</span>
-              </div>
-              <textarea 
-                #mpvParams 
-                id="mpvParams" 
-                [(ngModel)]="settings.mpv_params"
-                (ngModelChange)="onMpvParamsChange()"
-                placeholder="e.g. --demuxer-max-bytes=150M --cache-secs=30"
-                class="modern-textarea"
-                rows="3"></textarea>
-            </div>
-            <div *ngIf="mpvParamsError" class="status-banner status-banner-danger">
-              <svg class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
-              </svg>
-              <span class="alert-text">{{ mpvParamsError }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ========================================== -->
-      <!-- 2B. LIVE TV CATEGORY                       -->
-      <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'livetv'">
-        <div class="category-header">
-          <h2 class="category-title">Live TV Preferences</h2>
-          <p class="category-subtitle">Default Live TV section and channel resume behavior</p>
-        </div>
-
         <div class="settings-section" [hidden]="!matchesSearch('live tv startup navigation default folder favorites all channels recent resume last watched channel')">
           <div class="section-header-row">
-            <h3 class="section-title">Startup &amp; Navigation</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('livetv-prefs')">
-              Reset section to default
+            <h3 class="section-title">Live TV</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('livetv-prefs')" title="Reset section to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
             <div class="setting-item" [hidden]="!matchesSearch('live tv default folder favorites all channels recent')">
               <div class="setting-meta">
-                <label class="setting-title" for="defaultLiveFolderSelect">Default Live TV Folder</label>
-                <p class="setting-hint">Initial Live TV view opened when switching to the Live TV tab</p>
+                <span class="setting-title">Default Live TV Folder</span>
+                <p class="setting-hint">View shown when opening the Live TV tab</p>
               </div>
               <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select
-                    id="defaultLiveFolderSelect"
-                    class="modern-select"
-                    [(ngModel)]="settings.default_live_folder"
-                    (ngModelChange)="updateSettings()">
-                    <option *ngFor="let opt of liveFolderOptions" [value]="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
+                <div class="segmented-control" role="radiogroup" aria-label="Default Live TV folder">
+                  <button
+                    *ngFor="let opt of liveFolderOptions"
+                    type="button"
+                    class="segmented-btn"
+                    role="radio"
+                    [attr.aria-checked]="settings.default_live_folder === opt.value"
+                    [class.active]="settings.default_live_folder === opt.value"
+                    (click)="setLiveFolder(opt.value)">
+                    {{ opt.label }}
+                  </button>
                 </div>
               </div>
             </div>
@@ -521,7 +211,7 @@
             <div class="setting-item" [hidden]="!matchesSearch('live tv start resume last watched channel auto play')">
               <div class="setting-meta">
                 <label class="setting-title" for="liveStartLastSwitch">Start on Last Watched Channel</label>
-                <p class="setting-hint">Automatically play your most recently watched Live TV channel when first opening Live TV</p>
+                <p class="setting-hint">Auto-play your most recent channel when opening Live TV</p>
               </div>
               <div class="setting-control">
                 <label class="modern-toggle" for="liveStartLastSwitch">
@@ -536,256 +226,33 @@
             </div>
           </div>
         </div>
-      </div>
 
-      <!-- ========================================== -->
-      <!-- 3. LIBRARY CATEGORY                        -->
-      <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'library'">
-        <div class="category-header">
-          <h2 class="category-title">Library &amp; Sources</h2>
-          <p class="category-subtitle">Connected IPTV playlists, synchronization schedule, and updates</p>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('library schedule auto-refresh interval hours epg sync frequency')">
+        <div class="settings-section" [hidden]="!matchesSearch('general display scale interface scaling zoom high-dpi')">
           <div class="section-header-row">
-            <h3 class="section-title">Automatic Scheduling</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('library-schedule')">
-              Reset section to default
+            <h3 class="section-title">Display</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('general-display')" title="Reset section to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
-            <div class="setting-item" [hidden]="!matchesSearch('library playlist auto-refresh interval off 12h 24h 48h')">
-              <div class="setting-meta">
-                <label class="setting-title" for="autoRefreshSelect">Source Auto-Refresh Interval</label>
-                <p class="setting-hint">How often background sync checks eligible sources when idle</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select
-                    id="autoRefreshSelect"
-                    class="modern-select"
-                    [(ngModel)]="settings.auto_refresh_hours"
-                    (ngModelChange)="onAutoRefreshHoursChange()">
-                    <option *ngFor="let opt of refreshIntervalOptions" [ngValue]="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
-                </div>
-              </div>
-            </div>
-
-            <div class="setting-item" [hidden]="!matchesSearch('library epg reminder check notification frequency refresh interval')">
-              <div class="setting-meta">
-                <label class="setting-title" for="epgRefreshSelect">EPG Reminder Check Frequency</label>
-                <p class="setting-hint">Minimum interval between automatic EPG reminder checks on startup</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-select-wrapper">
-                  <select
-                    id="epgRefreshSelect"
-                    class="modern-select"
-                    [(ngModel)]="settings.epg_refresh_hours"
-                    (ngModelChange)="updateSettings()">
-                    <option *ngFor="let opt of refreshIntervalOptions" [ngValue]="opt.value">{{ opt.label }}</option>
-                  </select>
-                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 9l6 6 6-6" />
-                  </svg>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('library connected sources iptv playlist xtream m3u add refresh all')">
-          <div class="section-header-row">
-            <h3 class="section-title">Connected Sources</h3>
-            <span class="section-badge" *ngIf="sources.length > 0">{{ sources.length }} {{ sources.length === 1 ? 'Source' : 'Sources' }}</span>
-          </div>
-
-          <!-- Sources Action Toolbar -->
-          <div class="sources-toolbar">
-            <button type="button" [disabled]="memory.Loading" (click)="addSource()" class="btn-primary-glass">
-              <svg viewBox="0 0 24 24" fill="currentColor" class="btn-icon-sm">
-                <path d="M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z" />
-              </svg>
-              <span>Add Source</span>
-            </button>
-
-            <button type="button" [disabled]="memory.Loading || refreshingAll" (click)="refreshAll()" class="btn-secondary-glass">
-              <svg viewBox="0 0 24 24" fill="currentColor" class="btn-icon-sm icon-spin-hover">
-                <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
-              </svg>
-              <span>{{ refreshingAll ? 'Refreshing Sources...' : 'Refresh All Sources' }}</span>
-            </button>
-
-            <button type="button" [disabled]="memory.Loading" (click)="clearHistory()" class="btn-secondary-glass">
-              <svg viewBox="0 0 24 24" fill="currentColor" class="btn-icon-sm">
-                <path d="M13.5,8H12V13L16.28,15.54L17,14.33L13.5,12.25V8M13,3A9,9 0 0,0 4,12H1L4.89,15.89L4.96,16.03L9,12H6A7,7 0 0,1 13,5A7,7 0 0,1 20,12A7,7 0 0,1 13,19C11.07,19 9.32,18.21 8.06,16.94L6.64,18.36C8.27,20 10.5,21 13,21A9,9 0 0,0 22,12A9,9 0 0,0 13,3" />
-              </svg>
-              <span>Clear Watch History</span>
-            </button>
-          </div>
-
-          <div class="library-refresh-progress" *ngIf="refreshingAll">
-            <div class="library-refresh-progress-header">
-              <span>Refreshing {{ refreshAllCurrentSource }}</span>
-              <span *ngIf="refreshAllPercent !== null">{{ refreshAllPercent }}%</span>
-            </div>
-            <div class="library-refresh-progress-track" [class.indeterminate]="refreshAllIndeterminate">
-              <div class="library-refresh-progress-fill"
-                [class.indeterminate]="refreshAllIndeterminate"
-                [style.width.%]="refreshAllPercent ?? 0"></div>
-            </div>
-            <span class="library-refresh-progress-detail">
-              {{ refreshAllIndeterminate ? 'Waiting for provider workload…' : 'Catalog updates are being applied from backend progress events.' }}
-            </span>
-          </div>
-
-          <!-- Sources Cards Container -->
-          <div class="sources-list" *ngIf="sources.length > 0">
-            <div class="source-tile-wrap" *ngFor="let source of sources; trackBy: trackBySourceId">
-              <app-source-tile 
-                [source]="source"
-                [expiry]="source.source_type === 2 ? expiries[source.id!] : undefined"
-                (sourceDeleted)="onSourceDeleted($event)">
-              </app-source-tile>
-            </div>
-          </div>
-
-          <!-- Empty State -->
-          <div class="empty-sources-card" *ngIf="sources.length === 0">
-            <svg class="empty-icon" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z" />
-            </svg>
-            <p class="empty-title">No IPTV Sources Configured</p>
-            <p class="empty-desc">Connect an M3U playlist, Xtream Codes account, or local playlist file to populate your media catalog.</p>
-            <button type="button" (click)="addSource()" class="btn-primary-glass mt-2">
-              <span>Add Your First Source</span>
-            </button>
-          </div>
-        </div>
-
-      </div>
-
-      <!-- ========================================== -->
-      <!-- 4. STORAGE & DATA CATEGORY                 -->
-      <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'storage'">
-        <div class="category-header">
-          <h2 class="category-title">Storage &amp; Data</h2>
-          <p class="category-subtitle">Storage destination for captured video screenshots, settings export, and favorites backup</p>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('screenshots storage data location destination folder path browse reset')">
-          <div class="section-header-row">
-            <h3 class="section-title">Storage Location</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('storage-location')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <!-- Screenshot Destination -->
             <div class="setting-item">
               <div class="setting-meta">
-                <label class="setting-title">Screenshot Destination</label>
-                <p class="setting-hint">Folder where captured video screenshots are saved</p>
+                <span class="setting-title">Interface Scaling</span>
+                <p class="setting-hint">Window zoom for high-DPI screens and viewing distance</p>
               </div>
               <div class="setting-control">
-                <div class="modern-path-picker">
-                  <div class="path-display" [title]="settings.screenshot_path || 'Default (Pictures\\Fred TV)'">
-                    <svg class="path-icon" viewBox="0 0 24 24" fill="currentColor">
-                      <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" />
-                    </svg>
-                    <span class="path-text">{{ settings.screenshot_path || 'Default (Pictures\\Fred TV)' }}</span>
-                  </div>
-                  <button type="button" (click)="selectScreenshotFolder()" class="btn-subtle" title="Change screenshot destination">
-                    <span>Browse...</span>
-                  </button>
+                <div class="segmented-control" role="radiogroup" aria-label="Interface scaling">
                   <button
-                    *ngIf="settings.screenshot_path"
+                    *ngFor="let opt of zoomOptions"
                     type="button"
-                    (click)="resetScreenshotFolder()"
-                    class="btn-subtle"
-                    title="Reset to default (Pictures\Fred TV)">
-                    <span>Reset</span>
+                    class="segmented-btn"
+                    role="radio"
+                    [attr.aria-checked]="settings.zoom === opt.value"
+                    [class.active]="settings.zoom === opt.value"
+                    (click)="setZoom(opt.value)">
+                    {{ opt.label }}
                   </button>
                 </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('storage data usage sqlite database size tmdb cache clear watch history')">
-          <div class="section-header-row">
-            <h3 class="section-title">Local Storage &amp; Cleanup</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="loadStorageStats(); loadTmdbCacheStats()">
-              Refresh stats
-            </button>
-          </div>
-          <div class="section-card">
-            <div class="setting-item" [hidden]="!matchesSearch('storage sqlite database disk size favorites hidden')">
-              <div class="setting-meta">
-                <span class="setting-title">Catalog Database</span>
-                <p class="setting-hint">{{ storageStats.favorites_count }} favorites &bull; {{ storageStats.hidden_count }} hidden items</p>
-              </div>
-              <div class="setting-control">
-                <span class="slider-badge">{{ formatBytes(storageStats.sqlite_bytes) }}</span>
-              </div>
-            </div>
-
-            <div class="setting-item" [hidden]="!matchesSearch('storage clear watch history count')">
-              <div class="setting-meta">
-                <span class="setting-title">Watch History</span>
-                <p class="setting-hint">{{ storageStats.history_count }} recently watched entries stored locally</p>
-              </div>
-              <div class="setting-control">
-                <button type="button" class="btn-secondary-glass" (click)="clearHistory()">
-                  <span>Clear Watch History</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="setting-item" [hidden]="!matchesSearch('storage clear tmdb cache metadata')">
-              <div class="setting-meta">
-                <span class="setting-title">TMDB Metadata Cache</span>
-                <p class="setting-hint">{{ tmdbCacheStats.enrichedCount }} cached titles ({{ tmdbCacheStats.failedCount }} negative matches)</p>
-              </div>
-              <div class="setting-control">
-                <button type="button" class="btn-secondary-glass" (click)="clearTmdbCache()">
-                  <span>Clear TMDB Cache</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('storage data backup export import restore settings favorites json')">
-          <h3 class="section-title">Backup &amp; Restore</h3>
-          <div class="section-card">
-            <div class="setting-item" [hidden]="!matchesSearch('storage data export backup settings favorites json')">
-              <div class="setting-meta">
-                <span class="setting-title">Export Backup (JSON)</span>
-                <p class="setting-hint">Save app settings and per-source favorites mappings to JSON (excludes provider URLs and passwords).</p>
-              </div>
-              <div class="setting-control">
-                <button type="button" class="btn-secondary-glass" (click)="exportBackup()">
-                  <span>Export Backup...</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="setting-item" [hidden]="!matchesSearch('storage data import restore backup settings favorites json')">
-              <div class="setting-meta">
-                <span class="setting-title">Import Backup (JSON)</span>
-                <p class="setting-hint">Restore app settings and matching favorites mappings from a Lighthouse JSON backup file.</p>
-              </div>
-              <div class="setting-control">
-                <button type="button" class="btn-secondary-glass" (click)="importBackup()">
-                  <span>Import Backup...</span>
-                </button>
               </div>
             </div>
           </div>
@@ -793,247 +260,46 @@
       </div>
 
       <!-- ========================================== -->
-      <!-- 5. METADATA CATEGORY (TMDB)                -->
+      <!-- 2. APPEARANCE                              -->
       <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'metadata'">
+      <div id="settings-cat-appearance" class="settings-category" [hidden]="!isCategoryVisible('appearance')">
         <div class="category-header">
-          <h2 class="category-title">Metadata &amp; TMDB</h2>
-          <p class="category-subtitle">Enrich media catalog with official artwork, backdrops, cast, and ratings</p>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('metadata tmdb the movie database enrichment api read access token test connection clear cache artwork posters backdrops cast')">
-          <div class="section-header-row">
-            <h3 class="section-title">The Movie Database (TMDB)</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('metadata-tmdb')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <!-- TMDB Toggle -->
-            <div class="setting-item">
-              <div class="setting-meta">
-                <div class="d-flex align-items-center gap-2">
-                  <label class="setting-title mb-0" for="tmdbSwitch">Enable TMDB Enrichment</label>
-                  <span class="status-dot-pill" [class.active]="tmdbEnabled">
-                    {{ tmdbEnabled ? 'Active' : 'Disabled' }}
-                  </span>
-                </div>
-                <p class="setting-hint">Automatically query TMDB to display official movie posters, backdrops, authentic synopses, and cast details</p>
-              </div>
-              <div class="setting-control">
-                <label class="modern-toggle" for="tmdbSwitch">
-                  <input 
-                    id="tmdbSwitch" 
-                    type="checkbox"
-                    [(ngModel)]="tmdbEnabled" 
-                    (ngModelChange)="onTmdbEnabledChange()" />
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
-
-            <!-- API Token Input -->
-            <div class="setting-item" [class.opacity-50]="!tmdbEnabled">
-              <div class="setting-meta">
-                <label class="setting-title" for="tmdbTokenInput">API Read Access Token (v4 auth)</label>
-                <p class="setting-hint">Obtain your free API Read Access Token from your TMDB Account &gt; Settings &gt; API</p>
-              </div>
-              <div class="setting-control">
-                <div class="token-field-wrapper">
-                  <input 
-                    id="tmdbTokenInput" 
-                    [type]="showTmdbToken ? 'text' : 'password'"
-                    class="token-input" 
-                    placeholder="eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOi..."
-                    [disabled]="!tmdbEnabled"
-                    [(ngModel)]="tmdbToken" 
-                    (ngModelChange)="onTmdbTokenChange()" />
-                  <button 
-                    type="button" 
-                    class="btn-token-eye" 
-                    (click)="toggleShowTmdbToken()"
-                    [disabled]="!tmdbEnabled"
-                    [title]="showTmdbToken ? 'Hide Token' : 'Show Token'">
-                    <svg *ngIf="!showTmdbToken" class="action-svg" viewBox="0 0 24 24" fill="currentColor">
-                      <path d="M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17M12,4.5C7,4.5 2.73,7.61 1,12C2.73,16.39 7,19.5 12,19.5C17,19.5 21.27,16.39 23,12C21.27,7.61 17,4.5 12,4.5Z" />
-                    </svg>
-                    <svg *ngIf="showTmdbToken" class="action-svg" viewBox="0 0 24 24" fill="currentColor">
-                      <path d="M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 12,9C11.94,9 11.89,9 11.83,9M7.53,9.8L9.08,11.35C9.03,11.56 9,11.77 9,12A3,3 0 0,0 12,15C12.22,15 12.44,14.97 12.65,14.92L14.2,16.47C13.53,16.8 12.79,17 12,17A5,5 0 0,1 7,12C7,11.21 7.2,10.47 7.53,9.8M2,4.27L4.28,6.55L4.73,7C3.08,8.3 1.78,10 1,12C2.73,16.39 7,19.5 12,19.5C13.55,19.5 15.03,19.2 16.38,18.66L16.8,19.08L19.73,22L21,20.73L3.27,3M12,7A5,5 0 0,1 17,12C17,12.64 16.87,13.26 16.64,13.82L19.57,16.75C21.07,15.5 22.27,13.86 23,12C21.27,7.61 17,4.5 12,4.5C10.6,4.5 9.27,4.75 8.04,5.23L9.74,6.93C10.44,6.67 11.2,6.5 12,7Z" />
-                    </svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- TMDB Toolbar -->
-            <div class="tmdb-actions-row">
-              <button 
-                type="button" 
-                class="btn-primary-glass btn-sm" 
-                [disabled]="tmdbTesting || !tmdbToken || !tmdbEnabled" 
-                (click)="testTmdbConnection()">
-                <span *ngIf="tmdbTesting" class="spinner-border spinner-border-sm me-2" role="status"></span>
-                <span>{{ tmdbTesting ? 'Verifying...' : 'Test Connection' }}</span>
-              </button>
-              <button 
-                type="button" 
-                class="btn-secondary-glass btn-sm" 
-                [disabled]="!tmdbToken || !tmdbEnabled" 
-                (click)="clearTmdbToken()">
-                <span>Clear Token</span>
-              </button>
-              <button 
-                type="button" 
-                class="btn-secondary-glass btn-sm ms-auto" 
-                (click)="clearTmdbCache()"
-                title="Clears local cache of TMDB posters, backdrops, and synopses">
-                <span>Clear Cache ({{ tmdbCacheStats.enrichedCount }} cached)</span>
-              </button>
-            </div>
-
-            <!-- Connection Feedback Alert -->
-            <div *ngIf="tmdbTestMessage" class="status-banner"
-              [ngClass]="tmdbTestSuccess ? 'status-banner-success' : 'status-banner-danger'">
-              <svg *ngIf="tmdbTestSuccess" class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M12 2C6.5 2 2 6.5 2 12S6.5 22 12 22 22 17.5 22 12 17.5 2 12 2M10 17L5 12L6.41 10.59L10 14.17L17.59 6.58L19 8L10 17Z"/>
-              </svg>
-              <svg *ngIf="!tmdbTestSuccess" class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
-              </svg>
-              <span class="alert-text">{{ tmdbTestMessage }}</span>
-            </div>
-
-            <!-- Attribution Notice -->
-            <div class="tmdb-attribution-footer">
-              <span class="attribution-badge">TMDB</span>
-              <span class="attribution-text">This product uses the TMDB API but is not endorsed or certified by TMDB.</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ========================================== -->
-      <!-- 6. NETWORK CATEGORY                        -->
-      <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'network'">
-        <div class="category-header">
-          <h2 class="category-title">Network &amp; Sharing</h2>
-          <p class="category-subtitle">Local network streaming and sharing configuration</p>
-        </div>
-
-        <div class="settings-section" [hidden]="!matchesSearch('network sharing local re-streaming http streaming port tcp lan')">
-          <div class="section-header-row">
-            <h3 class="section-title">Local Re-Streaming</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('network-restream')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <!-- Port -->
-            <div class="setting-item">
-              <div class="setting-meta">
-                <label class="setting-title" for="restreamPortInput">Local HTTP Streaming Port</label>
-                <p class="setting-hint">TCP port utilized when streaming channels to external devices on your local network</p>
-              </div>
-              <div class="setting-control">
-                <div class="modern-number-wrapper">
-                  <input 
-                    id="restreamPortInput" 
-                    class="modern-input port-input" 
-                    type="number"
-                    min="1024"
-                    max="65535"
-                    [(ngModel)]="settings.restream_port" 
-                    (ngModelChange)="onRestreamPortChange()" />
-                  <span class="input-suffix">TCP</span>
-                </div>
-              </div>
-            </div>
-            <div *ngIf="restreamPortError" class="status-banner status-banner-danger">
-              <svg class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
-              </svg>
-              <span class="alert-text">{{ restreamPortError }}</span>
-            </div>
-          </div>
-        </div>
-        <div class="settings-section" [hidden]="!matchesSearch('network http proxy server url stream playlist')">
-          <div class="section-header-row">
-            <h3 class="section-title">HTTP Proxy</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('network-proxy')">
-              Reset section to default
-            </button>
-          </div>
-          <div class="section-card">
-            <div class="setting-item">
-              <div class="setting-meta">
-                <label class="setting-title" for="httpProxyInput">HTTP / HTTPS Proxy URL</label>
-                <p class="setting-hint">Optional proxy for playlist sync, EPG fetches, and embedded MPV streams (e.g. <code>http://127.0.0.1:8080</code>).</p>
-              </div>
-              <div class="setting-control">
-                <div class="proxy-input-wrapper">
-                  <input
-                    id="httpProxyInput"
-                    type="text"
-                    class="proxy-text-input"
-                    placeholder="http://127.0.0.1:8080"
-                    [(ngModel)]="settings.http_proxy"
-                    (ngModelChange)="onHttpProxyChange()" />
-                  <button
-                    *ngIf="settings.http_proxy"
-                    type="button"
-                    class="btn-subtle"
-                    (click)="clearHttpProxy()">
-                    Clear
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div *ngIf="httpProxyError" class="status-banner status-banner-danger">
-              <svg class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
-              </svg>
-              <span class="alert-text">{{ httpProxyError }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- ========================================== -->
-      <!-- 6B. APPEARANCE CATEGORY                    -->
-      <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'appearance'">
-        <div class="category-header">
-          <h2 class="category-title">Appearance &amp; Glass</h2>
-          <p class="category-subtitle">Accent theme colors, app background, card surfaces, and player overlay frosted glass tuning</p>
+          <h2 class="category-title">Appearance</h2>
+          <p class="category-subtitle">Accent colors, background, card surfaces, and player overlay frosted glass</p>
         </div>
 
         <div class="settings-section" [hidden]="!matchesSearch('appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker')">
           <div class="section-header-row">
             <h3 class="section-title">Accent Color</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('appearance-theme')">
-              Reset section to default
+            <button type="button" class="btn-reset-section" (click)="resetSection('appearance-theme')" title="Reset section to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
             <div class="setting-item accent-setting-item">
               <div class="setting-meta">
-                <span class="setting-title">Highlight Accent</span>
-                <p class="setting-hint">Used across active tabs, toggles, sliders, and player overlay highlights</p>
+                <div class="setting-title-row">
+                  <span class="setting-title mb-0">Highlight Accent</span>
+                  <span class="swatch-selected-label">{{ selectedAccentLabel }}</span>
+                </div>
+                <p class="setting-hint">Active tabs, toggles, sliders, and player highlights</p>
               </div>
               <div class="setting-control">
-                <div class="accent-swatch-row">
+                <div class="swatch-circle-row" role="radiogroup" aria-label="Highlight accent color">
                   <button
                     *ngFor="let preset of accentPresets"
                     type="button"
-                    class="accent-swatch-btn"
+                    class="swatch-circle-btn"
+                    role="radio"
+                    [attr.aria-checked]="settings.accent_color === preset.id"
+                    [attr.aria-label]="preset.label"
+                    [title]="preset.label"
                     [class.active]="settings.accent_color === preset.id"
                     (click)="onSelectAccent(preset.id)">
-                    <span class="accent-swatch-dot" [style.background]="preset.color"></span>
-                    <span>{{ preset.label }}</span>
+                    <span class="swatch-circle-fill" [style.background]="preset.color"></span>
                   </button>
                   <label
-                    class="accent-swatch-btn accent-custom-btn"
+                    class="swatch-circle-btn swatch-circle-custom"
                     [class.active]="isCustomAccentActive"
                     title="Pick a custom highlight accent color">
                     <input
@@ -1044,11 +310,9 @@
                       (change)="onCustomAccentCommit($event)"
                       aria-label="Custom highlight accent color" />
                     <span
-                      class="accent-swatch-dot accent-custom-dot"
+                      class="swatch-circle-fill swatch-custom-fill"
                       [class.has-custom]="isCustomAccentActive"
                       [style.background]="isCustomAccentActive ? customAccentHex : null"></span>
-                    <span>Custom</span>
-                    <span class="accent-custom-hex" *ngIf="isCustomAccentActive">{{ customAccentHex }}</span>
                   </label>
                 </div>
               </div>
@@ -1059,31 +323,35 @@
         <div class="settings-section" [hidden]="!matchesSearch('appearance background wallpaper image color ambient obsidian pure black charcoal midnight navy warm espresso forest night burgundy deep plum dim blur')">
           <div class="section-header-row">
             <h3 class="section-title">App Background</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('appearance-background')">
-              Reset section to default
+            <button type="button" class="btn-reset-section" (click)="resetSection('appearance-background')" title="Reset section to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
-            <div class="setting-item accent-setting-item">
+            <div class="setting-item">
               <div class="setting-meta">
                 <span class="setting-title">Background Style</span>
-                <p class="setting-hint">Choose a solid dark color or a wallpaper image across the app</p>
+                <p class="setting-hint">Solid dark color or atmospheric wallpaper across the app</p>
               </div>
               <div class="setting-control">
-                <div class="accent-swatch-row">
+                <div class="segmented-control" role="radiogroup" aria-label="Background style">
                   <button
                     type="button"
-                    class="accent-swatch-btn"
+                    class="segmented-btn"
+                    role="radio"
+                    [attr.aria-checked]="settings.background_mode === 'color'"
                     [class.active]="settings.background_mode === 'color'"
                     (click)="onSelectBackgroundMode('color')">
-                    <span>Solid Color</span>
+                    Solid Color
                   </button>
                   <button
                     type="button"
-                    class="accent-swatch-btn"
+                    class="segmented-btn"
+                    role="radio"
+                    [attr.aria-checked]="settings.background_mode === 'image'"
                     [class.active]="settings.background_mode === 'image'"
                     (click)="onSelectBackgroundMode('image')">
-                    <span>Wallpaper Image</span>
+                    Wallpaper
                   </button>
                 </div>
               </div>
@@ -1091,22 +359,28 @@
 
             <div class="setting-item accent-setting-item" *ngIf="settings.background_mode === 'color'">
               <div class="setting-meta">
-                <span class="setting-title">Background Color</span>
-                <p class="setting-hint">Dark and neutral bases keep frosted cards and white text readable everywhere</p>
+                <div class="setting-title-row">
+                  <span class="setting-title mb-0">Background Color</span>
+                  <span class="swatch-selected-label">{{ selectedBackgroundColorLabel }}</span>
+                </div>
+                <p class="setting-hint">Dark tones preserve contrast for frosted panels and text</p>
               </div>
               <div class="setting-control">
-                <div class="accent-swatch-row">
+                <div class="swatch-circle-row" role="radiogroup" aria-label="Background color">
                   <button
                     *ngFor="let bgPreset of backgroundColorPresets"
                     type="button"
-                    class="accent-swatch-btn"
+                    class="swatch-circle-btn"
+                    role="radio"
+                    [attr.aria-checked]="settings.background_color === bgPreset.id"
+                    [attr.aria-label]="bgPreset.label"
+                    [title]="bgPreset.label"
                     [class.active]="settings.background_color === bgPreset.id"
                     (click)="onSelectBackgroundColor(bgPreset.id)">
-                    <span class="accent-swatch-dot bg-swatch-dot" [style.background]="bgPreset.color"></span>
-                    <span>{{ bgPreset.label }}</span>
+                    <span class="swatch-circle-fill bg-swatch-ring" [style.background]="bgPreset.color"></span>
                   </button>
                   <label
-                    class="accent-swatch-btn accent-custom-btn"
+                    class="swatch-circle-btn swatch-circle-custom"
                     [class.active]="isCustomBackgroundColorActive"
                     title="Pick a custom background color">
                     <input
@@ -1117,11 +391,9 @@
                       (change)="onCustomBackgroundColorCommit($event)"
                       aria-label="Custom background color" />
                     <span
-                      class="accent-swatch-dot accent-custom-dot"
+                      class="swatch-circle-fill swatch-custom-fill"
                       [class.has-custom]="isCustomBackgroundColorActive"
                       [style.background]="isCustomBackgroundColorActive ? customBackgroundColorHex : null"></span>
-                    <span>Custom</span>
-                    <span class="accent-custom-hex" *ngIf="isCustomBackgroundColorActive">{{ customBackgroundColorHex }}</span>
                   </label>
                 </div>
               </div>
@@ -1131,7 +403,7 @@
               <div class="setting-item accent-setting-item">
                 <div class="setting-meta">
                   <span class="setting-title">Wallpaper</span>
-                  <p class="setting-hint">Pick a built-in atmospheric wallpaper or import your own image file</p>
+                  <p class="setting-hint">Pick a built-in wallpaper or import your own image</p>
                 </div>
                 <div class="setting-control">
                   <div class="bg-image-grid">
@@ -1145,15 +417,28 @@
                       <span class="bg-image-label">{{ imgPreset.label }}</span>
                     </button>
 
-                    <button
+                    <div
                       *ngIf="customBackgroundPreviewUrl"
-                      type="button"
-                      class="bg-image-card"
-                      [class.active]="settings.background_image === 'custom'"
-                      (click)="onSelectBackgroundImage('custom')">
-                      <img class="bg-image-thumb" [src]="customBackgroundPreviewUrl" alt="Custom wallpaper" />
-                      <span class="bg-image-label">Custom</span>
-                    </button>
+                      class="bg-image-custom-wrap">
+                      <button
+                        type="button"
+                        class="bg-image-card"
+                        [class.active]="settings.background_image === 'custom'"
+                        (click)="onSelectBackgroundImage('custom')">
+                        <img class="bg-image-thumb" [src]="customBackgroundPreviewUrl" alt="Custom wallpaper" />
+                        <span class="bg-image-label">Custom</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="bg-image-remove-btn"
+                        title="Remove custom wallpaper"
+                        aria-label="Remove custom wallpaper"
+                        (click)="removeCustomBackgroundImage($event)">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                          <path d="M18 6L6 18M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </div>
 
                     <button
                       type="button"
@@ -1173,7 +458,7 @@
               <div class="setting-item">
                 <div class="setting-meta">
                   <label class="setting-title" for="bgDimSlider">Wallpaper Dimming</label>
-                  <p class="setting-hint">Darkens bright wallpapers so text, posters, and glass panels stay legible</p>
+                  <p class="setting-hint">Darkens bright wallpapers for readable text and cards</p>
                 </div>
                 <div class="setting-control">
                   <div class="modern-slider-wrapper">
@@ -1194,7 +479,7 @@
               <div class="setting-item">
                 <div class="setting-meta">
                   <label class="setting-title" for="bgBlurSlider">Wallpaper Blur</label>
-                  <p class="setting-hint">Softens sharp photo details behind the UI</p>
+                  <p class="setting-hint">Softens background detail behind panels</p>
                 </div>
                 <div class="setting-control">
                   <div class="modern-slider-wrapper">
@@ -1212,59 +497,48 @@
                 </div>
               </div>
             </ng-container>
-
-            <div class="setting-item">
-              <div class="setting-meta">
-                <label class="setting-title" for="ambientLightingSwitch">Dynamic Ambient Glow</label>
-                <p class="setting-hint">Blends subtle artwork colors from Home hero banners and detail pages over your background</p>
-              </div>
-              <div class="setting-control">
-                <label class="modern-toggle" for="ambientLightingSwitch">
-                  <input
-                    id="ambientLightingSwitch"
-                    type="checkbox"
-                    [(ngModel)]="settings.ambient_lighting"
-                    (ngModelChange)="onAmbientLightingChange()" />
-                  <span class="toggle-slider"></span>
-                </label>
-              </div>
-            </div>
           </div>
         </div>
 
         <div class="settings-section" [hidden]="!matchesSearch('appearance cards menus surface neutral glass obsidian warm charcoal midnight slate match background custom opacity')">
           <div class="section-header-row">
             <h3 class="section-title">Cards &amp; Menus</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('appearance-surface')">
-              Reset section to default
+            <button type="button" class="btn-reset-section" (click)="resetSection('appearance-surface')" title="Reset section to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
             <div class="setting-item accent-setting-item">
               <div class="setting-meta">
-                <span class="setting-title">Surface Tint</span>
-                <p class="setting-hint">Controls the tone of Settings panels, Live TV cards, pop-up menus, and dropdowns</p>
+                <div class="setting-title-row">
+                  <span class="setting-title mb-0">Surface Tint</span>
+                  <span class="swatch-selected-label">{{ selectedSurfaceColorLabel }}</span>
+                </div>
+                <p class="setting-hint">Tone for panels, Live TV cards, menus, and dropdowns</p>
               </div>
               <div class="setting-control">
-                <div class="accent-swatch-row">
+                <div class="swatch-circle-row" role="radiogroup" aria-label="Surface tint">
                   <button
                     *ngFor="let surfPreset of surfacePresets"
                     type="button"
-                    class="accent-swatch-btn"
+                    class="swatch-circle-btn"
+                    role="radio"
+                    [attr.aria-checked]="settings.surface_color === surfPreset.id"
+                    [attr.aria-label]="surfPreset.label"
+                    [title]="surfPreset.label"
                     [class.active]="settings.surface_color === surfPreset.id"
                     (click)="onSelectSurfaceColor(surfPreset.id)">
                     <span
                       *ngIf="surfPreset.id !== 'match-bg'"
-                      class="accent-swatch-dot bg-swatch-dot"
+                      class="swatch-circle-fill bg-swatch-ring"
                       [style.background]="surfPreset.color"></span>
                     <span
                       *ngIf="surfPreset.id === 'match-bg'"
-                      class="accent-swatch-dot bg-swatch-dot"
+                      class="swatch-circle-fill bg-swatch-ring swatch-match-bg"
                       [style.background]="'var(--lh-bg-base, #141417)'"></span>
-                    <span>{{ surfPreset.label }}</span>
                   </button>
                   <label
-                    class="accent-swatch-btn accent-custom-btn"
+                    class="swatch-circle-btn swatch-circle-custom"
                     [class.active]="isCustomSurfaceColorActive"
                     title="Pick a custom card and menu surface tint">
                     <input
@@ -1275,11 +549,9 @@
                       (change)="onCustomSurfaceColorCommit($event)"
                       aria-label="Custom surface color" />
                     <span
-                      class="accent-swatch-dot accent-custom-dot"
+                      class="swatch-circle-fill swatch-custom-fill"
                       [class.has-custom]="isCustomSurfaceColorActive"
                       [style.background]="isCustomSurfaceColorActive ? customSurfaceColorHex : null"></span>
-                    <span>Custom</span>
-                    <span class="accent-custom-hex" *ngIf="isCustomSurfaceColorActive">{{ customSurfaceColorHex }}</span>
                   </label>
                 </div>
               </div>
@@ -1288,7 +560,7 @@
             <div class="setting-item">
               <div class="setting-meta">
                 <label class="setting-title" for="surfaceOpacitySlider">Card Opacity</label>
-                <p class="setting-hint">Adjusts how much of your app background or wallpaper shows through frosted panels</p>
+                <p class="setting-hint">How much background shows through frosted cards</p>
               </div>
               <div class="setting-control">
                 <div class="modern-slider-wrapper">
@@ -1311,15 +583,15 @@
         <div class="settings-section" [hidden]="!matchesSearch('appearance player overlay glass blur opacity frosted preview')">
           <div class="section-header-row">
             <h3 class="section-title">Player Overlay Glass</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('appearance-glass')">
-              Reset section to default
+            <button type="button" class="btn-reset-section" (click)="resetSection('appearance-glass')" title="Reset section to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
             <div class="setting-item" [hidden]="!matchesSearch('appearance glass blur strength frosted')">
               <div class="setting-meta">
                 <label class="setting-title" for="glassBlurSlider">Frosted Glass Blur</label>
-                <p class="setting-hint">Backdrop blur radius applied to player overlay pop-up cards and drawers</p>
+                <p class="setting-hint">Backdrop blur for player overlay cards and drawers</p>
               </div>
               <div class="setting-control">
                 <div class="modern-slider-wrapper">
@@ -1340,7 +612,7 @@
             <div class="setting-item" [hidden]="!matchesSearch('appearance glass opacity tint overlay')">
               <div class="setting-meta">
                 <label class="setting-title" for="glassOpacitySlider">Overlay Surface Opacity</label>
-                <p class="setting-hint">Surface tint density for player controls and pop-up cards over video</p>
+                <p class="setting-hint">Tint density for player controls over video</p>
               </div>
               <div class="setting-control">
                 <div class="modern-slider-wrapper">
@@ -1358,16 +630,26 @@
               </div>
             </div>
 
-            <div class="glass-preview-stage">
+            <div class="glass-preview-stage" aria-label="Overlay glass live preview">
+              <div class="glass-preview-scene" aria-hidden="true">
+                <div class="glass-scene-orb glass-scene-orb-1"></div>
+                <div class="glass-scene-orb glass-scene-orb-2"></div>
+                <div class="glass-scene-orb glass-scene-orb-3"></div>
+                <div class="glass-scene-bars">
+                  <span class="glass-scene-bar w-60"></span>
+                  <span class="glass-scene-bar w-35"></span>
+                </div>
+              </div>
               <div
                 class="glass-preview-card"
                 [style.background]="getGlassPreviewBackground()"
-                [style.backdropFilter]="'blur(' + settings.overlay_glass_blur + 'px)'">
-                <div>
+                [style.backdropFilter]="'blur(' + settings.overlay_glass_blur + 'px)'"
+                [style.webkitBackdropFilter]="'blur(' + settings.overlay_glass_blur + 'px)'">
+                <div class="glass-preview-content">
                   <div class="glass-preview-title">Overlay Pop-Up Preview</div>
-                  <div class="glass-preview-sub">{{ settings.overlay_glass_blur }}px blur &bull; {{ settings.overlay_glass_opacity }}% surface</div>
+                  <div class="glass-preview-sub">{{ settings.overlay_glass_blur }}px blur &bull; {{ settings.overlay_glass_opacity }}% opacity</div>
                 </div>
-                <span class="glass-preview-pill" [style.background]="'var(--lh-accent, #ff4d6d)'">Active Accent</span>
+                <span class="glass-preview-pill" [style.background]="'var(--lh-accent, #ff4d6d)'">Now Playing</span>
               </div>
             </div>
           </div>
@@ -1375,19 +657,302 @@
       </div>
 
       <!-- ========================================== -->
-      <!-- 6C. SHORTCUTS CATEGORY                     -->
+      <!-- 3. PLAYBACK                                -->
       <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'shortcuts'">
+      <div id="settings-cat-playback" class="settings-category" [hidden]="!isCategoryVisible('playback')">
         <div class="category-header">
-          <h2 class="category-title">Keyboard Shortcuts</h2>
-          <p class="category-subtitle">Player cheat sheet and click-to-rebind shortcut customization</p>
+          <h2 class="category-title">Playback</h2>
+          <p class="category-subtitle">Audio, stream buffering, languages, and hardware acceleration</p>
+        </div>
+
+        <div class="settings-section" [hidden]="!matchesSearch('playback audio buffering remember last volume startup volume level stream caching buffer preset off low latency balanced smooth auto reconnect stream failure retry count')">
+          <div class="section-header-row">
+            <h3 class="section-title">Audio &amp; Buffering</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('playback-audio')" title="Reset section to defaults">
+              Reset
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item" [hidden]="!matchesSearch('playback audio remember last volume overlay')">
+              <div class="setting-meta">
+                <label class="setting-title" for="rememberVolumeSwitch">Remember Last Volume</label>
+                <p class="setting-hint">Reuse your last overlay volume instead of the fixed level below</p>
+              </div>
+              <div class="setting-control">
+                <label class="modern-toggle" for="rememberVolumeSwitch">
+                  <input
+                    id="rememberVolumeSwitch"
+                    type="checkbox"
+                    [(ngModel)]="settings.remember_volume"
+                    (ngModelChange)="updateSettings()" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('playback audio startup volume level fixed remembered')">
+              <div class="setting-meta">
+                <div class="setting-title-row">
+                  <label class="setting-title mb-0" for="startVolumeSlider">{{ settings.remember_volume ? 'Last Saved Volume' : 'Startup Volume' }}</label>
+                  <span class="next-play-badge">Next playback</span>
+                </div>
+                <p class="setting-hint">{{ settings.remember_volume ? 'Updated automatically from player overlay changes' : 'Fixed volume applied when opening a stream' }}</p>
+              </div>
+              <div class="setting-control">
+                <div class="modern-slider-wrapper">
+                  <svg class="slider-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+                  </svg>
+                  <input
+                    id="startVolumeSlider"
+                    type="range"
+                    class="modern-range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    [(ngModel)]="settings.volume"
+                    (ngModelChange)="onVolumeChange()" />
+                  <span class="slider-badge">{{ settings.volume }}%</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Merged Stream Caching + Buffer Size Preset -->
+            <div class="setting-item" [hidden]="!matchesSearch('playback buffering stream caching buffer preset off low latency balanced smooth live delay')">
+              <div class="setting-meta">
+                <div class="setting-title-row">
+                  <span class="setting-title mb-0">Stream Buffer</span>
+                  <span class="next-play-badge">Next playback</span>
+                </div>
+                <p class="setting-hint">Off for lowest live delay, or pick readahead to reduce stutter</p>
+              </div>
+              <div class="setting-control">
+                <div class="segmented-control" role="radiogroup" aria-label="Stream buffer">
+                  <button
+                    *ngFor="let opt of streamBufferOptions"
+                    type="button"
+                    class="segmented-btn"
+                    role="radio"
+                    [title]="opt.title"
+                    [attr.aria-checked]="streamBufferMode === opt.value"
+                    [class.active]="streamBufferMode === opt.value"
+                    (click)="onStreamBufferModeChange(opt.value)">
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Merged Auto-Reconnect + Retry Count -->
+            <div class="setting-item" [hidden]="!matchesSearch('playback auto-reconnect auto reconnect stream failure live tv retry count attempts')">
+              <div class="setting-meta">
+                <span class="setting-title">Auto-Reconnect</span>
+                <p class="setting-hint">Retry dropped live TV streams before showing an error</p>
+              </div>
+              <div class="setting-control">
+                <div class="segmented-control" role="radiogroup" aria-label="Auto-reconnect retries">
+                  <button
+                    *ngFor="let opt of autoReconnectOptions"
+                    type="button"
+                    class="segmented-btn"
+                    role="radio"
+                    [title]="opt.title"
+                    [attr.aria-checked]="autoReconnectMode === opt.value"
+                    [class.active]="autoReconnectMode === opt.value"
+                    (click)="onAutoReconnectModeChange(opt.value)">
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section" [hidden]="!matchesSearch('playback language audio subtitle default deinterlacing deinterlace video processing')">
+          <div class="section-header-row">
+            <h3 class="section-title">Languages &amp; Video</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('playback-lang')" title="Reset section to defaults">
+              Reset
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item" [hidden]="!matchesSearch('playback default audio language alang track')">
+              <div class="setting-meta">
+                <div class="setting-title-row">
+                  <label class="setting-title mb-0" for="defaultAudioLangSelect">Default Audio Language</label>
+                  <span class="next-play-badge">Next playback</span>
+                </div>
+                <p class="setting-hint">Preferred audio track selected when available</p>
+              </div>
+              <div class="setting-control">
+                <div class="modern-select-wrapper">
+                  <select
+                    id="defaultAudioLangSelect"
+                    class="modern-select"
+                    [(ngModel)]="settings.default_audio_lang"
+                    (ngModelChange)="updateSettings()">
+                    <option value="">Auto (Original)</option>
+                    <option *ngFor="let lang of languageOptions" [value]="lang.value">{{ lang.label }}</option>
+                  </select>
+                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('playback default subtitle language slang track off')">
+              <div class="setting-meta">
+                <div class="setting-title-row">
+                  <label class="setting-title mb-0" for="defaultSubtitleLangSelect">Default Subtitle Language</label>
+                  <span class="next-play-badge">Next playback</span>
+                </div>
+                <p class="setting-hint">Preferred subtitle track or Off for new streams</p>
+              </div>
+              <div class="setting-control">
+                <div class="modern-select-wrapper">
+                  <select
+                    id="defaultSubtitleLangSelect"
+                    class="modern-select"
+                    [(ngModel)]="settings.default_subtitle_lang"
+                    (ngModelChange)="updateSettings()">
+                    <option value="">Follow Last Selection</option>
+                    <option value="off">Off</option>
+                    <option *ngFor="let lang of languageOptions" [value]="lang.value">{{ lang.label }}</option>
+                  </select>
+                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('playback deinterlacing deinterlace auto interlaced live tv')">
+              <div class="setting-meta">
+                <div class="setting-title-row">
+                  <label class="setting-title mb-0" for="deinterlaceSwitch">Deinterlacing</label>
+                  <span class="next-play-badge">Next playback</span>
+                </div>
+                <p class="setting-hint">Smooth interlaced broadcast feeds automatically</p>
+              </div>
+              <div class="setting-control">
+                <label class="modern-toggle" for="deinterlaceSwitch">
+                  <input
+                    id="deinterlaceSwitch"
+                    type="checkbox"
+                    [(ngModel)]="settings.enable_deinterlace"
+                    (ngModelChange)="updateSettings()" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section" [hidden]="!matchesSearch('playback hardware acceleration video decoding hwdec modern gpu render pipeline vo gpu-next')">
+          <div class="section-header-row">
+            <h3 class="section-title">Hardware Acceleration</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('playback-hw')" title="Reset section to defaults">
+              Reset
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item" [hidden]="!matchesSearch('playback hardware video decoding hwdec gpu cpu')">
+              <div class="setting-meta">
+                <div class="setting-title-row">
+                  <label class="setting-title mb-0" for="hwdecSwitch">Hardware Video Decoding</label>
+                  <span class="next-play-badge">Next playback</span>
+                </div>
+                <p class="setting-hint">Offload video decoding to your GPU to reduce CPU usage</p>
+              </div>
+              <div class="setting-control">
+                <label class="modern-toggle" for="hwdecSwitch">
+                  <input
+                    id="hwdecSwitch"
+                    type="checkbox"
+                    [(ngModel)]="settings.enable_hwdec"
+                    (ngModelChange)="updateSettings()" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('playback hardware modern gpu render pipeline vo gpu-next hdr shader')">
+              <div class="setting-meta">
+                <div class="setting-title-row">
+                  <label class="setting-title mb-0" for="gpuNextSwitch">Modern GPU Render Pipeline</label>
+                  <span class="next-play-badge">Next playback</span>
+                </div>
+                <p class="setting-hint">Use MPV's gpu-next renderer without fast-mode limits for sharper scaling and HDR tone mapping</p>
+              </div>
+              <div class="setting-control">
+                <label class="modern-toggle" for="gpuNextSwitch">
+                  <input
+                    id="gpuNextSwitch"
+                    type="checkbox"
+                    [(ngModel)]="settings.enable_gpu"
+                    (ngModelChange)="updateSettings()" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced MPV Parameters -->
+        <div class="settings-section" [hidden]="!matchesSearch('playback advanced parameters mpv cli flags custom arguments')">
+          <details class="advanced-details" [attr.open]="settingsSearch || mpvParamsError || settings.mpv_params ? '' : null">
+            <summary class="advanced-summary">
+              <div class="advanced-summary-left">
+                <span class="section-title mb-0">Advanced MPV Arguments</span>
+                <span class="code-editor-badge">CLI</span>
+              </div>
+              <svg class="advanced-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </summary>
+            <div class="section-card advanced-card">
+              <div class="code-editor-block">
+                <div class="code-editor-header">
+                  <span class="code-editor-hint">Extra flags passed directly to the embedded MPV process. Applies on next playback.</span>
+                  <button type="button" class="btn-reset-section" (click)="resetSection('playback-mpv')" title="Clear custom MPV flags">
+                    Reset
+                  </button>
+                </div>
+                <textarea
+                  #mpvParams
+                  id="mpvParams"
+                  [(ngModel)]="settings.mpv_params"
+                  (ngModelChange)="onMpvParamsChange()"
+                  placeholder="e.g. --demuxer-max-bytes=150M --cache-secs=30"
+                  class="modern-textarea"
+                  rows="3"></textarea>
+              </div>
+              <div *ngIf="mpvParamsError" class="status-banner status-banner-danger">
+                <svg class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
+                </svg>
+                <span class="alert-text">{{ mpvParamsError }}</span>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- ========================================== -->
+      <!-- 4. SHORTCUTS                               -->
+      <!-- ========================================== -->
+      <div id="settings-cat-shortcuts" class="settings-category" [hidden]="!isCategoryVisible('shortcuts')">
+        <div class="category-header">
+          <h2 class="category-title">Shortcuts</h2>
+          <p class="category-subtitle">Click any key binding to rebind player keyboard controls</p>
         </div>
 
         <div class="settings-section" [hidden]="!matchesSearch('shortcuts keyboard cheat sheet keybindings rebind play pause seek volume mute speed playback faster slower fullscreen stats channels next previous recall screenshot')">
           <div class="section-header-row">
             <h3 class="section-title">Player Controls</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('shortcuts-keys')">
-              Reset section to default
+            <button type="button" class="btn-reset-section" (click)="resetSection('shortcuts-keys')" title="Reset all keybindings to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
@@ -1419,45 +984,437 @@
       </div>
 
       <!-- ========================================== -->
-      <!-- 7. SYSTEM CATEGORY                         -->
+      <!-- 5. LIBRARY                                 -->
       <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'system'">
+      <div id="settings-cat-library" class="settings-category" [hidden]="!isCategoryVisible('library')">
         <div class="category-header">
-          <h2 class="category-title">Application &amp; System</h2>
-          <p class="category-subtitle">Window behavior, exit cleanup, and startup PIN lock</p>
+          <h2 class="category-title">Library</h2>
+          <p class="category-subtitle">Connected IPTV playlists and automatic refresh schedules</p>
+        </div>
+
+        <div class="settings-section" [hidden]="!matchesSearch('library schedule auto-refresh interval hours epg reminder sync frequency')">
+          <div class="section-header-row">
+            <h3 class="section-title">Automatic Scheduling</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('library-schedule')" title="Reset section to defaults">
+              Reset
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item" [hidden]="!matchesSearch('library playlist auto-refresh interval off 12h 24h 48h')">
+              <div class="setting-meta">
+                <label class="setting-title" for="autoRefreshSelect">Source Auto-Refresh</label>
+                <p class="setting-hint">How often background sync updates eligible sources when idle</p>
+              </div>
+              <div class="setting-control">
+                <div class="modern-select-wrapper">
+                  <select
+                    id="autoRefreshSelect"
+                    class="modern-select"
+                    [(ngModel)]="settings.auto_refresh_hours"
+                    (ngModelChange)="onAutoRefreshHoursChange()">
+                    <option *ngFor="let opt of sourceRefreshIntervalOptions" [ngValue]="opt.value">{{ opt.label }}</option>
+                  </select>
+                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('library epg reminder check notification frequency refresh interval')">
+              <div class="setting-meta">
+                <label class="setting-title" for="epgRefreshSelect">EPG Reminder Check</label>
+                <p class="setting-hint">Minimum interval between automatic EPG reminder checks on startup</p>
+              </div>
+              <div class="setting-control">
+                <div class="modern-select-wrapper">
+                  <select
+                    id="epgRefreshSelect"
+                    class="modern-select"
+                    [(ngModel)]="settings.epg_refresh_hours"
+                    (ngModelChange)="updateSettings()">
+                    <option *ngFor="let opt of epgRefreshIntervalOptions" [ngValue]="opt.value">{{ opt.label }}</option>
+                  </select>
+                  <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section" [hidden]="!matchesSearch('library connected sources iptv playlist xtream m3u add refresh all')">
+          <div class="section-header-row">
+            <h3 class="section-title">Connected Sources</h3>
+            <span class="section-badge" *ngIf="sources.length > 0">{{ sources.length }} {{ sources.length === 1 ? 'Source' : 'Sources' }}</span>
+          </div>
+
+          <div class="sources-toolbar">
+            <button type="button" [disabled]="memory.Loading" (click)="addSource()" class="btn-primary-glass">
+              <svg viewBox="0 0 24 24" fill="currentColor" class="btn-icon-sm">
+                <path d="M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z" />
+              </svg>
+              <span>Add Source</span>
+            </button>
+
+            <button type="button" [disabled]="memory.Loading || refreshingAll" (click)="refreshAll()" class="btn-secondary-glass">
+              <svg viewBox="0 0 24 24" fill="currentColor" class="btn-icon-sm icon-spin-hover">
+                <path d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+              </svg>
+              <span>{{ refreshingAll ? 'Refreshing Sources...' : 'Refresh All Sources' }}</span>
+            </button>
+          </div>
+
+          <div class="library-refresh-progress" *ngIf="refreshingAll">
+            <div class="library-refresh-progress-header">
+              <span>Refreshing {{ refreshAllCurrentSource }}</span>
+              <span *ngIf="refreshAllPercent !== null">{{ refreshAllPercent }}%</span>
+            </div>
+            <div class="library-refresh-progress-track" [class.indeterminate]="refreshAllIndeterminate">
+              <div class="library-refresh-progress-fill"
+                [class.indeterminate]="refreshAllIndeterminate"
+                [style.width.%]="refreshAllPercent ?? 0"></div>
+            </div>
+            <span class="library-refresh-progress-detail">
+              {{ refreshAllIndeterminate ? 'Waiting for provider workload…' : 'Applying catalog updates…' }}
+            </span>
+          </div>
+
+          <div class="sources-list" *ngIf="sources.length > 0">
+            <div class="source-tile-wrap" *ngFor="let source of sources; trackBy: trackBySourceId">
+              <app-source-tile
+                [source]="source"
+                [expiry]="source.source_type === 2 ? expiries[source.id!] : undefined"
+                (sourceDeleted)="onSourceDeleted($event)">
+              </app-source-tile>
+            </div>
+          </div>
+
+          <div class="empty-sources-card" *ngIf="sources.length === 0">
+            <svg class="empty-icon" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z" />
+            </svg>
+            <p class="empty-title">No IPTV Sources Configured</p>
+            <p class="empty-desc">Connect an M3U playlist, Xtream Codes account, or local file to populate your catalog.</p>
+            <button type="button" (click)="addSource()" class="btn-primary-glass mt-2">
+              <span>Add Your First Source</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ========================================== -->
+      <!-- 6. DATA & METADATA                         -->
+      <!-- ========================================== -->
+      <div id="settings-cat-data" class="settings-category" [hidden]="!isCategoryVisible('data')">
+        <div class="category-header">
+          <h2 class="category-title">Data &amp; Metadata</h2>
+          <p class="category-subtitle">TMDB enrichment, screenshot folder, local storage cleanup, backups, and reset</p>
+        </div>
+
+        <!-- TMDB Section -->
+        <div class="settings-section" [hidden]="!matchesSearch('metadata tmdb the movie database enrichment api read access token test connection artwork posters backdrops cast')">
+          <div class="section-header-row">
+            <h3 class="section-title">The Movie Database (TMDB)</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('metadata-tmdb')" title="Reset section to defaults">
+              Reset
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item">
+              <div class="setting-meta">
+                <div class="setting-title-row">
+                  <label class="setting-title mb-0" for="tmdbSwitch">Enable TMDB Enrichment</label>
+                  <span class="status-dot-pill" [class.active]="tmdbEnabled">
+                    {{ tmdbEnabled ? 'Active' : 'Disabled' }}
+                  </span>
+                </div>
+                <p class="setting-hint">Official posters, backdrops, synopses, and cast details</p>
+              </div>
+              <div class="setting-control">
+                <label class="modern-toggle" for="tmdbSwitch">
+                  <input
+                    id="tmdbSwitch"
+                    type="checkbox"
+                    [(ngModel)]="tmdbEnabled"
+                    (ngModelChange)="onTmdbEnabledChange()" />
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-item" [class.opacity-50]="!tmdbEnabled">
+              <div class="setting-meta">
+                <label class="setting-title" for="tmdbTokenInput">API Read Access Token (v4)</label>
+                <p class="setting-hint">Free token from TMDB Account &gt; Settings &gt; API</p>
+              </div>
+              <div class="setting-control">
+                <div class="token-field-wrapper">
+                  <input
+                    id="tmdbTokenInput"
+                    [type]="showTmdbToken ? 'text' : 'password'"
+                    class="token-input"
+                    placeholder="eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOi..."
+                    [disabled]="!tmdbEnabled"
+                    [(ngModel)]="tmdbToken"
+                    (ngModelChange)="onTmdbTokenChange()" />
+                  <button
+                    type="button"
+                    class="btn-token-eye"
+                    (click)="toggleShowTmdbToken()"
+                    [disabled]="!tmdbEnabled"
+                    [title]="showTmdbToken ? 'Hide Token' : 'Show Token'">
+                    <svg *ngIf="!showTmdbToken" class="action-svg" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17M12,4.5C7,4.5 2.73,7.61 1,12C2.73,16.39 7,19.5 12,19.5C17,19.5 21.27,16.39 23,12C21.27,7.61 17,4.5 12,4.5Z" />
+                    </svg>
+                    <svg *ngIf="showTmdbToken" class="action-svg" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 12,9C11.94,9 11.89,9 11.83,9M7.53,9.8L9.08,11.35C9.03,11.56 9,11.77 9,12A3,3 0 0,0 12,15C12.22,15 12.44,14.97 12.65,14.92L14.2,16.47C13.53,16.8 12.79,17 12,17A5,5 0 0,1 7,12C7,11.21 7.2,10.47 7.53,9.8M2,4.27L4.28,6.55L4.73,7C3.08,8.3 1.78,10 1,12C2.73,16.39 7,19.5 12,19.5C13.55,19.5 15.03,19.2 16.38,18.66L16.8,19.08L19.73,22L21,20.73L3.27,3M12,7A5,5 0 0,1 17,12C17,12.64 16.87,13.26 16.64,13.82L19.57,16.75C21.07,15.5 22.27,13.86 23,12C21.27,7.61 17,4.5 12,4.5C10.6,4.5 9.27,4.75 8.04,5.23L9.74,6.93C10.44,6.67 11.2,6.5 12,7Z" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="tmdb-actions-row">
+              <button
+                type="button"
+                class="btn-primary-glass btn-sm"
+                [disabled]="tmdbTesting || !tmdbToken || !tmdbEnabled"
+                (click)="testTmdbConnection()">
+                <span *ngIf="tmdbTesting" class="spinner-border spinner-border-sm me-2" role="status"></span>
+                <span>{{ tmdbTesting ? 'Verifying...' : 'Test Connection' }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn-secondary-glass btn-sm"
+                [disabled]="!tmdbToken || !tmdbEnabled"
+                (click)="clearTmdbToken()">
+                <span>Clear Token</span>
+              </button>
+            </div>
+
+            <div *ngIf="tmdbTestMessage" class="status-banner"
+              [ngClass]="tmdbTestSuccess ? 'status-banner-success' : 'status-banner-danger'">
+              <svg *ngIf="tmdbTestSuccess" class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 2C6.5 2 2 6.5 2 12S6.5 22 12 22 22 17.5 22 12 17.5 2 12 2M10 17L5 12L6.41 10.59L10 14.17L17.59 6.58L19 8L10 17Z"/>
+              </svg>
+              <svg *ngIf="!tmdbTestSuccess" class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
+              </svg>
+              <span class="alert-text">{{ tmdbTestMessage }}</span>
+            </div>
+
+            <div class="tmdb-attribution-footer">
+              <span class="attribution-badge">TMDB</span>
+              <span class="attribution-text">This product uses the TMDB API but is not endorsed or certified by TMDB.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Storage Location -->
+        <div class="settings-section" [hidden]="!matchesSearch('screenshots storage data location destination folder path browse reset')">
+          <div class="section-header-row">
+            <h3 class="section-title">Screenshots</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('storage-location')" title="Reset section to defaults">
+              Reset
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item">
+              <div class="setting-meta">
+                <label class="setting-title">Screenshot Destination</label>
+                <p class="setting-hint">Folder where captured video screenshots are saved</p>
+              </div>
+              <div class="setting-control">
+                <div class="modern-path-picker">
+                  <div class="path-display" [title]="settings.screenshot_path || 'Default (Pictures\\Fred TV)'">
+                    <svg class="path-icon" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" />
+                    </svg>
+                    <span class="path-text">{{ settings.screenshot_path || 'Default (Pictures\\Fred TV)' }}</span>
+                  </div>
+                  <button type="button" (click)="openScreenshotFolder()" class="btn-subtle" title="Open screenshot folder">
+                    <span>Open</span>
+                  </button>
+                  <button type="button" (click)="selectScreenshotFolder()" class="btn-subtle" title="Change screenshot destination">
+                    <span>Browse...</span>
+                  </button>
+                  <button
+                    *ngIf="settings.screenshot_path"
+                    type="button"
+                    (click)="resetScreenshotFolder()"
+                    class="btn-subtle"
+                    title="Reset to default (Pictures\Fred TV)">
+                    <span>Reset</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Local Storage & Cleanup (single home for Clear History & Clear TMDB Cache) -->
+        <div class="settings-section" [hidden]="!matchesSearch('storage data usage sqlite database size tmdb cache clear watch history')">
+          <div class="section-header-row">
+            <h3 class="section-title">Local Storage &amp; Cleanup</h3>
+            <button type="button" class="btn-reset-section" (click)="loadStorageStats(); loadTmdbCacheStats()" title="Refresh disk usage stats">
+              Refresh
+            </button>
+          </div>
+          <div class="section-card">
+            <div class="setting-item" [hidden]="!matchesSearch('storage sqlite database disk size favorites hidden restore')">
+              <div class="setting-meta">
+                <span class="setting-title">Catalog Database</span>
+                <p class="setting-hint">{{ storageStats.favorites_count }} favorites &bull; {{ storageStats.hidden_count }} hidden items</p>
+              </div>
+              <div class="setting-control">
+                <div class="network-control-group">
+                  <button
+                    *ngIf="storageStats.hidden_count > 0"
+                    type="button"
+                    class="btn-secondary-glass btn-sm"
+                    (click)="restoreHiddenItems()">
+                    <span>Restore Hidden</span>
+                  </button>
+                  <span class="slider-badge">{{ formatBytes(storageStats.sqlite_bytes) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('storage clear watch history count')">
+              <div class="setting-meta">
+                <span class="setting-title">Watch History</span>
+                <p class="setting-hint">{{ storageStats.history_count }} recently watched entries stored locally</p>
+              </div>
+              <div class="setting-control">
+                <button type="button" class="btn-secondary-glass btn-sm" (click)="clearHistory()">
+                  <span>Clear History</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('storage clear tmdb cache metadata')">
+              <div class="setting-meta">
+                <span class="setting-title">TMDB Metadata Cache</span>
+                <p class="setting-hint">{{ tmdbCacheStats.enrichedCount }} cached titles ({{ tmdbCacheStats.failedCount }} negative matches)</p>
+              </div>
+              <div class="setting-control">
+                <button type="button" class="btn-secondary-glass btn-sm" (click)="clearTmdbCache()">
+                  <span>Clear Cache</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('storage hero recommendation feedback thumbs up down like dislike reset')">
+              <div class="setting-meta">
+                <span class="setting-title">Hero Feedback</span>
+                <p class="setting-hint">{{ heroFeedbackCounts.up }} liked &bull; {{ heroFeedbackCounts.down }} disliked hero titles</p>
+              </div>
+              <div class="setting-control">
+                <button
+                  type="button"
+                  class="btn-secondary-glass btn-sm"
+                  [disabled]="heroFeedbackCounts.total === 0"
+                  (click)="clearHeroFeedback()">
+                  <span>Reset Feedback</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Backup & Restore -->
+        <div class="settings-section" [hidden]="!matchesSearch('storage data backup export import restore settings favorites json')">
+          <div class="section-header-row">
+            <h3 class="section-title">Backup &amp; Restore</h3>
+          </div>
+          <div class="section-card">
+            <div class="setting-item" [hidden]="!matchesSearch('storage data export backup settings favorites json')">
+              <div class="setting-meta">
+                <span class="setting-title">Export Backup (JSON)</span>
+                <p class="setting-hint">Saves settings and favorites mappings (excludes provider URLs and passwords)</p>
+              </div>
+              <div class="setting-control">
+                <button type="button" class="btn-secondary-glass btn-sm" (click)="exportBackup()">
+                  <span>Export...</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('storage data import restore backup settings favorites json')">
+              <div class="setting-meta">
+                <span class="setting-title">Import Backup (JSON)</span>
+                <p class="setting-hint">Restore settings and matching favorites from a {{ appName }} backup</p>
+              </div>
+              <div class="setting-control">
+                <button type="button" class="btn-secondary-glass btn-sm" (click)="importBackup()">
+                  <span>Import...</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Danger Zone (moved from mislabeled sidebar "Log Out" button) -->
+        <div class="settings-section" [hidden]="!matchesSearch('danger zone reset all data delete database logout log out wipe clear')">
+          <div class="section-header-row">
+            <h3 class="section-title text-danger-title">Danger Zone</h3>
+          </div>
+          <div class="section-card danger-card">
+            <div class="setting-item">
+              <div class="setting-meta">
+                <span class="setting-title">Reset All Data</span>
+                <p class="setting-hint">Permanently delete all local sources, favorites, and watch history from this device</p>
+              </div>
+              <div class="setting-control">
+                <button type="button" [disabled]="memory.Loading" (click)="nuke()" class="btn-danger-glass btn-sm">
+                  <span>Reset All Data…</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ========================================== -->
+      <!-- 7. SYSTEM                                  -->
+      <!-- ========================================== -->
+      <div id="settings-cat-system" class="settings-category" [hidden]="!isCategoryVisible('system')">
+        <div class="category-header">
+          <h2 class="category-title">System</h2>
+          <p class="category-subtitle">Window behavior, PIN lock, network settings, and app info</p>
         </div>
 
         <div class="settings-section" [hidden]="!matchesSearch('application system integration refresh sources on launch fullscreen mode display remember window size position clear history on exit')">
           <div class="section-header-row">
-            <h3 class="section-title">System Integration</h3>
-            <button type="button" class="btn-subtle btn-reset-section" (click)="resetSection('system-integration')">
-              Reset section to default
+            <h3 class="section-title">Window &amp; Launch</h3>
+            <button type="button" class="btn-reset-section" (click)="resetSection('system-integration')" title="Reset section to defaults">
+              Reset
             </button>
           </div>
           <div class="section-card">
-            <!-- Refresh on Start -->
             <div class="setting-item" [hidden]="!matchesSearch('system refresh sources on launch startup')">
               <div class="setting-meta">
                 <label class="setting-title" for="refreshStartSwitch">Refresh Sources on Launch</label>
-                <p class="setting-hint">Automatically check provider servers for playlist updates upon application startup</p>
+                <p class="setting-hint">Check provider servers for playlist updates on startup</p>
               </div>
               <div class="setting-control">
                 <label class="modern-toggle" for="refreshStartSwitch">
-                  <input 
-                    id="refreshStartSwitch" 
+                  <input
+                    id="refreshStartSwitch"
                     type="checkbox"
-                    [(ngModel)]="settings.refresh_on_start" 
+                    [(ngModel)]="settings.refresh_on_start"
                     (ngModelChange)="updateSettings()" />
                   <span class="toggle-slider"></span>
                 </label>
               </div>
             </div>
 
-            <!-- Fullscreen Mode -->
             <div class="setting-item" [hidden]="!matchesSearch('system fullscreen mode display borderless f11 escape window')">
               <div class="setting-meta">
                 <label class="setting-title" for="appFullscreenSwitch">Fullscreen Mode</label>
-                <p class="setting-hint">Expand the entire application to fill the screen without borders or taskbar (press F11 to toggle, Escape to exit)</p>
+                <p class="setting-hint">Fill the screen without borders (F11 to toggle, Esc to exit)</p>
               </div>
               <div class="setting-control">
                 <label class="modern-toggle" for="appFullscreenSwitch">
@@ -1471,11 +1428,10 @@
               </div>
             </div>
 
-            <!-- Remember Window Position & Size -->
             <div class="setting-item" [hidden]="!matchesSearch('system remember window size position geometry')">
               <div class="setting-meta">
                 <label class="setting-title" for="rememberWindowSwitch">Remember Window Size &amp; Position</label>
-                <p class="setting-hint">Restore the main window bounds and maximized state when launching Lighthouse</p>
+                <p class="setting-hint">Restore window bounds and maximized state on launch</p>
               </div>
               <div class="setting-control">
                 <label class="modern-toggle" for="rememberWindowSwitch">
@@ -1489,11 +1445,10 @@
               </div>
             </div>
 
-            <!-- Clear History on Exit -->
             <div class="setting-item" [hidden]="!matchesSearch('system clear watch history on exit privacy')">
               <div class="setting-meta">
                 <label class="setting-title" for="clearHistoryExitSwitch">Clear Watch History on Exit</label>
-                <p class="setting-hint">Automatically wipe local recently watched entries whenever Lighthouse closes</p>
+                <p class="setting-hint">Wipe local watch history whenever {{ appName }} closes</p>
               </div>
               <div class="setting-control">
                 <label class="modern-toggle" for="clearHistoryExitSwitch">
@@ -1510,50 +1465,54 @@
         </div>
 
         <div class="settings-section" [hidden]="!matchesSearch('system security privacy startup pin lock password protect')">
-          <h3 class="section-title">Security &amp; PIN Lock</h3>
+          <div class="section-header-row">
+            <h3 class="section-title">Security</h3>
+          </div>
           <div class="section-card">
             <div class="setting-item">
               <div class="setting-meta">
-                <div class="d-flex align-items-center gap-2">
+                <div class="setting-title-row">
                   <span class="setting-title mb-0">Startup PIN Lock</span>
                   <span class="status-dot-pill" [class.active]="settings.pin_lock_enabled">
                     {{ settings.pin_lock_enabled ? 'Enabled' : 'Off' }}
                   </span>
                 </div>
-                <p class="setting-hint">Require a local PIN code before unlocking Lighthouse on launch (stored as salted SHA-256 hash).</p>
+                <p class="setting-hint">Require a local PIN on launch (stored as salted SHA-256 hash)</p>
               </div>
-              <div class="setting-control">
-                <div class="pin-inline-form" *ngIf="!settings.pin_lock_enabled">
-                  <input
-                    type="password"
-                    inputmode="numeric"
-                    maxlength="12"
-                    class="pin-inline-input"
-                    placeholder="New PIN"
-                    [(ngModel)]="newPinInput" />
-                  <input
-                    type="password"
-                    inputmode="numeric"
-                    maxlength="12"
-                    class="pin-inline-input"
-                    placeholder="Confirm PIN"
-                    [(ngModel)]="confirmPinInput" />
-                  <button type="button" class="btn-primary-glass btn-sm" (click)="enableAppPin()">Enable PIN</button>
-                </div>
-
-                <div class="pin-inline-form" *ngIf="settings.pin_lock_enabled">
-                  <button type="button" class="btn-secondary-glass btn-sm" (click)="appPreferences.lockApp()">Lock Now</button>
-                  <input
-                    type="password"
-                    inputmode="numeric"
-                    maxlength="12"
-                    class="pin-inline-input"
-                    placeholder="Current PIN"
-                    [(ngModel)]="currentPinInput" />
-                  <button type="button" class="btn-danger-glass btn-sm" (click)="disableAppPin()">Disable PIN</button>
-                </div>
+              <div class="setting-control" *ngIf="settings.pin_lock_enabled">
+                <button type="button" class="btn-secondary-glass btn-sm" (click)="appPreferences.lockApp()">Lock Now</button>
               </div>
             </div>
+
+            <div class="pin-subrow" *ngIf="!settings.pin_lock_enabled">
+              <input
+                type="password"
+                inputmode="numeric"
+                maxlength="12"
+                class="pin-inline-input"
+                placeholder="New PIN"
+                [(ngModel)]="newPinInput" />
+              <input
+                type="password"
+                inputmode="numeric"
+                maxlength="12"
+                class="pin-inline-input"
+                placeholder="Confirm PIN"
+                [(ngModel)]="confirmPinInput" />
+              <button type="button" class="btn-primary-glass btn-sm" (click)="enableAppPin()">Enable PIN</button>
+            </div>
+
+            <div class="pin-subrow" *ngIf="settings.pin_lock_enabled">
+              <input
+                type="password"
+                inputmode="numeric"
+                maxlength="12"
+                class="pin-inline-input"
+                placeholder="Current PIN"
+                [(ngModel)]="currentPinInput" />
+              <button type="button" class="btn-danger-glass btn-sm" (click)="disableAppPin()">Disable PIN</button>
+            </div>
+
             <div *ngIf="pinFormError" class="status-banner status-banner-danger">
               <svg class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
@@ -1562,19 +1521,85 @@
             </div>
           </div>
         </div>
-      </div>
 
-      <!-- ========================================== -->
-      <!-- 8. ABOUT CATEGORY                          -->
-      <!-- ========================================== -->
-      <div class="settings-category" [hidden]="activeCategory !== 'about'">
-        <div class="category-header">
-          <h2 class="category-title">About {{ appName }}</h2>
-          <p class="category-subtitle">Application version, runtime stack, and privacy</p>
+        <div class="settings-section" [hidden]="!matchesSearch('network sharing local re-streaming http streaming port tcp lan http proxy server url stream playlist')">
+          <div class="section-header-row">
+            <h3 class="section-title">Network</h3>
+          </div>
+          <div class="section-card">
+            <div class="setting-item" [hidden]="!matchesSearch('network sharing local re-streaming http streaming port tcp lan')">
+              <div class="setting-meta">
+                <label class="setting-title" for="restreamPortInput">Local Re-Streaming Port</label>
+                <p class="setting-hint">TCP port used when sharing streams on your local network</p>
+              </div>
+              <div class="setting-control">
+                <div class="network-control-group">
+                  <div class="modern-number-wrapper">
+                    <input
+                      id="restreamPortInput"
+                      class="modern-input port-input"
+                      type="number"
+                      min="1024"
+                      max="65535"
+                      [(ngModel)]="settings.restream_port"
+                      (ngModelChange)="onRestreamPortChange()" />
+                    <span class="input-suffix">TCP</span>
+                  </div>
+                  <button
+                    *ngIf="settings.restream_port !== 3000"
+                    type="button"
+                    class="btn-reset-section"
+                    (click)="resetSection('network-restream')"
+                    title="Reset port to 3000">
+                    Reset
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div *ngIf="restreamPortError" class="status-banner status-banner-danger">
+              <svg class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
+              </svg>
+              <span class="alert-text">{{ restreamPortError }}</span>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('network http proxy server url stream playlist')">
+              <div class="setting-meta">
+                <label class="setting-title" for="httpProxyInput">HTTP / HTTPS Proxy</label>
+                <p class="setting-hint">Optional proxy for playlists, EPG, and embedded MPV streams</p>
+              </div>
+              <div class="setting-control">
+                <div class="proxy-input-wrapper">
+                  <input
+                    id="httpProxyInput"
+                    type="text"
+                    class="proxy-text-input"
+                    placeholder="http://127.0.0.1:8080"
+                    [(ngModel)]="settings.http_proxy"
+                    (ngModelChange)="onHttpProxyChange()" />
+                  <button
+                    *ngIf="settings.http_proxy"
+                    type="button"
+                    class="btn-reset-section"
+                    (click)="clearHttpProxy()">
+                    Clear
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div *ngIf="httpProxyError" class="status-banner status-banner-danger">
+              <svg class="alert-icon" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M13,13H11V7H13M13,17H11V15H13M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/>
+              </svg>
+              <span class="alert-text">{{ httpProxyError }}</span>
+            </div>
+          </div>
         </div>
 
-        <div class="settings-section">
-          <h3 class="section-title">Application Info</h3>
+        <div class="settings-section" [hidden]="!matchesSearch('about lighthouse app version build mpv playback engine runtime tauri privacy local-only analytics telemetry')">
+          <div class="section-header-row">
+            <h3 class="section-title">About {{ appName }}</h3>
+          </div>
           <div class="section-card">
             <div class="setting-item" [hidden]="!matchesSearch('about lighthouse app version build')">
               <div class="setting-meta">
@@ -1589,7 +1614,7 @@
             <div class="setting-item" [hidden]="!matchesSearch('about mpv playback engine runtime tauri')">
               <div class="setting-meta">
                 <span class="setting-title">Playback Engine</span>
-                <p class="setting-hint">Embedded native MPV video window controlled via JSON IPC</p>
+                <p class="setting-hint">Embedded native MPV video window via JSON IPC</p>
               </div>
               <div class="setting-control">
                 <span class="section-badge">{{ tauriVersion ? 'Tauri v' + tauriVersion : 'Tauri v2' }}</span>
@@ -1599,10 +1624,22 @@
             <div class="setting-item" [hidden]="!matchesSearch('about privacy local-only analytics telemetry')">
               <div class="setting-meta">
                 <span class="setting-title">Privacy</span>
-                <p class="setting-hint">All sources, history, and preferences stay local on your device with no ads or analytics SDKs</p>
+                <p class="setting-hint">Sources, history, and preferences stay local with no ads or tracking SDKs</p>
               </div>
               <div class="setting-control">
                 <span class="section-badge">Local-Only</span>
+              </div>
+            </div>
+
+            <div class="setting-item" [hidden]="!matchesSearch('about diagnostics copy support troubleshooting bug report')">
+              <div class="setting-meta">
+                <span class="setting-title">Diagnostics</span>
+                <p class="setting-hint">Copy app version, playback flags, and counts (no URLs or tokens)</p>
+              </div>
+              <div class="setting-control">
+                <button type="button" class="btn-secondary-glass btn-sm" (click)="copyDiagnostics()">
+                  <span>Copy Diagnostics</span>
+                </button>
               </div>
             </div>
           </div>

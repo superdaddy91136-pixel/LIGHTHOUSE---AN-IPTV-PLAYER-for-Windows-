@@ -41,7 +41,6 @@ import { VersionMatchingService } from '../services/version-matching.service';
 import { FavoritesService } from '../services/favorites.service';
 import { EmbeddedPlayerService } from '../services/embedded-player.service';
 import { ContinueWatchingEntry } from '../services/home-discovery-state.service';
-import { AmbientBackgroundService } from '../services/ambient-background.service';
 import { isInputFocused } from '../utils';
 import {
   cleanMediaTitle,
@@ -115,15 +114,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
   titleLogoUrl?: string;
   titleLogoLoaded: boolean = false;
   titleLogoError: boolean = false;
-
-  private updateAmbientBackground(): void {
-    const art = (!this.backdropError && this.backdropUrl) ? this.backdropUrl : (this.posterUrl || this.show?.image);
-    if (art) {
-      this.ambientBackground.setArtwork(art, `tv-${this.show?.id}`);
-    } else {
-      this.ambientBackground.resetToDefault(`tv-${this.show?.id}`);
-    }
-  }
   posterUrl?: string;
   synopsis?: string;
   isSynopsisLong: boolean = false;
@@ -218,7 +208,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     private sanitizer: DomSanitizer,
     private cdr: ChangeDetectorRef,
     public embeddedPlayer: EmbeddedPlayerService,
-    private ambientBackground: AmbientBackgroundService,
     private favoritesService: FavoritesService,
   ) {}
 
@@ -495,7 +484,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
     } else {
       this.loadingEnrichment = true;
     }
-    this.updateAmbientBackground();
 
     if (this.enrichmentTimeout) {
       clearTimeout(this.enrichmentTimeout);
@@ -755,14 +743,12 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
         this.backdropUrl = backdropUrl;
         this.isBackdropFallback = false;
         this.backdropError = false;
-        this.updateAmbientBackground();
         this.upgradeBackdropToOriginal(chosenBackdrop, forShowId ?? this.show?.id);
       }
     } else {
       this.currentBackdropPath = undefined;
       this.backdropUrl = undefined;
       this.isBackdropFallback = false;
-      this.updateAmbientBackground();
     }
 
     const candidateLogo =
@@ -824,7 +810,6 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       const ytUrl = `https://www.youtube-nocookie.com/embed/${this.trailer.key}?autoplay=1`;
       this.safeTrailerUrl = this.sanitizer.bypassSecurityTrustResourceUrl(ytUrl);
     }
-    this.updateAmbientBackground();
     this.cdr.markForCheck();
   }
 
@@ -2105,12 +2090,10 @@ export class TvDetailComponent implements OnInit, AfterViewInit, OnDestroy {
       this.backdropUrl = orig;
       this.isBackdropFallback = true;
       this.backdropError = false;
-      this.updateAmbientBackground();
       return;
     }
     this.backdropError = true;
     this.backdropUrl = undefined;
-    this.updateAmbientBackground();
   }
 
   goBack(): void {

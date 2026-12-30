@@ -77,7 +77,6 @@ describe('TvDetailComponent (Phase 4C Authoritative Series & Episode Progress)',
       mockSanitizer,
       mockCdr,
       mockEmbeddedPlayer,
-      { setArtwork: () => {}, resetToDefault: () => {} } as any,
       { favoriteChanged$: new Subject(), toggleFavorite: () => {} } as any,
     );
 

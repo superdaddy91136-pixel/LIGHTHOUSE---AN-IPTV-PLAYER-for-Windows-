@@ -60,91 +60,6 @@
   transition: opacity 0.2s ease;
 }
 
-/* Crossfading Stages */
-.ambient-stage {
-  position: absolute;
-  inset: -12%;
-  width: 124%;
-  height: 124%;
-  opacity: 0;
-  z-index: 3;
-  mix-blend-mode: screen;
-  transition: opacity 1.3s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity;
-  filter: blur(85px) saturate(135%);
-  transform: scale(1.08) translateZ(0);
-}
-
-.ambient-stage.active {
-  opacity: 1;
-}
-
-/* Glowing Diffuse Ambient Fields */
-.ambient-glow {
-  position: absolute;
-  border-radius: 50%;
-  mix-blend-mode: screen;
-  pointer-events: none;
-}
-
-/* Primary Color Aura: Positioned top-right & center to harmonize with backdrop artwork */
-.glow-primary {
-  top: -8%;
-  right: -5%;
-  width: 72vw;
-  height: 65vh;
-  background: radial-gradient(
-    ellipse at center,
-    rgba(var(--color-p), 0.32) 0%,
-    rgba(var(--color-p), 0.16) 42%,
-    rgba(var(--color-p), 0.04) 68%,
-    transparent 80%
-  );
-}
-
-/* Secondary Color Aura: Positioned top-left behind floating sidebar and title zone */
-.glow-secondary {
-  top: 8%;
-  left: -8%;
-  width: 62vw;
-  height: 60vh;
-  background: radial-gradient(
-    ellipse at center,
-    rgba(var(--color-s), 0.24) 0%,
-    rgba(var(--color-s), 0.10) 45%,
-    rgba(var(--color-s), 0.02) 68%,
-    transparent 80%
-  );
-}
-
-/* Tertiary Color Depth: Positioned lower-middle/bottom for atmospheric floor */
-.glow-tertiary {
-  bottom: -6%;
-  left: 15%;
-  width: 78vw;
-  height: 52vh;
-  background: radial-gradient(
-    ellipse at center,
-    rgba(var(--color-t), 0.18) 0%,
-    rgba(var(--color-t), 0.06) 50%,
-    transparent 78%
-  );
-}
-
-/* Center Soft Diffusion: Melds the light fields smoothly */
-.glow-center {
-  top: 22%;
-  left: 18%;
-  width: 65vw;
-  height: 55vh;
-  background: radial-gradient(
-    ellipse at center,
-    rgba(var(--color-p), 0.10) 0%,
-    rgba(var(--color-s), 0.07) 40%,
-    transparent 75%
-  );
-}
-
 /* Vignette Layer: Deepens perimeter and base to guarantee readability and card contrast */
 .ambient-vignette {
   position: absolute;
@@ -186,11 +101,4 @@
   pointer-events: none;
   mix-blend-mode: overlay;
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
-}
-
-/* Reduced Motion Respect */
-@media (prefers-reduced-motion: reduce) {
-  .ambient-stage {
-    transition: none !important;
-  }
 }

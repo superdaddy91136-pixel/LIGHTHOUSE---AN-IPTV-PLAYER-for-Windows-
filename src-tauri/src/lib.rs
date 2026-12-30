@@ -196,7 +196,8 @@ pub fn run() {
             get_all_source_refresh_statuses,
             trigger_auto_refresh_check,
             get_live_channel_page,
-            get_adjacent_live_channel
+            get_adjacent_live_channel,
+            open_screenshot_folder
         ])
         .setup(|app| {
             app.manage(Mutex::new(AppState {
@@ -1090,6 +1091,43 @@ fn restore_main_window_state(window: &tauri::WebviewWindow, apply_maximize: bool
         return;
     };
     apply_saved_window_bounds(window, &saved, apply_maximize);
+}
+
+#[tauri::command]
+fn open_screenshot_folder() -> Result<(), String> {
+    let configured = settings::get_settings()
+        .ok()
+        .and_then(|s| s.screenshot_path)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let dir = match configured {
+        Some(path) => std::path::PathBuf::from(path),
+        None => settings::get_default_screenshot_path().map_err(map_err_frontend)?,
+    };
+
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to access screenshot directory: {}", e))?;
+
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open screenshot folder: {}", e))?;
+
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open screenshot folder: {}", e))?;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::process::Command::new("xdg-open")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open screenshot folder: {}", e))?;
+
+    Ok(())
 }
 
 fn persist_and_cleanup_on_exit(app: &AppHandle) {

@@ -1,9 +1,10 @@
-import { ChangeDetectorRef, Component, ElementRef, HostListener, NgZone, ViewChild } from "@angular/core";
+import { ChangeDetectorRef, Component, ElementRef, HostListener, NgZone, Optional, ViewChild } from "@angular/core";
 import { debounceTime, Subject, Subscription } from "rxjs";
 import { Settings, StorageStats } from "../models/settings";
 import { invoke } from "@tauri-apps/api/core";
 import { Router } from "@angular/router";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Source } from "../models/source";
 import { MemoryService } from "../memory.service";
 import { NgbModal } from "@ng-bootstrap/ng-bootstrap";
@@ -15,6 +16,7 @@ import { ToastrService } from "ngx-toastr";
 import { clearLegacyWatchProgressStorage } from "../services/embedded-player.service";
 import { TmdbConfigService } from "../services/tmdb-config.service";
 import { TmdbCacheService } from "../services/tmdb-cache.service";
+import { HeroFeedbackCounts, HeroFeedbackService } from "../services/hero-feedback.service";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getName, getTauriVersion, getVersion } from "@tauri-apps/api/app";
 import { emit, listen, UnlistenFn } from "@tauri-apps/api/event";
@@ -35,16 +37,12 @@ import { AppFullscreenService } from "../services/app-fullscreen.service";
 
 export type SettingsCategoryId =
   | "general"
-  | "playback"
-  | "livetv"
-  | "library"
-  | "storage"
-  | "metadata"
-  | "network"
   | "appearance"
+  | "playback"
   | "shortcuts"
-  | "system"
-  | "about";
+  | "library"
+  | "data"
+  | "system";
 
 export type ResettableSectionId =
   | "general-startup"
@@ -82,73 +80,49 @@ export class SettingsComponent {
   subscriptions: Subscription[] = [];
   startupPage: string = "home";
 
-  // Desktop categories mapping directly to existing application capabilities
+  // Consolidated desktop categories mapping directly to existing application capabilities
   readonly categories: SettingsCategory[] = [
     {
       id: "general",
       label: "General",
-      description: "Startup section, catalog ordering, and interface zoom",
+      description: "Startup page, catalog sorting, Live TV preferences, and scaling",
       icon: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z",
     },
     {
       id: "appearance",
       label: "Appearance",
-      description: "Accent colors and overlay frosted glass controls",
+      description: "Accent colors, wallpaper, card surfaces, and overlay glass",
       icon: "M12,3A9,9 0 0,0 3,12A9,9 0 0,0 12,21A1.5,1.5 0 0,0 13.5,19.5C13.5,19.11 13.35,18.76 13.11,18.5C12.88,18.23 12.73,17.88 12.73,17.5A1.5,1.5 0 0,1 14.23,16H16A5,5 0 0,0 21,11C21,6.58 16.97,3 12,3M6.5,12A1.5,1.5 0 0,1 5,10.5A1.5,1.5 0 0,1 6.5,9A1.5,1.5 0 0,1 8,10.5A1.5,1.5 0 0,1 6.5,12M9.5,8A1.5,1.5 0 0,1 8,6.5A1.5,1.5 0 0,1 9.5,5A1.5,1.5 0 0,1 11,6.5A1.5,1.5 0 0,1 9.5,8M14.5,8A1.5,1.5 0 0,1 13,6.5A1.5,1.5 0 0,1 14.5,5A1.5,1.5 0 0,1 16,6.5A1.5,1.5 0 0,1 14.5,8M17.5,12A1.5,1.5 0 0,1 16,10.5A1.5,1.5 0 0,1 17.5,9A1.5,1.5 0 0,1 19,10.5A1.5,1.5 0 0,1 17.5,12Z",
     },
     {
       id: "playback",
       label: "Playback",
-      description: "Audio volume, languages, buffer, and GPU decoding",
+      description: "Audio volume, stream buffer, languages, and GPU decoding",
       icon: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z",
     },
     {
       id: "shortcuts",
       label: "Shortcuts",
-      description: "Player keyboard cheat sheet and custom bindings",
+      description: "Player keyboard controls and custom keybindings",
       icon: "M19,10H17V8H19M19,13H17V11H19M16,10H14V8H16M16,13H14V11H16M16,17H8V15H16M7,10H5V8H7M7,13H5V11H7M8,11H10V13H8M8,8H10V10H8M11,11H13V13H11M11,8H13V10H11M20,5H4A2,2 0 0,0 2,7V17A2,2 0 0,0 4,19H20A2,2 0 0,0 22,17V7A2,2 0 0,0 20,5Z",
-    },
-    {
-      id: "livetv",
-      label: "Live TV",
-      description: "Startup folder and auto-resume navigation",
-      icon: "M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z",
     },
     {
       id: "library",
       label: "Library",
-      description: "IPTV sources, scheduled sync, and playlist management",
+      description: "IPTV sources and automatic refresh schedules",
       icon: "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z",
     },
     {
-      id: "storage",
-      label: "Storage & Data",
-      description: "Screenshots, disk usage, cache cleanup, and JSON backups",
+      id: "data",
+      label: "Data & Metadata",
+      description: "TMDB, screenshots, storage cleanup, backups, and reset",
       icon: "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z",
-    },
-    {
-      id: "metadata",
-      label: "Metadata",
-      description: "TMDB artwork, backdrops, cast, and cache stats",
-      icon: "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z",
-    },
-    {
-      id: "network",
-      label: "Network",
-      description: "Local re-streaming port and HTTP proxy settings",
-      icon: "M12 21l3.6-4.8A7.95 7.95 0 0 0 12 15c-1.35 0-2.6.45-3.6 1.2L12 21zm0-18C7.95 3 4.21 4.34 1.2 6.6L3 9c2.5-1.88 5.62-3 9-3s6.5 1.12 9 3l1.8-2.4C19.79 4.34 16.05 3 12 3zm0 6c-2.7 0-5.19.89-7.2 2.4L6.6 13.8A7.93 7.93 0 0 1 12 12c2.03 0 3.9.67 5.4 1.8l1.8-2.4A11.95 11.95 0 0 0 12 9z",
     },
     {
       id: "system",
       label: "System",
-      description: "Window state, exit cleanup, and startup PIN lock",
+      description: "Window behavior, PIN lock, network, and app info",
       icon: "M20 18c1.1 0 1.99-.9 1.99-2L22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z",
-    },
-    {
-      id: "about",
-      label: "About",
-      description: "Application version, runtime stack, and privacy",
-      icon: "M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z",
     },
   ];
   activeCategory: SettingsCategoryId = "general";
@@ -159,41 +133,45 @@ export class SettingsComponent {
 
   private readonly categorySearchIndex: Record<SettingsCategoryId, string> = {
     general:
-      "general startup page home discovery live tv movies tv shows default catalog sorting display scale interface zoom",
-    playback:
-      "playback audio buffering remember last volume startup volume level stream caching buffer preset low latency balanced smooth auto reconnect stream failure retry count default audio language subtitle language deinterlacing deinterlace hardware video decoding hwdec gpu render pipeline vo gpu-next advanced parameters mpv cli flags",
-    livetv:
-      "live tv startup navigation default folder favorites all channels recent resume start last watched channel",
-    library:
-      "library connected sources iptv playlist xtream m3u add refresh all schedule auto-refresh interval hours epg sync frequency",
-    storage:
-      "screenshots storage data location destination folder path browse reset sqlite database size tmdb cache clear watch history export import backup restore settings favorites json",
-    metadata:
-      "metadata tmdb the movie database enrichment api read access token test connection clear cache artwork posters backdrops cast",
-    network:
-      "network sharing local re-streaming http streaming port tcp lan http proxy server",
+      "general startup page home discovery live tv movies tv shows default catalog sorting display scale interface zoom folder favorites all channels recent resume last watched",
     appearance:
-      "appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker background wallpaper image ambient obsidian pure black charcoal midnight navy warm espresso forest night deep plum dim blur cards menus surface neutral glass slate match opacity player overlay frosted preview",
+      "appearance accent theme color crimson ocean steel blue deep teal sage violet burgundy dusty rose warm taupe white custom picker background wallpaper image obsidian pure black charcoal midnight navy warm espresso forest night deep plum dim blur cards menus surface neutral glass slate match opacity player overlay frosted preview",
+    playback:
+      "playback audio buffering remember last volume startup volume level stream caching buffer preset off low latency balanced smooth auto reconnect stream failure retry count default audio language subtitle language deinterlacing deinterlace hardware video decoding hwdec gpu render pipeline vo gpu-next advanced parameters mpv cli flags",
     shortcuts:
       "shortcuts keyboard cheat sheet keybindings rebind play pause seek volume mute speed playback faster slower fullscreen stats channels next previous recall screenshot",
+    library:
+      "library connected sources iptv playlist xtream m3u add refresh all schedule auto-refresh interval hours epg reminder sync frequency",
+    data:
+      "data metadata tmdb the movie database enrichment api read access token test connection artwork posters backdrops cast screenshots storage location destination folder path browse reset sqlite database size tmdb cache clear watch history hero feedback thumbs up down like dislike export import backup restore settings favorites json danger zone reset all delete database",
     system:
-      "application system integration refresh sources on launch fullscreen mode display window size position clear history on exit startup pin lock security privacy",
-    about:
-      "about lighthouse version build tauri mpv playback engine privacy local-only",
+      "application system integration refresh sources on launch fullscreen mode display window size position clear history on exit startup pin lock security privacy network sharing local re-streaming http streaming port tcp lan http proxy server about lighthouse version build tauri mpv playback engine local-only",
   };
 
-  readonly zoomOptions = [
-    { value: 80, label: "80% (Compact)" },
-    { value: 90, label: "90% (Small)" },
-    { value: 100, label: "100% (Default)" },
-    { value: 110, label: "110% (Medium)" },
-    { value: 125, label: "125% (Large)" },
+  readonly startupPageOptions = [
+    { value: "home", label: "Home" },
+    { value: "livetv", label: "Live TV" },
+    { value: "movies", label: "Movies" },
+    { value: "tvshows", label: "TV Shows" },
   ];
-  readonly reconnectAttemptOptions = [1, 3, 5];
-  readonly bufferPresetOptions = [
-    { value: "low", label: "Low Latency (5s)" },
-    { value: "balanced", label: "Balanced (15s)" },
-    { value: "smooth", label: "Smooth / Large Buffer (30s)" },
+  readonly zoomOptions = [
+    { value: 80, label: "80%" },
+    { value: 90, label: "90%" },
+    { value: 100, label: "100%" },
+    { value: 110, label: "110%" },
+    { value: 125, label: "125%" },
+  ];
+  readonly streamBufferOptions = [
+    { value: "off", label: "Off", title: "No buffer (minimal live delay)" },
+    { value: "low", label: "5s", title: "Low Latency (5s)" },
+    { value: "balanced", label: "15s", title: "Balanced (15s)" },
+    { value: "smooth", label: "30s", title: "Smooth / Large (30s)" },
+  ];
+  readonly autoReconnectOptions = [
+    { value: 0, label: "Off", title: "Do not auto-reconnect" },
+    { value: 1, label: "1×", title: "1 Retry" },
+    { value: 3, label: "3×", title: "3 Retries (Default)" },
+    { value: 5, label: "5×", title: "5 Retries" },
   ];
   readonly languageOptions = [
     { value: "eng", label: "English" },
@@ -214,14 +192,20 @@ export class SettingsComponent {
   ];
   readonly liveFolderOptions = [
     { value: "favorites", label: "Favorites" },
-    { value: "all", label: "All Channels" },
-    { value: "recent", label: "Recent Channels" },
+    { value: "all", label: "All" },
+    { value: "recent", label: "Recent" },
   ];
-  readonly refreshIntervalOptions = [
+  readonly sourceRefreshIntervalOptions = [
     { value: 0, label: "Off (Manual only)" },
     { value: 12, label: "Every 12 hours" },
     { value: 24, label: "Every 24 hours" },
     { value: 48, label: "Every 48 hours (Default)" },
+  ];
+  readonly epgRefreshIntervalOptions = [
+    { value: 0, label: "Off (Manual only)" },
+    { value: 12, label: "Every 12 hours" },
+    { value: 24, label: "Every 24 hours (Default)" },
+    { value: 48, label: "Every 48 hours" },
   ];
   readonly accentPresets = ACCENT_PRESETS;
   readonly backgroundColorPresets = BACKGROUND_COLOR_PRESETS;
@@ -241,6 +225,7 @@ export class SettingsComponent {
   tmdbTestMessage: string = "";
   tmdbTestSuccess: boolean | null = null;
   tmdbCacheStats: { enrichedCount: number; failedCount: number } = { enrichedCount: 0, failedCount: 0 };
+  heroFeedbackCounts: HeroFeedbackCounts = { total: 0, up: 0, down: 0 };
 
   settings: Settings = {
     use_stream_caching: true,
@@ -265,7 +250,6 @@ export class SettingsComponent {
     overlay_glass_opacity: 80,
     accent_color: "crimson",
     background_mode: "color",
-    ambient_lighting: true,
     background_color: "obsidian",
     background_image: "obsidian-waves",
     background_dim: 55,
@@ -305,6 +289,10 @@ export class SettingsComponent {
   capturingShortcutAction: ShortcutActionId | null = null;
   shortcutConflictError = "";
 
+  // Subtle inline save feedback
+  showSavedIndicator = false;
+  private savedIndicatorTimer?: ReturnType<typeof setTimeout>;
+
   private pendingDebouncedSave = false;
   private saveDebounced$ = new Subject<void>();
   sources: Source[] = [];
@@ -320,6 +308,7 @@ export class SettingsComponent {
   sortTypes = SORT_TYPES;
   @ViewChild("mpvParams") mpvParams!: ElementRef;
   @ViewChild("settingsPanel") settingsPanel?: ElementRef<HTMLElement>;
+  @ViewChild("settingsSearchInput") settingsSearchInput?: ElementRef<HTMLInputElement>;
 
   constructor(
     private router: Router,
@@ -333,6 +322,7 @@ export class SettingsComponent {
     private toastr: ToastrService,
     private cdr: ChangeDetectorRef,
     private ngZone: NgZone,
+    @Optional() private heroFeedback?: HeroFeedbackService,
   ) { }
 
   _getSortTypeText(sortType: SortType) {
@@ -345,17 +335,120 @@ export class SettingsComponent {
   }
 
   selectCategory(category: SettingsCategoryId) {
+    if (this.isSearching) {
+      this.activeCategory = category;
+      this.scrollToCategory(category);
+      return;
+    }
     if (this.activeCategory !== category) {
       this.activeCategory = category;
       this.setCapturingShortcut(null);
       this.shortcutConflictError = "";
-      if (category === "storage") {
+      if (category === "data") {
         void this.loadStorageStats();
+        void this.loadTmdbCacheStats();
+        this.loadHeroFeedbackCounts();
       }
       if (this.settingsPanel?.nativeElement) {
         this.settingsPanel.nativeElement.scrollTo({ top: 0, behavior: "instant" });
       }
     }
+  }
+
+  get isSearching(): boolean {
+    return this.settingsSearch.trim().length > 0;
+  }
+
+  isCategoryVisible(category: SettingsCategoryId): boolean {
+    if (this.isSearching) {
+      return this.filteredCategories.some((c) => c.id === category);
+    }
+    return this.activeCategory === category;
+  }
+
+  scrollToCategory(category: SettingsCategoryId): void {
+    const el = document.getElementById(`settings-cat-${category}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  focusSettingsSearch(): void {
+    const el = this.settingsSearchInput?.nativeElement;
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }
+
+  setStartupPage(value: string): void {
+    if (this.startupPage !== value) {
+      this.startupPage = value;
+      this.onStartupPageChange();
+    }
+  }
+
+  setLiveFolder(value: string): void {
+    if (this.settings.default_live_folder !== value) {
+      this.settings.default_live_folder = value as "favorites" | "all" | "recent";
+      void this.updateSettings();
+    }
+  }
+
+  setZoom(value: number): void {
+    if (this.settings.zoom !== value) {
+      this.settings.zoom = value;
+      this.onZoomChange();
+    }
+  }
+
+  get selectedAccentLabel(): string {
+    if (this.isCustomAccentActive) return `Custom (${this.customAccentHex.toUpperCase()})`;
+    return this.accentPresets.find((p) => p.id === this.settings.accent_color)?.label || "Crimson";
+  }
+
+  get selectedBackgroundColorLabel(): string {
+    if (this.isCustomBackgroundColorActive) return `Custom (${this.customBackgroundColorHex.toUpperCase()})`;
+    return this.backgroundColorPresets.find((p) => p.id === this.settings.background_color)?.label || "Obsidian";
+  }
+
+  get selectedSurfaceColorLabel(): string {
+    if (this.isCustomSurfaceColorActive) return `Custom (${this.customSurfaceColorHex.toUpperCase()})`;
+    return this.surfacePresets.find((p) => p.id === this.settings.surface_color)?.label || "Neutral Glass";
+  }
+
+  get streamBufferMode(): "off" | "low" | "balanced" | "smooth" {
+    if (!this.settings.use_stream_caching) return "off";
+    const preset = this.settings.buffer_preset;
+    if (preset === "low" || preset === "balanced" || preset === "smooth") {
+      return preset;
+    }
+    return "balanced";
+  }
+
+  onStreamBufferModeChange(mode: string): void {
+    if (mode === "off") {
+      this.settings.use_stream_caching = false;
+    } else if (mode === "low" || mode === "balanced" || mode === "smooth") {
+      this.settings.use_stream_caching = true;
+      this.settings.buffer_preset = mode;
+    }
+    void this.updateSettings();
+  }
+
+  get autoReconnectMode(): number {
+    if (!this.settings.auto_reconnect) return 0;
+    return this.settings.reconnect_attempts ?? 3;
+  }
+
+  onAutoReconnectModeChange(mode: number): void {
+    if (mode === 0) {
+      this.settings.auto_reconnect = false;
+    } else {
+      this.settings.auto_reconnect = true;
+      this.settings.reconnect_attempts = mode;
+    }
+    void this.updateSettings();
   }
 
   get filteredCategories(): SettingsCategory[] {
@@ -372,15 +465,24 @@ export class SettingsComponent {
   }
 
   onSettingsSearchChange(query: string): void {
+    const wasSearching = this.isSearching;
     this.settingsSearch = query;
-    const matches = this.filteredCategories;
-    if (matches.length > 0 && !matches.some((c) => c.id === this.activeCategory)) {
-      this.selectCategory(matches[0].id);
+    const isNowSearching = this.isSearching;
+    if (wasSearching && !isNowSearching) {
+      if (this.settingsPanel?.nativeElement) {
+        this.settingsPanel.nativeElement.scrollTo({ top: 0, behavior: "instant" });
+      }
+    } else if (!wasSearching && isNowSearching) {
+      void this.loadStorageStats();
+      void this.loadTmdbCacheStats();
     }
   }
 
   clearSettingsSearch(): void {
     this.settingsSearch = "";
+    if (this.settingsPanel?.nativeElement) {
+      this.settingsPanel.nativeElement.scrollTo({ top: 0, behavior: "instant" });
+    }
   }
 
   matchesSearch(...texts: string[]): boolean {
@@ -468,6 +570,14 @@ export class SettingsComponent {
       return;
     }
     if (
+      ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") ||
+      (event.key === "/" && !this.isInputFocused() && !this.memory.ModalRef)
+    ) {
+      event.preventDefault();
+      this.focusSettingsSearch();
+      return;
+    }
+    if (
       event.key === "Escape" &&
       document.activeElement?.classList.contains("sidebar-search-input") &&
       this.settingsSearch
@@ -509,6 +619,7 @@ export class SettingsComponent {
     this.loadStartupPage();
     this.loadTmdbSettings();
     this.loadTmdbCacheStats();
+    this.loadHeroFeedbackCounts();
     void this.loadStorageStats();
     void this.loadAppInfo();
     if (this.memory.XtreamSourceIds.size > 0)
@@ -614,7 +725,6 @@ export class SettingsComponent {
       case "appearance-background":
         this.pendingDebouncedSave = false;
         this.settings.background_mode = "color";
-        this.settings.ambient_lighting = true;
         this.settings.background_color = "obsidian";
         this.settings.background_image = "obsidian-waves";
         this.settings.background_dim = 55;
@@ -795,9 +905,6 @@ export class SettingsComponent {
       this.settings.background_mode !== "image"
     ) {
       this.settings.background_mode = "color";
-    }
-    if (this.settings.ambient_lighting === undefined) {
-      this.settings.ambient_lighting = true;
     }
     const normalizedBgCustom = normalizeHexColor(this.settings.background_color);
     if (normalizedBgCustom) {
@@ -1202,16 +1309,30 @@ export class SettingsComponent {
     }
   }
 
+  async removeCustomBackgroundImage(event: Event): Promise<void> {
+    event.stopPropagation();
+    try {
+      await invoke("clear_background_image");
+      this.customBackgroundPreviewUrl = null;
+      this.appPreferences.setCustomBackgroundDataUrl(null);
+      if (this.settings.background_image === "custom") {
+        this.settings.background_image = "obsidian-waves";
+      }
+      this.pendingDebouncedSave = false;
+      this.appPreferences.applySettings(this.settings, false);
+      await this.updateSettings();
+      this.toastr.info("Custom wallpaper removed.");
+      this.cdr.markForCheck();
+    } catch (err) {
+      console.error("Failed to remove custom background image", err);
+      this.toastr.error("Failed to remove custom wallpaper");
+    }
+  }
+
   onBackgroundTuningChange() {
     this.appPreferences.applySettings(this.settings, false);
     this.pendingDebouncedSave = true;
     this.saveDebounced$.next();
-  }
-
-  onAmbientLightingChange() {
-    this.pendingDebouncedSave = false;
-    this.appPreferences.applySettings(this.settings, false);
-    void this.updateSettings();
   }
 
   get isCustomSurfaceColorActive(): boolean {
@@ -1430,9 +1551,88 @@ export class SettingsComponent {
       if (!proxyErr) this.lastValidHttpProxy = cleanProxy;
       this.appPreferences.applySettings(payload, false);
       emit("settings-updated", payload).catch(() => {});
+      this.flashSavedIndicator();
     } catch (err) {
       console.error("Failed to save settings", err);
       this.toastr.error("Failed to save settings");
+    }
+  }
+
+  private flashSavedIndicator(): void {
+    this.showSavedIndicator = true;
+    this.cdr.markForCheck();
+    if (this.savedIndicatorTimer) {
+      clearTimeout(this.savedIndicatorTimer);
+    }
+    this.savedIndicatorTimer = setTimeout(() => {
+      this.showSavedIndicator = false;
+      this.cdr.markForCheck();
+    }, 1800);
+  }
+
+  async openScreenshotFolder(): Promise<void> {
+    try {
+      await invoke("open_screenshot_folder");
+    } catch (err) {
+      console.error("Failed to open screenshot folder", err);
+      this.toastr.error(typeof err === "string" ? err : "Failed to open screenshot folder");
+    }
+  }
+
+  async restoreHiddenItems(): Promise<void> {
+    try {
+      const hidden = await invoke<{ channel_ids: number[]; group_ids: number[] }>("get_hidden_ids");
+      const channelIds = hidden?.channel_ids || [];
+      const groupIds = hidden?.group_ids || [];
+      if (channelIds.length === 0 && groupIds.length === 0) {
+        await this.loadStorageStats();
+        return;
+      }
+      if (channelIds.length > 0) {
+        await invoke("hide_channels", { ids: channelIds, hidden: false });
+      }
+      if (groupIds.length > 0) {
+        await invoke("hide_groups", { ids: groupIds, hidden: false });
+      }
+      await this.loadStorageStats();
+      this.memory.RefreshSources.next(true);
+      this.toastr.success(`Restored ${channelIds.length + groupIds.length} hidden item(s).`);
+      this.cdr.markForCheck();
+    } catch (err) {
+      console.error("Failed to restore hidden items", err);
+      this.toastr.error("Failed to restore hidden items");
+    }
+  }
+
+  async copyDiagnostics(): Promise<void> {
+    const lines = [
+      `App: ${this.appName} v${this.appVersion}`,
+      `Tauri: ${this.tauriVersion ? "v" + this.tauriVersion : "v2"}`,
+      `Scale: ${this.settings.zoom ?? 100}%`,
+      `Sources: ${this.sources.length}`,
+      `DB Size: ${this.formatBytes(this.storageStats.sqlite_bytes)}`,
+      `Favorites: ${this.storageStats.favorites_count}`,
+      `Hidden: ${this.storageStats.hidden_count}`,
+      `History: ${this.storageStats.history_count}`,
+      `TMDB Enabled: ${this.tmdbEnabled ? "Yes" : "No"} (${this.tmdbCacheStats.enrichedCount} cached)`,
+      `Stream Buffer: ${this.streamBufferMode}`,
+      `Auto-Reconnect: ${this.autoReconnectMode === 0 ? "Off" : this.autoReconnectMode + " retries"}`,
+      `HW Decode: ${this.settings.enable_hwdec ? "On" : "Off"}`,
+      `GPU Pipeline (gpu-next): ${this.settings.enable_gpu ? "On" : "Off"}`,
+      `Deinterlace: ${this.settings.enable_deinterlace ? "On" : "Off"}`,
+    ];
+    const report = lines.join("\n");
+    try {
+      await writeText(report);
+      this.toastr.success("Diagnostics copied to clipboard.");
+    } catch {
+      try {
+        await navigator.clipboard.writeText(report);
+        this.toastr.success("Diagnostics copied to clipboard.");
+      } catch (err) {
+        console.error("Failed to copy diagnostics", err);
+        this.toastr.error("Failed to copy diagnostics");
+      }
     }
   }
 
@@ -1534,7 +1734,22 @@ export class SettingsComponent {
     this.toastr.success("TMDB metadata cache cleared.");
   }
 
+  loadHeroFeedbackCounts(): void {
+    this.heroFeedbackCounts = this.heroFeedback?.getCounts() ?? { total: 0, up: 0, down: 0 };
+  }
+
+  clearHeroFeedback(): void {
+    if (!this.heroFeedback) return;
+    this.heroFeedback.clear();
+    this.loadHeroFeedbackCounts();
+    this.toastr.success("Hero recommendation feedback reset.");
+    this.cdr.markForCheck();
+  }
+
   ngOnDestroy(): void {
+    if (this.savedIndicatorTimer) {
+      clearTimeout(this.savedIndicatorTimer);
+    }
     this.setCapturingShortcut(null);
     this.subscriptions.forEach((x) => x.unsubscribe());
     this.unlistenSourceRefreshProgress?.();

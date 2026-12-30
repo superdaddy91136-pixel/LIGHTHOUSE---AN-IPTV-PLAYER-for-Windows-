@@ -2,7 +2,6 @@ import { Component, HostListener, OnDestroy, OnInit } from "@angular/core";
 import { Router, NavigationEnd } from "@angular/router";
 import { filter } from "rxjs/operators";
 import { MemoryService } from "./memory.service";
-import { AmbientBackgroundService } from "./services/ambient-background.service";
 import { SplashScreenService } from "./services/splash-screen.service";
 import { AppPreferencesService } from "./services/app-preferences.service";
 import { AppFullscreenService } from "./services/app-fullscreen.service";
@@ -22,7 +21,6 @@ export class AppComponent implements OnInit, OnDestroy {
   constructor(
     public router: Router,
     public memory: MemoryService,
-    private ambientBackground: AmbientBackgroundService,
     public splashScreen: SplashScreenService,
     public appPreferences: AppPreferencesService,
     private appFullscreen: AppFullscreenService,
@@ -33,7 +31,6 @@ export class AppComponent implements OnInit, OnDestroy {
       .subscribe((e) => {
         const url = e.urlAfterRedirects || e.url;
         if (url.includes('/settings') || url.includes('/profile') || url.includes('/setup')) {
-          this.ambientBackground.resetToDefault('route-' + url);
           this.splashScreen.dismiss('route-' + url);
         }
       });

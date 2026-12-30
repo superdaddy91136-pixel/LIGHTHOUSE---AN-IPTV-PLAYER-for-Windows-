@@ -1506,10 +1506,13 @@ pub fn build_embedded_mpv_args(
     } else {
         args.push("--hwdec=no".to_string());
     }
-    // Low-end / integrated GPU optimization profile:
-    // Enables fast bilinear scalers, disables multi-pass shader scaling,
-    // avoids 16-bit half-float FBO overhead, and runs in dumb mode
-    args.push("--profile=fast".to_string());
+    if !enable_gpu {
+        // Low-end / integrated GPU optimization profile:
+        // Enables fast bilinear scalers, disables multi-pass shader scaling,
+        // and avoids 16-bit half-float FBO overhead.
+        // Skipped when enable_gpu (gpu-next) is enabled so sharper scaling and HDR work properly.
+        args.push("--profile=fast".to_string());
+    }
     args.push("--vd-lavc-dr=yes".to_string());
     // Auto-detect CPU logical cores (prevents thread thrashing on 2-core CPUs)
     args.push("--vd-lavc-threads=0".to_string());

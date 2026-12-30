@@ -1,10 +1,15 @@
 import { Component, ElementRef, OnDestroy, OnInit } from "@angular/core";
 import { Router } from "@angular/router";
-import { combineLatest, Subscription } from "rxjs";
+import { Subscription } from "rxjs";
 import { MemoryService } from "../memory.service";
 import { NavTab } from "../models/navTab";
-import { AmbientBackgroundService, RgbColor } from "../services/ambient-background.service";
 import { AppPreferencesService } from "../services/app-preferences.service";
+
+interface RgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
 
 @Component({
   selector: "app-nav-bar",
@@ -25,7 +30,6 @@ export class NavBarComponent implements OnInit, OnDestroy {
     public memory: MemoryService,
     private router: Router,
     private hostRef: ElementRef<HTMLElement>,
-    private ambientBackground: AmbientBackgroundService,
     private appPreferences: AppPreferencesService,
   ) {}
 
@@ -38,32 +42,16 @@ export class NavBarComponent implements OnInit, OnDestroy {
       }
     });
 
-    this.contrastSub = combineLatest([
-      this.ambientBackground.currentPalette$,
-      this.appPreferences.backgroundState$,
-      this.appPreferences.accentHex$,
-    ]).subscribe(([palette, bgState, accentHex]) => {
+    this.contrastSub = this.appPreferences.backgroundState$.subscribe((bgState) => {
       const baseRgb = this.parseHexRgb(bgState.baseColor);
-      const bgLum =
+      const effLum =
         bgState.mode === "image"
           ? Math.max(0.04, 0.5 * (1 - bgState.dimOpacity))
           : this.relativeLuminance(baseRgb);
 
-      const hasHeroRegion = !palette.isDefault && !!palette.navRegion;
-      const heroLum = hasHeroRegion ? palette.navRegion!.luminance : 0;
-      const effLum = Math.max(bgLum, heroLum);
-      const backdropRgb = hasHeroRegion ? palette.navRegion!.avgRgb : baseRgb;
-
       const scrim = effLum <= 0.16 ? 0 : Math.min(0.56, ((effLum - 0.16) / 0.59) * 0.56);
       const iconShadow = Math.min(0.82, 0.28 + effLum * 0.72);
-
-      const accentRgb = this.parseHexRgb(accentHex);
-      const colorDist = Math.hypot(
-        accentRgb.r - backdropRgb.r,
-        accentRgb.g - backdropRgb.g,
-        accentRgb.b - backdropRgb.b,
-      );
-      const needsActiveHalo = effLum > 0.34 || (hasHeroRegion && colorDist < 95);
+      const needsActiveHalo = effLum > 0.34;
 
       const style = this.hostRef.nativeElement.style;
       style.setProperty("--lh-nav-scrim", scrim.toFixed(3));

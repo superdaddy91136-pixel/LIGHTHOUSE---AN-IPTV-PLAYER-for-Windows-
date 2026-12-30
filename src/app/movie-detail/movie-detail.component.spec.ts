@@ -81,7 +81,6 @@ describe('MovieDetailComponent (Phase 4C Authoritative Watch History Reads)', ()
       mockSanitizer,
       mockCdr,
       mockEmbeddedPlayer,
-      { setArtwork: () => {}, resetToDefault: () => {} } as any,
       { favoriteChanged$: new Subject(), toggleFavorite: () => {} } as any,
     );
 

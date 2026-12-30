@@ -60,7 +60,6 @@ import { EpgQueueManager } from '../services/epg-queue-manager';
 import { PinService } from '../services/pin.service';
 import { EmbeddedPlayerService } from '../services/embedded-player.service';
 import { MovieDetailService } from '../services/movie-detail.service';
-import { AmbientBackgroundService } from '../services/ambient-background.service';
 import {
   SearchStateService,
   UniversalSearchResults,
@@ -2523,7 +2522,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     public embeddedPlayer: EmbeddedPlayerService,
     private searchStateService: SearchStateService,
     private versionMatching: VersionMatchingService,
-    private ambientBackground: AmbientBackgroundService,
     private favoritesService: FavoritesService,
     private discoveryState: HomeDiscoveryStateService,
     private cdr: ChangeDetectorRef,
@@ -3004,13 +3002,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       }),
     );
     this.subscriptions.push(
-      this.memory.activeNavTab.subscribe((tab) => {
+      this.memory.activeNavTab.subscribe(() => {
         this.updatePinnedItems();
-        if (tab !== NavTab.Home) {
-          this.ambientBackground.resetToDefault('non-home-tab');
-        } else {
-          this.ambientBackground.restoreHomeHero();
-        }
       }),
     );
     let wasPlayingEmbedded = false;

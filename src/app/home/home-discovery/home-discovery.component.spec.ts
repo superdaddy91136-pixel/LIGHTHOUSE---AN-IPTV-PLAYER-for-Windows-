@@ -82,7 +82,6 @@ describe('HomeDiscoveryComponent (Phase 4B Continue Watching DB Reads)', () => {
       { openTvDetail: () => {} } as any,
       mockVersionMatching,
       mockEmbeddedPlayer,
-      { setAmbientArtwork: () => {} } as any,
       mockCdr,
       mockZone,
       { markHeroReady: () => {}, markRowsReady: () => {}, markHomeReady: () => {}, dismiss: () => {} } as any,

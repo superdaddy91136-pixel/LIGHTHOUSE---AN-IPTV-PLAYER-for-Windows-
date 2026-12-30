@@ -57,8 +57,8 @@ import {
   HomeDiscoveryStateService,
 } from "../../services/home-discovery-state.service";
 import { EmbeddedPlayerService } from "../../services/embedded-player.service";
-import { AmbientBackgroundService } from "../../services/ambient-background.service";
 import { FavoritesService } from "../../services/favorites.service";
+import { HeroFeedbackService, HeroFeedbackState } from "../../services/hero-feedback.service";
 import { SplashScreenService } from "../../services/splash-screen.service";
 import { AppPreferencesService } from "../../services/app-preferences.service";
 
@@ -297,7 +297,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   private heroBackdropRotationCache?: Map<number, { idx: number; path: string }>;
   private isWindowFocused: boolean =
     typeof document === 'undefined' || typeof document.hasFocus !== 'function' ? true : document.hasFocus();
-  private pendingAmbientUpdate: boolean = false;
   private pendingHeroPreload: boolean = false;
   private visibilityChangeHandler?: () => void;
   private windowBlurHandler?: () => void;
@@ -766,12 +765,12 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     private tvDetailService: TvDetailService,
     public versionMatching: VersionMatchingService,
     public embeddedPlayer: EmbeddedPlayerService,
-    private ambientBackground: AmbientBackgroundService,
     private cdr: ChangeDetectorRef,
     private ngZone: NgZone,
     private splashScreen: SplashScreenService,
     private favoritesService: FavoritesService,
     @Optional() private appPreferences?: AppPreferencesService,
+    @Optional() private heroFeedback?: HeroFeedbackService,
   ) {}
 
   ngOnInit(): void {
@@ -866,7 +865,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.refreshContinueWatching();
       this.refreshFavorites();
     }
-    this.updateAmbientBackground();
 
     this.subs.push(
       this.memory.Refresh.subscribe(() => {
@@ -1356,9 +1354,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     if (this.isDestroyed) return;
     this.updateHeroTimer();
     if (!this.isPageInactive()) {
-      if (this.pendingAmbientUpdate) {
-        this.updateAmbientBackground();
-      }
       if (this.pendingHeroPreload) {
         this.preloadVisibleHeroImages();
       }
@@ -1536,20 +1531,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       if (this.tmdbConfig.isEnabled()) {
         this.tmdbEnrichment.enqueue(hero.channel, priority);
       }
-    }
-  }
-
-  public updateAmbientBackground(): void {
-    if (this.isPageInactive()) {
-      this.pendingAmbientUpdate = true;
-      return;
-    }
-    this.pendingAmbientUpdate = false;
-    const hero = this.currentHero;
-    if (hero && hero.imageUrl && !this.isImageBroken(hero.channel?.id)) {
-      this.ambientBackground.setArtwork(hero.imageUrl, 'home-hero');
-    } else {
-      this.ambientBackground.resetToDefault('home-hero');
     }
   }
 
@@ -2031,7 +2012,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.heroFillCycle++;
       this.hydrateHeroFromSyncCache(this.currentHero, true);
       this.recordHeroShown(this.currentHero?.channel?.id);
-      this.updateAmbientBackground();
       this.preloadVisibleHeroImages();
       this.cdr.markForCheck();
       this.updateHeroTimer();
@@ -2873,7 +2853,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       this.applyContentPreferences();
       this.hasAnyContent = this.heroItems.length > 0 || this.discoveryRows.length > 0;
       this.cacheLocalRows();
-      this.updateAmbientBackground();
       this.cdr.markForCheck();
     } catch (err) {
       console.warn("Failed to refresh continue watching:", err);
@@ -3178,7 +3157,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
     if (this.currentHero?.channel?.id !== prevHeroId) {
       this.recordHeroShown(this.currentHero?.channel?.id);
-      this.updateAmbientBackground();
       this.preloadVisibleHeroImages();
     }
   }
@@ -6580,8 +6558,19 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       }
     };
 
+    const getFeedback = (c: Channel): HeroFeedbackState | null =>
+      this.heroFeedback?.getState(c, this.tmdbEnrichment.getEnrichmentSync(c)) ?? null;
+
+    const sortLikedFirst = (list: Channel[]): Channel[] => [
+      ...list.filter((c) => getFeedback(c) === "up"),
+      ...list.filter((c) => getFeedback(c) === null),
+    ];
+
     const sortRepeatCandidates = (list: Channel[]): Channel[] =>
       [...list].sort((a, b) => {
+        const aLiked = getFeedback(a) === "up" ? 0 : 1;
+        const bLiked = getFeedback(b) === "up" ? 0 : 1;
+        if (aLiked !== bLiked) return aLiked - bLiked; // Liked first
         const aOpened = isOpenedOrWatched(a) ? 1 : 0;
         const bOpened = isOpenedOrWatched(b) ? 1 : 0;
         if (aOpened !== bOpened) return aOpened - bOpened; // Unopened / unwatched first
@@ -6611,28 +6600,32 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
       const picked: Channel[] = [];
       let lastPickedIdx = -1;
 
-      // Pass 1: Move forward sequentially without repeating until list loops
+      // Pass 1: Move forward sequentially without repeating (skipping disliked titles)
       for (let step = 0; step < total && picked.length < needed; step++) {
         const idx = (safeStart + step) % total;
         const cand = list[idx];
         if (!isBaseEligible(cand, true)) continue;
+        if (getFeedback(cand) === "down") continue;
         if (isRepeat(cand)) continue;
         markUsedInPool(cand, "top_rated");
         picked.push(cand);
         lastPickedIdx = idx;
       }
 
-      // Pass 2: Only if list has looped and non-repeated titles are exhausted
+      // Pass 2: Non-disliked repeats if list looped
       if (picked.length < needed && repeatsUsed < HERO_MAX_REPEATS_PER_POOL) {
         const repeatPool: { ch: Channel; idx: number }[] = [];
         for (let step = 0; step < total; step++) {
           const idx = (safeStart + step) % total;
           const cand = list[idx];
           if (!isBaseEligible(cand, true)) continue;
+          if (getFeedback(cand) === "down") continue;
           if (!isRepeat(cand)) continue;
           repeatPool.push({ ch: cand, idx });
         }
         repeatPool.sort((a, b) => {
+          const lkDiff = (getFeedback(a.ch) === "up" ? 0 : 1) - (getFeedback(b.ch) === "up" ? 0 : 1);
+          if (lkDiff !== 0) return lkDiff;
           const cdDiff = (isInCooldown(a.ch) ? 1 : 0) - (isInCooldown(b.ch) ? 1 : 0);
           if (cdDiff !== 0) return cdDiff;
           const opDiff = (isOpenedOrWatched(a.ch) ? 1 : 0) - (isOpenedOrWatched(b.ch) ? 1 : 0);
@@ -6645,6 +6638,20 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
           markUsedInPool(entry.ch, "top_rated");
           picked.push(entry.ch);
           lastPickedIdx = entry.idx;
+        }
+      }
+
+      // Pass 3 (last resort): allow disliked titles only if pool ran completely dry
+      if (picked.length < needed) {
+        for (let step = 0; step < total && picked.length < needed; step++) {
+          const idx = (safeStart + step) % total;
+          const cand = list[idx];
+          if (!isBaseEligible(cand, true)) continue;
+          if (getFeedback(cand) !== "down") continue;
+          if (isDuplicateInPool(cand)) continue;
+          markUsedInPool(cand, "top_rated");
+          picked.push(cand);
+          lastPickedIdx = idx;
         }
       }
 
@@ -6665,14 +6672,17 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
 
       const strictEligible = list.filter((c) => isBaseEligible(c, false));
       const pool = strictEligible.length >= needed ? strictEligible : list.filter((c) => isBaseEligible(c, true));
+      const nonDislikedPool = pool.filter((c) => getFeedback(c) !== "down");
 
-      // Pass 1: Fresh titles never seen in the last 3 pools
-      let fresh = pool.filter((c) => !isRepeat(c));
+      // Pass 1: Fresh non-disliked titles never seen in the last 3 pools (liked floated ahead)
+      let fresh = nonDislikedPool.filter((c) => !isRepeat(c));
       if (preferUnopenedFresh) {
         fresh = [
-          ...fresh.filter((c) => !isOpenedOrWatched(c)),
-          ...fresh.filter((c) => isOpenedOrWatched(c)),
+          ...sortLikedFirst(fresh.filter((c) => !isOpenedOrWatched(c))),
+          ...sortLikedFirst(fresh.filter((c) => isOpenedOrWatched(c))),
         ];
+      } else {
+        fresh = sortLikedFirst(fresh);
       }
       for (const c of fresh) {
         if (picked.length >= needed) break;
@@ -6681,10 +6691,10 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         picked.push(c);
       }
 
-      // Pass 2: Repeats outside the 2-pool cooldown (unopened/unwatched first, oldest-shown first)
+      // Pass 2: Non-disliked repeats outside the 2-pool cooldown (liked/unopened/oldest-shown first)
       if (picked.length < needed && (allowExceedRepeatCap || repeatsUsed < HERO_MAX_REPEATS_PER_POOL)) {
         const nonCooldownRepeats = sortRepeatCandidates(
-          pool.filter((c) => isRepeat(c) && !isInCooldown(c)),
+          nonDislikedPool.filter((c) => isRepeat(c) && !isInCooldown(c)),
         );
         for (const c of nonCooldownRepeats) {
           if (picked.length >= needed) break;
@@ -6695,12 +6705,23 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         }
       }
 
-      // Pass 3: Cooldown repeats ONLY if category ran out of non-cooldown titles
+      // Pass 3: Non-disliked cooldown repeats ONLY if category ran out of non-cooldown titles
       if (picked.length < needed && (allowExceedRepeatCap || repeatsUsed < HERO_MAX_REPEATS_PER_POOL)) {
-        const cooldownRepeats = sortRepeatCandidates(pool.filter((c) => isInCooldown(c)));
+        const cooldownRepeats = sortRepeatCandidates(nonDislikedPool.filter((c) => isInCooldown(c)));
         for (const c of cooldownRepeats) {
           if (picked.length >= needed) break;
           if (!allowExceedRepeatCap && repeatsUsed >= HERO_MAX_REPEATS_PER_POOL) break;
+          if (isDuplicateInPool(c)) continue;
+          markUsedInPool(c, bucket);
+          picked.push(c);
+        }
+      }
+
+      // Pass 4 (last resort): allow disliked titles only if category has no other eligible items
+      if (picked.length < needed) {
+        const dislikedFallback = pool.filter((c) => getFeedback(c) === "down");
+        for (const c of dislikedFallback) {
+          if (picked.length >= needed) break;
           if (isDuplicateInPool(c)) continue;
           markUsedInPool(c, bucket);
           picked.push(c);
@@ -6926,6 +6947,39 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     };
   }
 
+  getHeroFeedback(hero?: HeroItem): HeroFeedbackState | null {
+    if (!hero?.channel || !this.heroFeedback) return null;
+    return this.heroFeedback.getState(
+      hero.channel,
+      this.tmdbEnrichment.getEnrichmentSync(hero.channel),
+    );
+  }
+
+  onHeroThumbsUp(hero: HeroItem, event: Event): void {
+    event.stopPropagation();
+    if (!hero?.channel || !this.heroFeedback) return;
+    const enrichment = this.tmdbEnrichment.getEnrichmentSync(hero.channel);
+    const next = this.heroFeedback.toggle(hero.channel, enrichment, "up");
+    if (next === "up") {
+      this.toastr.info("Got it — we'll prioritize titles like this.");
+    }
+    this.cdr.markForCheck();
+  }
+
+  onHeroThumbsDown(hero: HeroItem, event: Event): void {
+    event.stopPropagation();
+    if (!hero?.channel || !this.heroFeedback) return;
+    const enrichment = this.tmdbEnrichment.getEnrichmentSync(hero.channel);
+    const next = this.heroFeedback.toggle(hero.channel, enrichment, "down");
+    if (next === "down") {
+      this.toastr.info("We'll recommend this less.");
+      if (this.heroItems.length > 1) {
+        this.removeHeroItem(hero.channel.id);
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
   private removeHeroItem(channelId?: number): void {
     if (channelId == null) return;
     this.masterHeroItems = this.masterHeroItems.filter((h) => h.channel.id !== channelId);
@@ -6938,7 +6992,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     }
     this.hydrateHeroFromSyncCache(this.currentHero, true);
     this.recordHeroShown(this.currentHero?.channel?.id);
-    this.updateAmbientBackground();
     this.preloadVisibleHeroImages();
     this.cdr.markForCheck();
   }
@@ -7041,7 +7094,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
         this.discoveryState.setActiveHero(this.currentHero?.channel?.id);
         this.hydrateHeroFromSyncCache(this.currentHero, true);
         this.recordHeroShown(this.currentHero?.channel?.id);
-        this.updateAmbientBackground();
         this.preloadVisibleHeroImages();
       }
       this.hasAnyContent = this.heroItems.length > 0 || this.discoveryRows.length > 0;
@@ -8113,9 +8165,6 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     if (channelId) {
       this.imageErrorSet.add(channelId);
       this.invalidateRowCardViews();
-      if (this.currentHero?.channel?.id === channelId) {
-        this.updateAmbientBackground();
-      }
       this.cdr.markForCheck();
     }
   }

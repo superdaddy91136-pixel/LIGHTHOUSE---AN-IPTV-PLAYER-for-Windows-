@@ -704,6 +704,35 @@ body::-webkit-scrollbar-thumb:active {
   color: #ff6b6b;
 }
 
+.btn-hero-feedback-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.btn-hero-feedback.liked {
+  background: var(--lh-accent-soft, rgba(255, 77, 109, 0.22));
+  border-color: var(--lh-accent-border, rgba(255, 77, 109, 0.65));
+  color: var(--lh-accent-hover, #ff8fa3);
+  box-shadow: 0 4px 16px var(--lh-accent-glow, rgba(255, 77, 109, 0.3)), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.btn-hero-feedback.liked svg {
+  fill: currentColor;
+  fill-opacity: 0.22;
+}
+
+.btn-hero-feedback.disliked {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+  box-shadow: 0 4px 16px rgba(239, 68, 68, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.btn-hero-feedback.disliked svg {
+  fill: currentColor;
+  fill-opacity: 0.2;
+}
+
 .btn-hero-icon {
   width: 20px;
   height: 20px;

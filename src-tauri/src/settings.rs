@@ -45,7 +45,6 @@ pub const OVERLAY_GLASS_BLUR: &str = "overlayGlassBlur";
 pub const OVERLAY_GLASS_OPACITY: &str = "overlayGlassOpacity";
 pub const ACCENT_COLOR: &str = "accentColor";
 pub const BACKGROUND_MODE: &str = "backgroundMode";
-pub const AMBIENT_LIGHTING: &str = "ambientLighting";
 pub const BACKGROUND_COLOR: &str = "backgroundColor";
 pub const BACKGROUND_IMAGE: &str = "backgroundImage";
 pub const BACKGROUND_DIM: &str = "backgroundDim";
@@ -116,7 +115,6 @@ pub fn get_settings() -> Result<Settings> {
                 "color".to_string()
             }
         }),
-        ambient_lighting: map.get(AMBIENT_LIGHTING).and_then(|s| s.parse().ok()),
         background_color: map.get(BACKGROUND_COLOR).cloned(),
         background_image: map.get(BACKGROUND_IMAGE).cloned(),
         background_dim: map
@@ -303,9 +301,6 @@ pub fn update_settings(settings: Settings) -> Result<()> {
             _ => "color".to_string(),
         };
         map.insert(BACKGROUND_MODE.to_string(), Some(valid));
-    }
-    if let Some(ambient) = settings.ambient_lighting {
-        map.insert(AMBIENT_LIGHTING.to_string(), Some(ambient.to_string()));
     }
     if let Some(bg_color) = settings.background_color {
         let trimmed = bg_color.trim().to_string();

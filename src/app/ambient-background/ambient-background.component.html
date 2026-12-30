@@ -17,22 +17,6 @@
     <div class="ambient-image-dim" [style.opacity]="bgState.dimOpacity"></div>
   </div>
 
-  <!-- Crossfading Stage A (Dynamic Ambient Glow over active base/wallpaper) -->
-  <div #stageA class="ambient-stage" [class.active]="showAmbientGlow && activeLayer === 'A'">
-    <div class="ambient-glow glow-primary"></div>
-    <div class="ambient-glow glow-secondary"></div>
-    <div class="ambient-glow glow-tertiary"></div>
-    <div class="ambient-glow glow-center"></div>
-  </div>
-
-  <!-- Crossfading Stage B (Dynamic Ambient Glow over active base/wallpaper) -->
-  <div #stageB class="ambient-stage" [class.active]="showAmbientGlow && activeLayer === 'B'">
-    <div class="ambient-glow glow-primary"></div>
-    <div class="ambient-glow glow-secondary"></div>
-    <div class="ambient-glow glow-tertiary"></div>
-    <div class="ambient-glow glow-center"></div>
-  </div>
-
   <!-- Dual-axis vignette protecting readability and control contrast -->
   <div class="ambient-vignette"></div>
 

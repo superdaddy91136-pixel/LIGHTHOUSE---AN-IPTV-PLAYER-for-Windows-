@@ -288,7 +288,6 @@ export const BACKGROUND_IMAGE_PRESETS: BackgroundImagePreset[] = [
 
 export interface ResolvedBackgroundState {
   mode: BackgroundMode;
-  ambientEnabled: boolean;
   baseColor: string;
   glowColor: string;
   imageUrl: string | null;
@@ -299,7 +298,6 @@ export interface ResolvedBackgroundState {
 
 export const DEFAULT_BACKGROUND_STATE: ResolvedBackgroundState = {
   mode: 'color',
-  ambientEnabled: true,
   baseColor: '#09090b',
   glowColor: '#141418',
   imageUrl: null,
@@ -582,8 +580,6 @@ export class AppPreferencesService {
 
   private applyBackgroundState(settings: Settings): void {
     const mode: BackgroundMode = settings?.background_mode === 'image' ? 'image' : 'color';
-    const ambientEnabled =
-      typeof settings?.ambient_lighting === 'boolean' ? settings.ambient_lighting : true;
     const bgTheme = resolveBackgroundColorTheme(settings?.background_color);
     const dimPct =
       typeof settings?.background_dim === 'number'
@@ -618,7 +614,6 @@ export class AppPreferencesService {
 
     const next: ResolvedBackgroundState = {
       mode,
-      ambientEnabled,
       baseColor,
       glowColor: mode === 'color' ? bgTheme.glow : DEFAULT_BACKGROUND_STATE.glowColor,
       imageUrl,
@@ -630,7 +625,6 @@ export class AppPreferencesService {
     const prev = this.backgroundState$.value;
     if (
       prev.mode !== next.mode ||
-      prev.ambientEnabled !== next.ambientEnabled ||
       prev.baseColor !== next.baseColor ||
       prev.glowColor !== next.glowColor ||
       prev.imageUrl !== next.imageUrl ||

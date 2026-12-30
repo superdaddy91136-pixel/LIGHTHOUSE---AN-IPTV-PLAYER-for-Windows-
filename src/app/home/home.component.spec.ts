@@ -66,7 +66,6 @@ describe('HomeComponent (Search regression)', () => {
         ensureHiddenBaselineLoaded: () => Promise.resolve(),
         clearVersionCache: () => {},
       } as any,
-      { resetToDefault: () => {}, setArtwork: () => {} } as any,
       { favoriteChanged$: new Subject() } as any,
       {
         removeHiddenItems: () => {},
