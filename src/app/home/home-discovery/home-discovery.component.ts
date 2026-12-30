@@ -376,6 +376,20 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
   private heroSelectedSeedIds = new Set<number>();
   private heroTrendingChannelIds = new Set<number>();
   private heroBucketByChannelId = new Map<number, HeroPoolBucket>();
+  private lastHeroBucketInputs?: {
+    topRatedMovies: Channel[];
+    topRatedTv: Channel[];
+    indianMovies: Channel[];
+    indianTv: Channel[];
+    koreanMovies: Channel[];
+    koreanTv: Channel[];
+    becauseWatchedMovies: Channel[];
+    becauseWatchedTv: Channel[];
+    trendingMovies: Channel[];
+    trendingTv: Channel[];
+    fallbackMovies: Channel[];
+    fallbackSeries: Channel[];
+  };
   private lastHistoryRes: Channel[] = [];
   private lastFavoritesRes: Channel[] = [];
 
@@ -895,6 +909,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
               this.allLoadedMovies = [];
               this.allLoadedSeries = [];
               this.loadedSeries = [];
+              this.lastHeroBucketInputs = undefined;
               this.seriesNameMap.clear();
               this.seriesLookupMap.clear();
               this.groupsMap.clear();
@@ -3917,6 +3932,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     this.personalizedSeedHitsByChannelId.clear();
     this.heroTrendingChannelIds.clear();
     this.heroBucketByChannelId.clear();
+    this.lastHeroBucketInputs = undefined;
 
     const [heroBuckets, personalizedResult] = await Promise.all([
       this.getOrStartHeroTmdbDiscovery(),
@@ -6493,6 +6509,7 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     fallbackMovies: Channel[];
     fallbackSeries: Channel[];
   }): HeroItem[] {
+    this.lastHeroBucketInputs = input;
     const targetPerType = Math.floor(HERO_POOL_TARGET_SIZE / 2); // 12 movies + 12 TV
     const poolHistory = this.getHeroPoolHistory();
     const ageByChannelId = new Map<number, number>();
@@ -6973,25 +6990,222 @@ export class HomeDiscoveryComponent implements OnInit, AfterViewInit, OnDestroy 
     const next = this.heroFeedback.toggle(hero.channel, enrichment, "down");
     if (next === "down") {
       this.toastr.info("We'll recommend this less.");
-      if (this.heroItems.length > 1) {
-        this.removeHeroItem(hero.channel.id);
-      }
+      this.removeHeroItem(hero.channel.id, true);
     }
     this.cdr.markForCheck();
   }
 
-  private removeHeroItem(channelId?: number): void {
+  private pickReplacementHeroItem(removedHero?: HeroItem): HeroItem | null {
+    const usedChannelIds = new Set<number>();
+    const usedCleanTitles = new Set<string>();
+    const usedNormYears = new Set<string>();
+    const usedNormEntries: { clean: string; norm: string; year?: string }[] = [];
+
+    const computeNorm = (c: Channel) => {
+      const clean = cleanMediaTitle(c.name).toLowerCase();
+      const norm = this.versionMatching.normalizeNumberTokens(normalizeForComparison(clean));
+      const year = extractYear(c.name);
+      return { clean, norm, year };
+    };
+
+    const seedUsed = (c?: Channel | null): void => {
+      if (!c) return;
+      if (c.id != null) usedChannelIds.add(c.id);
+      const { clean, norm, year } = computeNorm(c);
+      if (clean) usedCleanTitles.add(clean);
+      usedNormYears.add(`${norm}_${year || ""}`);
+      usedNormEntries.push({ clean, norm, year });
+    };
+
+    for (const h of this.masterHeroItems) {
+      seedUsed(h.channel);
+    }
+    seedUsed(removedHero?.channel);
+
+    const isDuplicate = (c: Channel): boolean => {
+      const { clean, norm, year } = computeNorm(c);
+      if (clean && usedCleanTitles.has(clean)) return true;
+      if (usedNormYears.has(`${norm}_${year || ""}`)) return true;
+      for (const entry of usedNormEntries) {
+        if (entry.norm === norm && (!year || !entry.year || year === entry.year)) {
+          return true;
+        }
+        if (calculateTokenSimilarity(clean, entry.clean) > 0.88) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const poolHistory = this.getHeroPoolHistory();
+    const ageByChannelId = new Map<number, number>();
+    for (let poolIdx = 0; poolIdx < poolHistory.length; poolIdx++) {
+      for (const id of poolHistory[poolIdx]) {
+        if (!ageByChannelId.has(id)) {
+          ageByChannelId.set(id, poolIdx);
+        }
+      }
+    }
+
+    const openedIds = this.getOpenedHeroIds();
+    const isOpenedOrWatched = (c: Channel): boolean =>
+      c.id != null && (openedIds.has(c.id) || this.isWatched(c) || this.getWatchProgress(c) > 0);
+    const getAge = (c: Channel): number =>
+      c.id != null && ageByChannelId.has(c.id) ? ageByChannelId.get(c.id)! : Infinity;
+    const isRepeat = (c: Channel): boolean => getAge(c) < HERO_POOL_HISTORY_SIZE;
+    const isInCooldown = (c: Channel): boolean => getAge(c) < HERO_REPEAT_COOLDOWN_POOLS;
+    const getFeedback = (c: Channel): HeroFeedbackState | null =>
+      this.heroFeedback?.getState(c, this.tmdbEnrichment.getEnrichmentSync(c)) ?? null;
+
+    const preferTv = removedHero ? this.isTvShow(removedHero.channel) : false;
+    const removedBucket =
+      removedHero?.channel?.id != null
+        ? this.heroBucketByChannelId.get(removedHero.channel.id)
+        : undefined;
+
+    const orderedSources: { list: Channel[]; bucket?: HeroPoolBucket }[] = [];
+    if (this.lastHeroBucketInputs) {
+      const inputs = this.lastHeroBucketInputs;
+      const bucketLists = (isTv: boolean): { bucket: HeroPoolBucket; list: Channel[] }[] => [
+        { bucket: "because_watched", list: isTv ? inputs.becauseWatchedTv : inputs.becauseWatchedMovies },
+        { bucket: "top_rated", list: isTv ? inputs.topRatedTv : inputs.topRatedMovies },
+        { bucket: "indian", list: isTv ? inputs.indianTv : inputs.indianMovies },
+        { bucket: "korean", list: isTv ? inputs.koreanTv : inputs.koreanMovies },
+        { bucket: "trending", list: isTv ? inputs.trendingTv : inputs.trendingMovies },
+      ];
+
+      const primaryBuckets = bucketLists(preferTv);
+      const secondaryBuckets = bucketLists(!preferTv);
+
+      if (removedBucket) {
+        const matchPrimary = primaryBuckets.find((b) => b.bucket === removedBucket);
+        if (matchPrimary) orderedSources.push(matchPrimary);
+      }
+      for (const b of primaryBuckets) {
+        if (b.bucket !== removedBucket) orderedSources.push(b);
+      }
+      if (removedBucket) {
+        const matchSecondary = secondaryBuckets.find((b) => b.bucket === removedBucket);
+        if (matchSecondary) orderedSources.push(matchSecondary);
+      }
+      for (const b of secondaryBuckets) {
+        if (b.bucket !== removedBucket) orderedSources.push(b);
+      }
+      orderedSources.push({
+        list: preferTv ? inputs.fallbackSeries : inputs.fallbackMovies,
+        bucket: "trending",
+      });
+      orderedSources.push({
+        list: preferTv ? inputs.fallbackMovies : inputs.fallbackSeries,
+        bucket: "trending",
+      });
+    }
+
+    const recPrimary = this.allRecommended.filter((c) => this.isTvShow(c) === preferTv);
+    const recSecondary = this.allRecommended.filter((c) => this.isTvShow(c) !== preferTv);
+    orderedSources.push({ list: recPrimary });
+    orderedSources.push({ list: recSecondary });
+    orderedSources.push({ list: preferTv ? this.allLoadedSeries : this.allLoadedMovies });
+    orderedSources.push({ list: preferTv ? this.allLoadedMovies : this.allLoadedSeries });
+
+    const matchesPref = (c: Channel): boolean =>
+      this.selectedContentPref === "all" || this.matchesContentPreference(c, this.selectedContentPref);
+
+    const sortCandidates = (list: Channel[]): Channel[] =>
+      [...list].sort((a, b) => {
+        const lkDiff = (getFeedback(a) === "up" ? 0 : 1) - (getFeedback(b) === "up" ? 0 : 1);
+        if (lkDiff !== 0) return lkDiff;
+        const repDiff = (isRepeat(a) ? 1 : 0) - (isRepeat(b) ? 1 : 0);
+        if (repDiff !== 0) return repDiff;
+        const cdDiff = (isInCooldown(a) ? 1 : 0) - (isInCooldown(b) ? 1 : 0);
+        if (cdDiff !== 0) return cdDiff;
+        const opDiff = (isOpenedOrWatched(a) ? 1 : 0) - (isOpenedOrWatched(b) ? 1 : 0);
+        if (opDiff !== 0) return opDiff;
+        const ageDiff = getAge(b) - getAge(a);
+        if (ageDiff !== 0) return ageDiff;
+        const aRating = this.tmdbEnrichment.getEnrichmentSync(a)?.rating || 0;
+        const bRating = this.tmdbEnrichment.getEnrichmentSync(b)?.rating || 0;
+        return bRating - aRating;
+      });
+
+    const passes = [
+      { allowFallbackMeta: false, allowRepeat: false },
+      { allowFallbackMeta: false, allowRepeat: true },
+      { allowFallbackMeta: true, allowRepeat: false },
+      { allowFallbackMeta: true, allowRepeat: true },
+    ];
+
+    for (const pass of passes) {
+      for (const source of orderedSources) {
+        if (!source.list || source.list.length === 0) continue;
+        const eligible = source.list.filter((c) => {
+          if (!c?.id || usedChannelIds.has(c.id)) return false;
+          if (this.isChannelHidden(c)) return false;
+          if (!c.image || !c.image.startsWith("http")) return false;
+          if (getFeedback(c) === "down") return false;
+          if (!matchesPref(c)) return false;
+          if (!pass.allowRepeat && isRepeat(c)) return false;
+          return this.isEligibleHeroChannel(c, pass.allowFallbackMeta);
+        });
+        if (eligible.length === 0) continue;
+
+        for (const cand of sortCandidates(eligible)) {
+          if (isDuplicate(cand)) continue;
+          if (cand.id != null && source.bucket) {
+            this.heroBucketByChannelId.set(cand.id, source.bucket);
+            if (source.bucket === "because_watched") {
+              this.heroSelectedSeedIds.add(cand.id);
+            }
+          }
+          return this.toHeroItem(cand, "normal", true, true);
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private removeHeroItem(channelId?: number, backfill: boolean = false): void {
     if (channelId == null) return;
-    this.masterHeroItems = this.masterHeroItems.filter((h) => h.channel.id !== channelId);
-    this.heroItems = this.heroItems.filter((h) => h.channel.id !== channelId);
+    const removedHero =
+      this.masterHeroItems.find((h) => h.channel.id === channelId) ||
+      this.heroItems.find((h) => h.channel.id === channelId);
+    const replacement = backfill ? this.pickReplacementHeroItem(removedHero) : null;
+
+    if (backfill && this.heroItems.length <= 1 && !replacement) {
+      return;
+    }
+
+    const nextMaster = this.masterHeroItems.filter((h) => h.channel.id !== channelId);
+    if (replacement) {
+      nextMaster.push(replacement);
+    }
+    this.masterHeroItems = nextMaster;
+
+    if (this.selectedContentPref === "all") {
+      this.heroItems = this.masterHeroItems;
+    } else {
+      const nextVisible = this.heroItems.filter((h) => h.channel.id !== channelId);
+      if (
+        replacement &&
+        this.matchesContentPreference(replacement.channel, this.selectedContentPref)
+      ) {
+        nextVisible.push(replacement);
+      }
+      this.heroItems = nextVisible;
+    }
+
     if (this.heroItems.length === 0 && this.masterHeroItems.length > 0) {
       this.heroItems = [...this.masterHeroItems];
     }
     if (this.currentHeroIndex >= this.heroItems.length) {
       this.currentHeroIndex = 0;
     }
+
+    this.discoveryState.setHeroPool(this.masterHeroItems);
     this.hydrateHeroFromSyncCache(this.currentHero, true);
     this.recordHeroShown(this.currentHero?.channel?.id);
+    this.discoveryState.setActiveHero(this.currentHero?.channel?.id);
     this.preloadVisibleHeroImages();
     this.cdr.markForCheck();
   }
