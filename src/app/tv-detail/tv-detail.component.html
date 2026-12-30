@@ -68,6 +68,24 @@
         <!-- TV Show Info Column -->
         <div class="hero-info-col">
           
+          <!-- Title / TMDB Logo -->
+          <div class="movie-title-wrap">
+            <img
+              *ngIf="titleLogoUrl && !titleLogoError"
+              [src]="titleLogoUrl"
+              (load)="onTitleLogoLoad()"
+              (error)="onTitleLogoError()"
+              alt="{{ cleanTitle }}"
+              class="movie-detail-logo"
+              [class.is-loaded]="titleLogoLoaded"
+              draggable="false" />
+            <h1 class="movie-detail-title" *ngIf="!titleLogoUrl || titleLogoError || !titleLogoLoaded">{{ cleanTitle }}</h1>
+          </div>
+
+          <!-- Tagline -->
+          <p class="movie-tagline progressive-fade-in" *ngIf="enrichment?.tagline">"{{ enrichment?.tagline }}"</p>
+          <div class="skeleton-tagline skeleton-shimmer" *ngIf="!enrichment?.tagline && loadingEnrichment"></div>
+
           <!-- Badges Row -->
           <div class="hero-badges">
             <span class="detail-badge badge-type">TV SHOW</span>
@@ -91,34 +109,8 @@
             <span class="detail-badge skeleton-badge skeleton-shimmer" style="width: 60px;" *ngIf="!status && loadingEnrichment"></span>
 
             <span class="detail-badge badge-quality" *ngIf="qualityBadge">{{ qualityBadge }}</span>
-          </div>
-
-          <!-- Title / TMDB Logo -->
-          <div class="movie-title-wrap">
-            <img
-              *ngIf="titleLogoUrl && !titleLogoError"
-              [src]="titleLogoUrl"
-              (load)="onTitleLogoLoad()"
-              (error)="onTitleLogoError()"
-              alt="{{ cleanTitle }}"
-              class="movie-detail-logo"
-              [class.is-loaded]="titleLogoLoaded"
-              draggable="false" />
-            <h1 class="movie-detail-title" *ngIf="!titleLogoUrl || titleLogoError || !titleLogoLoaded">{{ cleanTitle }}</h1>
-          </div>
-
-          <!-- Tagline -->
-          <p class="movie-tagline progressive-fade-in" *ngIf="enrichment?.tagline">"{{ enrichment?.tagline }}"</p>
-          <div class="skeleton-tagline skeleton-shimmer" *ngIf="!enrichment?.tagline && loadingEnrichment"></div>
-
-          <!-- Genres -->
-          <div class="movie-genres-row progressive-fade-in" *ngIf="genres.length > 0">
-            <span class="genre-tag" *ngFor="let g of genres">{{ g }}</span>
-          </div>
-          <div class="skeleton-genres-row" *ngIf="genres.length === 0 && loadingEnrichment">
-            <span class="genre-tag skeleton-genre skeleton-shimmer" style="width: 70px;"></span>
-            <span class="genre-tag skeleton-genre skeleton-shimmer" style="width: 90px;"></span>
-            <span class="genre-tag skeleton-genre skeleton-shimmer" style="width: 65px;"></span>
+            <span class="detail-badge badge-year progressive-fade-in" *ngIf="genres.length > 0">{{ genres[0] }}</span>
+            <span class="detail-badge skeleton-badge skeleton-shimmer" style="width: 70px;" *ngIf="genres.length === 0 && loadingEnrichment"></span>
           </div>
 
           <!-- Creator (compact in hero) -->

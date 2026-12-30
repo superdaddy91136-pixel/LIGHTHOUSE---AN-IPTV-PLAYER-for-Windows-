@@ -424,6 +424,7 @@ export type ShortcutActionId =
   | 'nextChannel'
   | 'prevChannel'
   | 'recallChannel'
+  | 'toggleFavoriteChannel'
   | 'screenshot';
 
 export interface ShortcutDefinition {
@@ -448,6 +449,7 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { id: 'nextChannel', label: 'Next Live Channel', description: 'Switch to next channel in Live TV', defaultBinding: 'PageUp' },
   { id: 'prevChannel', label: 'Previous Live Channel', description: 'Switch to previous channel in Live TV', defaultBinding: 'PageDown' },
   { id: 'recallChannel', label: 'Last Channel Recall', description: 'Quick-switch back to previous Live TV channel', defaultBinding: 'KeyL' },
+  { id: 'toggleFavoriteChannel', label: 'Favorite Live Channel', description: 'Add or remove the current Live TV channel from Favorites', defaultBinding: 'KeyH' },
   { id: 'screenshot', label: 'Take Screenshot', description: 'Save frame capture to screenshot folder', defaultBinding: 'Ctrl+Shift+KeyS' },
 ];
 

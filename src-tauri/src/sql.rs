@@ -435,6 +435,97 @@ fn apply_migrations_on_conn(sql: &mut rusqlite::Connection) -> Result<()> {
               );
             "#,
         ),
+        M::up(
+            r#"
+              CREATE VIRTUAL TABLE IF NOT EXISTS channels_fts USING fts5(
+                name,
+                content='channels',
+                content_rowid='id',
+                tokenize='trigram'
+              );
+              CREATE VIRTUAL TABLE IF NOT EXISTS groups_fts USING fts5(
+                name,
+                content='groups',
+                content_rowid='id',
+                tokenize='trigram'
+              );
+
+              CREATE TRIGGER IF NOT EXISTS channels_fts_ai AFTER INSERT ON channels BEGIN
+                INSERT INTO channels_fts(rowid, name) VALUES (new.id, new.name);
+              END;
+              CREATE TRIGGER IF NOT EXISTS channels_fts_ad AFTER DELETE ON channels BEGIN
+                INSERT INTO channels_fts(channels_fts, rowid, name) VALUES ('delete', old.id, old.name);
+              END;
+              CREATE TRIGGER IF NOT EXISTS channels_fts_au AFTER UPDATE OF name ON channels BEGIN
+                INSERT INTO channels_fts(channels_fts, rowid, name) VALUES ('delete', old.id, old.name);
+                INSERT INTO channels_fts(rowid, name) VALUES (new.id, new.name);
+              END;
+
+              CREATE TRIGGER IF NOT EXISTS groups_fts_ai AFTER INSERT ON groups BEGIN
+                INSERT INTO groups_fts(rowid, name) VALUES (new.id, new.name);
+              END;
+              CREATE TRIGGER IF NOT EXISTS groups_fts_ad AFTER DELETE ON groups BEGIN
+                INSERT INTO groups_fts(groups_fts, rowid, name) VALUES ('delete', old.id, old.name);
+              END;
+              CREATE TRIGGER IF NOT EXISTS groups_fts_au AFTER UPDATE OF name ON groups BEGIN
+                INSERT INTO groups_fts(groups_fts, rowid, name) VALUES ('delete', old.id, old.name);
+                INSERT INTO groups_fts(rowid, name) VALUES (new.id, new.name);
+              END;
+
+              INSERT INTO channels_fts(channels_fts) VALUES('rebuild');
+              INSERT INTO groups_fts(groups_fts) VALUES('rebuild');
+            "#,
+        ),
+        M::up(
+            r#"
+              DROP TRIGGER IF EXISTS channels_fts_ai;
+              DROP TRIGGER IF EXISTS channels_fts_ad;
+              DROP TRIGGER IF EXISTS channels_fts_au;
+              DROP TRIGGER IF EXISTS groups_fts_ai;
+              DROP TRIGGER IF EXISTS groups_fts_ad;
+              DROP TRIGGER IF EXISTS groups_fts_au;
+              DROP TABLE IF EXISTS channels_fts;
+              DROP TABLE IF EXISTS groups_fts;
+
+              CREATE VIRTUAL TABLE channels_fts USING fts5(
+                name,
+                content='channels',
+                content_rowid='id',
+                tokenize='trigram remove_diacritics 1'
+              );
+              CREATE VIRTUAL TABLE groups_fts USING fts5(
+                name,
+                content='groups',
+                content_rowid='id',
+                tokenize='trigram remove_diacritics 1'
+              );
+
+              CREATE TRIGGER channels_fts_ai AFTER INSERT ON channels BEGIN
+                INSERT INTO channels_fts(rowid, name) VALUES (new.id, new.name);
+              END;
+              CREATE TRIGGER channels_fts_ad AFTER DELETE ON channels BEGIN
+                INSERT INTO channels_fts(channels_fts, rowid, name) VALUES ('delete', old.id, old.name);
+              END;
+              CREATE TRIGGER channels_fts_au AFTER UPDATE OF name ON channels BEGIN
+                INSERT INTO channels_fts(channels_fts, rowid, name) VALUES ('delete', old.id, old.name);
+                INSERT INTO channels_fts(rowid, name) VALUES (new.id, new.name);
+              END;
+
+              CREATE TRIGGER groups_fts_ai AFTER INSERT ON groups BEGIN
+                INSERT INTO groups_fts(rowid, name) VALUES (new.id, new.name);
+              END;
+              CREATE TRIGGER groups_fts_ad AFTER DELETE ON groups BEGIN
+                INSERT INTO groups_fts(groups_fts, rowid, name) VALUES ('delete', old.id, old.name);
+              END;
+              CREATE TRIGGER groups_fts_au AFTER UPDATE OF name ON groups BEGIN
+                INSERT INTO groups_fts(groups_fts, rowid, name) VALUES ('delete', old.id, old.name);
+                INSERT INTO groups_fts(rowid, name) VALUES (new.id, new.name);
+              END;
+
+              INSERT INTO channels_fts(channels_fts) VALUES('rebuild');
+              INSERT INTO groups_fts(groups_fts) VALUES('rebuild');
+            "#,
+        ),
     ]);
     migrations.to_latest(sql)?;
     Ok(())
@@ -443,7 +534,7 @@ fn apply_migrations_on_conn(sql: &mut rusqlite::Connection) -> Result<()> {
 pub fn drop_db() -> Result<()> {
     let sql = get_conn()?;
     sql.execute_batch(
-        "DROP TABLE channels; DROP TABLE groups; DROP TABLE sources; DROP TABLE settings;",
+        "DROP TABLE IF EXISTS channels_fts; DROP TABLE IF EXISTS groups_fts; DROP TABLE channels; DROP TABLE groups; DROP TABLE sources; DROP TABLE settings;",
     )?;
     Ok(())
 }
@@ -880,11 +971,98 @@ fn escape_like(input: &str) -> String {
     out
 }
 
+fn tokenize_search_words(q: &str) -> Vec<&str> {
+    let raw_words: Vec<&str> = q
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '-' | ':' | '.' | '_' | '/' | '\'' | '\u{2019}' | '(' | ')' | '[' | ']' | ',' | '&'
+                )
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    if raw_words.is_empty() {
+        return Vec::new();
+    }
+    // Keep tokens with length >= 2 or digits (e.g. "2" in "Dune 2") so split apostrophes
+    // like "don't" -> "don", "t" don't emit overly broad "%t%" filters.
+    let mut words: Vec<&str> = raw_words
+        .iter()
+        .copied()
+        .filter(|w| w.chars().count() >= 2 || w.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    if words.is_empty() {
+        words = raw_words;
+    }
+    let mut seen = std::collections::HashSet::new();
+    words.retain(|w| seen.insert(w.to_ascii_lowercase()));
+    words.sort_by(|a, b| b.len().cmp(&a.len()));
+    words.truncate(8);
+    words
+}
+
+fn escape_fts_phrase(token: &str) -> String {
+    format!("\"{}\"", token.replace('"', "\"\""))
+}
+
+fn build_search_terms(query: Option<&str>, use_keywords: bool) -> (Option<String>, Vec<String>) {
+    let q = query.unwrap_or("").trim();
+    if q.is_empty() {
+        return (None, vec!["%".to_string()]);
+    }
+    if use_keywords {
+        let words = tokenize_search_words(q);
+        if words.is_empty() {
+            return (None, vec!["%".to_string()]);
+        }
+        let mut fts_tokens: Vec<String> = Vec::new();
+        let mut like_patterns: Vec<String> = Vec::new();
+        for w in words {
+            if w.chars().count() >= 3 {
+                fts_tokens.push(escape_fts_phrase(w));
+            } else {
+                like_patterns.push(format!("%{}%", escape_like(w)));
+            }
+        }
+        let fts_match = if fts_tokens.is_empty() {
+            None
+        } else {
+            Some(fts_tokens.join(" "))
+        };
+        (fts_match, like_patterns)
+    } else if q.chars().count() >= 3 {
+        (Some(escape_fts_phrase(q)), Vec::new())
+    } else {
+        (None, vec![format!("%{}%", escape_like(q))])
+    }
+}
+
+fn build_text_filter_clause(
+    fts_table: &str,
+    has_fts: bool,
+    like_count: usize,
+) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(2);
+    if has_fts {
+        parts.push(format!(
+            "id IN (SELECT rowid FROM {fts_table} WHERE {fts_table} MATCH ?)"
+        ));
+    }
+    if like_count > 0 {
+        parts.push(format!("({})", get_keywords_sql(like_count)));
+    }
+    if parts.is_empty() {
+        "1 = 1".to_string()
+    } else {
+        parts.join("\n        AND ")
+    }
+}
+
 fn build_keyword_patterns(query: Option<&str>, use_keywords: bool) -> Vec<String> {
     let q = query.unwrap_or("").trim();
     if use_keywords {
-        let mut words: Vec<&str> = q.split_whitespace().collect();
-        words.sort_by(|a, b| b.len().cmp(&a.len()));
+        let words = tokenize_search_words(q);
         if words.is_empty() {
             vec!["%".to_string()]
         } else {
@@ -1137,7 +1315,8 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
     if media_types.is_empty() || filters.source_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let keywords = build_keyword_patterns(filters.query.as_deref(), filters.use_keywords);
+    let (fts_match, like_patterns) =
+        build_search_terms(filters.query.as_deref(), filters.use_keywords);
     let trimmed_query = filters
         .query
         .as_deref()
@@ -1145,15 +1324,15 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
         .filter(|q| !q.is_empty());
     let mut relevance_patterns: Option<Vec<String>> = None;
     let group_filter = not_hidden_group_sql("channels");
+    let text_filter = build_text_filter_clause("channels_fts", fts_match.is_some(), like_patterns.len());
     let mut sql_query = format!(
         r#"
         SELECT * FROM CHANNELS
-        WHERE ({})
+        WHERE {text_filter}
         AND media_type IN ({})
         AND source_id IN ({})
         AND url IS NOT NULL
         AND hidden = 0{}"#,
-        get_keywords_sql(keywords.len()),
         generate_placeholders(media_types.len()),
         generate_placeholders(filters.source_ids.len()),
         group_filter,
@@ -1167,9 +1346,7 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
         sql_query += &format!("\nAND series_id = ?");
         baked_params += 1;
     } else {
-        if filters.view_type != view_type::HISTORY {
-            sql_query += "\nAND series_id IS NULL AND season_id IS NULL AND episode_num IS NULL";
-        }
+        sql_query += "\nAND series_id IS NULL AND season_id IS NULL AND episode_num IS NULL";
         if filters.group_id.is_some() {
             sql_query += &format!("\nAND group_id = ?");
             baked_params += 1;
@@ -1183,10 +1360,7 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
         sort_type::ALPHABETICAL_DESC => "DESC",
         _ => "ASC",
     };
-    if filters.view_type == view_type::HISTORY {
-        sql_query += "\nAND last_watched IS NOT NULL";
-        sql_query += "\nORDER BY last_watched DESC";
-    } else if filters.view_type == view_type::FAVORITES {
+    if filters.view_type == view_type::FAVORITES {
         sql_query += "\nORDER BY favorite_added DESC, id DESC";
     } else if filters.season.is_some() {
         sql_query += &format!("\nORDER BY episode_num {0}, name {0}", order)
@@ -1199,12 +1373,16 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
     sql_query += "\nLIMIT ?, ?";
     let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(
         baked_params
+            + usize::from(fts_match.is_some())
+            + like_patterns.len()
             + media_types.len()
             + filters.source_ids.len()
-            + keywords.len()
             + relevance_patterns.as_ref().map_or(0, Vec::len),
     );
-    params.extend(to_to_sql(&keywords));
+    if let Some(ref fts) = fts_match {
+        params.push(fts);
+    }
+    params.extend(to_to_sql(&like_patterns));
     params.extend(to_to_sql(&media_types));
     params.extend(to_to_sql(&filters.source_ids));
     if let Some(ref series_id) = filters.series_id {
@@ -1234,6 +1412,12 @@ pub fn search(filters: Filters, scope: Option<String>) -> Result<Vec<Channel>> {
 }
 
 fn search_series(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> {
+    let Some(first_source_id) = filters.source_ids.first() else {
+        return Ok(Vec::new());
+    };
+    let Some(series_id) = filters.series_id.as_ref() else {
+        return Ok(Vec::new());
+    };
     let sql = get_conn()?;
     let _guard = register_search_handle(&sql, filters.query.as_deref(), scope);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
@@ -1255,10 +1439,10 @@ fn search_series(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> 
     sql_query += &format!("\nORDER BY season_number {}", order);
     sql_query += "\nLIMIT ?, ?";
     let mut params: Vec<&dyn rusqlite::ToSql> =
-        Vec::with_capacity(2 + filters.source_ids.len() + keywords.len());
+        Vec::with_capacity(4 + keywords.len());
     params.extend(to_to_sql(&keywords));
-    params.push(filters.source_ids.first().context("no source ids")?);
-    params.push(filters.series_id.as_ref().context("no series id")?);
+    params.push(first_source_id);
+    params.push(series_id);
     params.push(&offset);
     params.push(&PAGE_SIZE);
     let channels: Vec<Channel> = sql
@@ -1563,11 +1747,12 @@ fn search_hidden(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> 
         };
         branches.push(format!(
             r#"
-        SELECT id, image, name, NULL as series_id, source_id, NULL as stream_id, NULL as tv_archive, NULL as url, NULL as episode_num, hidden, 3 as media_type, NULL as group_id, NULL as season_id, 0 as favorite
+        SELECT id, image, name, NULL as series_id, source_id, NULL as stream_id, NULL as tv_archive, NULL as url, NULL as episode_num, hidden, {} as media_type, NULL as group_id, NULL as season_id, 0 as favorite
         FROM groups
         WHERE ({keywords_sql})
         AND source_id IN ({source_placeholders}){group_media_clause}
-        AND hidden = 1"#
+        AND hidden = 1"#,
+            media_type::GROUP
         ));
         params.extend(to_to_sql(&keywords));
         params.extend(to_to_sql(&filters.source_ids));
@@ -1727,11 +1912,17 @@ pub fn get_category_groups(
 }
 
 fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Channel>> {
+    let Some(media_types) = filters.media_types else {
+        return Ok(Vec::new());
+    };
+    if media_types.is_empty() || filters.source_ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let sql = get_conn()?;
     let _guard = register_search_handle(&sql, filters.query.as_deref(), scope);
     let offset: u32 = (filters.page.max(1) as u32 - 1) * PAGE_SIZE as u32;
-    let media_types = filters.media_types.context("no media types")?;
-    let keywords = build_keyword_patterns(filters.query.as_deref(), filters.use_keywords);
+    let (fts_match, like_patterns) =
+        build_search_terms(filters.query.as_deref(), filters.use_keywords);
     let trimmed_query = filters
         .query
         .as_deref()
@@ -1743,7 +1934,8 @@ fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Chan
         None
     };
     let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(
-        2 + keywords.len()
+        2 + usize::from(fts_match.is_some())
+            + like_patterns.len()
             + filters.source_ids.len()
             + media_types.len()
             + relevance_patterns.as_ref().map_or(0, Vec::len),
@@ -1753,16 +1945,16 @@ fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Chan
     } else {
         "NULL as channel_count"
     };
+    let text_filter = build_text_filter_clause("groups_fts", fts_match.is_some(), like_patterns.len());
     let mut sql_query = format!(
         r#"
         SELECT *, {}
         FROM groups
-        WHERE ({})
+        WHERE {text_filter}
         AND source_id in ({})
         AND (media_type IS NULL OR media_type in ({}))
     "#,
         count_subquery,
-        get_keywords_sql(keywords.len()),
         generate_placeholders(filters.source_ids.len()),
         generate_placeholders(media_types.len())
     );
@@ -1778,7 +1970,10 @@ fn search_group_scoped(filters: Filters, scope: Option<&str>) -> Result<Vec<Chan
         sql_query += build_relevance_order_clause();
     }
     sql_query += "\nLIMIT ?, ?";
-    params.extend(to_to_sql(&keywords));
+    if let Some(ref fts) = fts_match {
+        params.push(fts);
+    }
+    params.extend(to_to_sql(&like_patterns));
     params.extend(to_to_sql(&filters.source_ids));
     params.extend(to_to_sql(&media_types));
     if let Some(ref rel) = relevance_patterns {

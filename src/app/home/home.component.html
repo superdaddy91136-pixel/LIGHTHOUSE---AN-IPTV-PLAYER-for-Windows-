@@ -35,8 +35,9 @@
           type="text" 
           autocomplete="off" 
           class="search-glass-input" 
-          [value]="filters?.query || ''"
-          [placeholder]="isLiveTvTab ? 'Search channels...' : 'Search movies, shows & channels...'" 
+          [placeholder]="isLiveTvTab ? 'Search channels...' : 'Search movies & shows...'" 
+          (focus)="onSearchFocus()"
+          (input)="onSearchInputSync(search.value)"
           (keydown)="onSearchKeydown($event)" 
           (blur)="onSearchBlur()" />
 
@@ -50,6 +51,44 @@
             <path d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/>
           </svg>
         </button>
+      </div>
+
+      <!-- 1-character minimum hint -->
+      <div *ngIf="showMinCharsHint" class="search-hint-pill" role="status">
+        Type at least 2 characters to search
+      </div>
+
+      <!-- Recent Searches Dropdown -->
+      <div *ngIf="showRecentSearchesDropdown" class="search-recent-dropdown" role="listbox" aria-label="Recent searches">
+        <div class="search-recent-header">
+          <span>Recent searches</span>
+          <button type="button" class="search-recent-clear" (mousedown)="clearRecentSearches($event)">
+            Clear
+          </button>
+        </div>
+        <div
+          *ngFor="let item of recentSearches; let idx = index"
+          class="search-recent-item"
+          [class.active]="idx === activeRecentSearchIndex"
+          role="option"
+          [attr.aria-selected]="idx === activeRecentSearchIndex"
+          (mousedown)="applyRecentSearch(item, $event)">
+          <svg class="search-recent-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+          <span class="search-recent-text">{{ item }}</span>
+          <button
+            type="button"
+            class="search-recent-remove"
+            title="Remove search"
+            aria-label="Remove search"
+            (mousedown)="removeRecentSearch(item, $event)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+              <path d="M18 6L6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -433,16 +472,6 @@
               (click)="setSearchTypeFilter('tv')">
               <span>TV Shows</span>
               <span class="search-count-badge" *ngIf="rawSearchResults.tvShows.length > 0">{{ rawSearchResults.tvShows.length }}</span>
-            </button>
-            <button 
-              type="button" 
-              class="search-filter-pill" 
-              [class.active]="searchTypeFilter === 'live'" 
-              (click)="setSearchTypeFilter('live')">
-              <span>Live TV</span>
-              <span class="search-count-badge" *ngIf="(rawSearchResults.channels.length + rawSearchResults.categories.length) > 0">
-                {{ rawSearchResults.channels.length + rawSearchResults.categories.length }}
-              </span>
             </button>
           </div>
 

@@ -6276,6 +6276,7 @@
         nextChannel: 'PageUp',
         prevChannel: 'PageDown',
         recallChannel: 'KeyL',
+        toggleFavoriteChannel: 'KeyH',
         screenshot: 'Ctrl+Shift+KeyS',
       };
       let customOverlayKeybindings = { ...DEFAULT_OVERLAY_KEYBINDINGS };
@@ -9716,6 +9717,20 @@
         showControls();
       }
 
+      function toggleFavoriteCurrentChannel() {
+        if (currentContentMode !== 'live') return;
+        const activeId = channelSwitcherState.currentChannelId ?? currentActiveChannelId;
+        const ch =
+          channelSwitcherState.currentChannelObj ||
+          (activeId != null ? findKnownChannelById(activeId) : null);
+        if (!ch || ch.id == null) return;
+        const nextFav = !ch.favorite;
+        syncChannelFavoriteState(ch.id, nextFav);
+        tauriEmit('toggle-player-channel-favorite', { channel: { ...ch, favorite: !nextFav } });
+        const label = ch.name ? ch.name : 'channel';
+        showScreenshotToast(nextFav ? `Added ${label} to Favorites` : `Removed ${label} from Favorites`);
+      }
+
       async function switchChannelByIndexDelta(delta) {
         if (channelSwitcherState.switchDeltaInFlight) return;
         channelSwitcherState.switchDeltaInFlight = true;
@@ -10619,6 +10634,10 @@
         recallLastChannel();
       });
 
+      tauriListen('player-channel-favorite-toggle', () => {
+        toggleFavoriteCurrentChannel();
+      });
+
       tauriListen('toggle-channels-drawer', () => {
         if (currentContentMode !== 'live' || !drawerChannels) return;
         if (drawerChannels.classList.contains('open')) {
@@ -10961,6 +10980,11 @@
             e.preventDefault();
           } else if (matchesOverlayAction(e, 'recallChannel')) {
             recallLastChannel();
+            e.preventDefault();
+          } else if (matchesOverlayAction(e, 'toggleFavoriteChannel')) {
+            if (!e.repeat) {
+              toggleFavoriteCurrentChannel();
+            }
             e.preventDefault();
           } else if (matchesOverlayAction(e, 'toggleChannelsDrawer')) {
             if (drawerChannels.classList.contains('open')) {

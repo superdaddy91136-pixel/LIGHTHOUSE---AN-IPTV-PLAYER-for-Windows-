@@ -1382,6 +1382,14 @@ export class EmbeddedPlayerService implements OnDestroy {
         event.stopPropagation();
         return;
       }
+      if (this.appPreferences.matchesAction(event, 'toggleFavoriteChannel')) {
+        if (!event.repeat) {
+          emit('player-channel-favorite-toggle').catch(console.warn);
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (this.appPreferences.matchesAction(event, 'toggleChannelsDrawer')) {
         emit('toggle-channels-drawer').catch(console.warn);
         event.preventDefault();

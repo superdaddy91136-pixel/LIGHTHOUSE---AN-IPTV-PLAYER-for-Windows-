@@ -205,7 +205,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   };
   searchKeyword = "";
   isSearchExpanded = false;
-  searchTypeFilter: 'all' | 'movies' | 'tv' | 'live' = 'all';
+  searchTypeFilter: 'all' | 'movies' | 'tv' = 'all';
   searchSortBy: 'relevance' | 'provider' | 'alphabetical' = 'relevance';
   searchSortOrder: 'asc' | 'desc' = 'asc';
   allSearchResultsList: Channel[] = [];
@@ -214,7 +214,25 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   private searchRequestId = 0;
   private lastLoadedQuery = "";
   searchPagination: UniversalSearchPagination = this.createInitialSearchPagination();
-  private searchRelevanceCache: Map<string, number> = new Map();
+  private readonly RECENT_SEARCHES_KEY = "lighthouse_recent_searches";
+  private readonly RECENT_LIVE_SEARCHES_KEY = "lighthouse_recent_live_searches";
+  private readonly MAX_RECENT_SEARCHES = 8;
+  private recentSearchesByScope: Record<'vod' | 'live', string[]> = { vod: [], live: [] };
+  isSearchFocused = false;
+  activeRecentSearchIndex = -1;
+  searchInputDraft = "";
+
+  private get recentSearchScope(): 'vod' | 'live' {
+    return this.isLiveTvTab ? 'live' : 'vod';
+  }
+
+  private getRecentSearchKey(scope: 'vod' | 'live'): string {
+    return scope === 'live' ? this.RECENT_LIVE_SEARCHES_KEY : this.RECENT_SEARCHES_KEY;
+  }
+
+  get recentSearches(): string[] {
+    return this.recentSearchesByScope[this.recentSearchScope];
+  }
 
   private createInitialSearchPagination(): UniversalSearchPagination {
     return {
@@ -380,18 +398,14 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     if (this.searchTypeFilter === 'tv') {
       return !this.searchPagination.tvShows.reachedMax;
     }
-    if (this.searchTypeFilter === 'live') {
-      return !this.searchPagination.channels.reachedMax || !this.searchPagination.categories.reachedMax;
-    }
     return (
       !this.searchPagination.movies.reachedMax ||
       !this.searchPagination.tvShows.reachedMax ||
-      !this.searchPagination.channels.reachedMax ||
       !this.searchPagination.categories.reachedMax
     );
   }
 
-  setSearchTypeFilter(filter: 'all' | 'movies' | 'tv' | 'live'): void {
+  setSearchTypeFilter(filter: 'all' | 'movies' | 'tv'): void {
     this.searchTypeFilter = filter;
     this.applySearchSortAndFilter();
     this.saveCurrentTabSearchState();
@@ -467,24 +481,24 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   private getRelevanceScorer(query: string): (name: string, cleanTitle?: string) => number {
-    const qLower = query.trim().toLowerCase();
+    const fold = (s: string): string => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const qLower = fold(query.trim().toLowerCase());
     if (this.activeScoreFn && this.activeScorerQuery === qLower) {
       return this.activeScoreFn;
     }
     const escaped = qLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const wordRegex = new RegExp(`\\b${escaped}\\b`, 'i');
-    const words = qLower.split(' ').filter(Boolean);
+    const words = qLower.split(/[\s\-:._/'’()[\],&]+/).filter(Boolean);
     const multiWordRegexes = words.length > 1
       ? words.map((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'))
       : null;
 
     this.activeScorerQuery = qLower;
-    this.searchRelevanceCache.clear();
 
     this.activeScoreFn = (name: string, cleanTitle?: string): number => {
       if (!name || !qLower) return 0;
-      const nLower = name.trim().toLowerCase();
-      const cLower = (cleanTitle || cleanMediaTitle(name)).trim().toLowerCase();
+      const nLower = fold(name.trim().toLowerCase());
+      const cLower = fold((cleanTitle || cleanMediaTitle(name)).trim().toLowerCase());
 
       // 1. Exact title match
       if (cLower === qLower || nLower === qLower) {
@@ -524,14 +538,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
   computeRelevanceScore(name: string, query: string, cleanTitle?: string): number {
     if (!name || !query) return 0;
-    const scorer = this.getRelevanceScorer(query);
-    const cacheKey = `${name}_${cleanTitle || ''}`;
-    let score = this.searchRelevanceCache.get(cacheKey);
-    if (score === undefined) {
-      score = scorer(name, cleanTitle);
-      this.searchRelevanceCache.set(cacheKey, score);
-    }
-    return score;
+    return this.getRelevanceScorer(query)(name, cleanTitle);
   }
 
   private filterAndSortSearchItems(items: Channel[], query: string): Channel[] {
@@ -555,8 +562,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       list = list.filter((c) => c.media_type === MediaType.movie);
     } else if (this.searchTypeFilter === 'tv') {
       list = list.filter((c) => c.media_type === MediaType.serie);
-    } else if (this.searchTypeFilter === 'live') {
-      list = list.filter((c) => c.media_type === MediaType.livestream || c.media_type === MediaType.group);
     }
 
     // Sorting
@@ -2640,7 +2645,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       };
       this.allSearchResultsList = (savedSearch.allSearchResultsList || []).filter(keepVisible);
       this.displayedSearchResults = (savedSearch.displayedSearchResults || []).filter(keepVisible);
-      this.searchTypeFilter = savedSearch.searchTypeFilter;
+      this.searchTypeFilter =
+        savedSearch.searchTypeFilter === 'live' ? 'all' : savedSearch.searchTypeFilter;
       const wasReversedRelevance =
         savedSearch.searchSortBy === 'relevance' && savedSearch.searchSortOrder === 'desc';
       this.searchSortBy = savedSearch.searchSortBy;
@@ -3194,9 +3200,12 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     this.searchError = '';
     this.searchKeyword = "";
     this.searchPagination = this.createInitialSearchPagination();
+    if (clearInput) {
+      this.searchInputDraft = "";
+      this.activeRecentSearchIndex = -1;
+    }
     this.liveSearchPage = 1;
     this.liveSearchReachedMax = false;
-    this.searchRelevanceCache.clear();
     this.activeScorerQuery = "";
     this.loading = false;
     this.searchStateService.clearSearchState(this.memory.activeNavTab.value);
@@ -3234,13 +3243,45 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     return year ? `${c.media_type}_${clean}_${year}` : `${c.media_type}_${clean}`;
   }
 
-  private dedupeSearchResults(channels: Channel[], seenKeys: Set<string> = new Set<string>()): Channel[] {
+  private getSearchQualityRank(name?: string): number {
+    if (!name) return 0;
+    const upper = name.toUpperCase();
+    if (/\b(2160P|4K|UHD)\b/.test(upper)) return 4;
+    if (/\b(1080P|FHD|FULL\s*HD|BLURAY|BLU-RAY|REMUX)\b/.test(upper)) return 3;
+    if (/\b(720P|HD)\b/.test(upper)) return 2;
+    if (/\b(CAM|HDCAM|TS|HDTS|TELESYNC|TC|SCR|SCREENER)\b/.test(upper)) return -2;
+    return 1;
+  }
+
+  private dedupeSearchResults(channels: Channel[], seenKeys?: Set<string>): Channel[] {
+    if (seenKeys) {
+      const result: Channel[] = [];
+      for (const c of channels) {
+        if (!c) continue;
+        const key = this.getSearchDedupeKey(c);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        result.push(c);
+      }
+      return result;
+    }
+
     const result: Channel[] = [];
+    const indexByKey = new Map<string, number>();
     for (const c of channels) {
       if (!c) continue;
       const key = this.getSearchDedupeKey(c);
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
+      const existingIdx = indexByKey.get(key);
+      if (existingIdx !== undefined) {
+        if (
+          (c.media_type === MediaType.movie || c.media_type === MediaType.serie) &&
+          this.getSearchQualityRank(c.name) > this.getSearchQualityRank(result[existingIdx].name)
+        ) {
+          result[existingIdx] = c;
+        }
+        continue;
+      }
+      indexByKey.set(key, result.length);
       result.push(c);
     }
     return result;
@@ -3293,17 +3334,16 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.rawSearchResults = { channels: [], movies: [], tvShows: [], categories: [] };
         this.allSearchResultsList = [];
         this.displayedSearchResults = [];
-        this.searchRelevanceCache.clear();
         this.activeScorerQuery = "";
         this.searchStateService.clearSearchState(currentTab);
         return;
       }
 
-      await invoke("cancel_search", { scope: "home" }).catch(() => {});
+      await Promise.all([
+        invoke("cancel_search", { scope: "home" }).catch(() => {}),
+        this.versionMatching.ensureHiddenBaselineLoaded(),
+      ]);
       if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-      await this.versionMatching.ensureHiddenBaselineLoaded();
-      if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-      this.searchRelevanceCache.clear();
       this.activeScorerQuery = "";
 
       const sourceIds = this.filters?.source_ids?.length
@@ -3335,14 +3375,10 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           ...movieFilters,
           media_types: [MediaType.serie],
         };
-        const liveFilters: Filters = {
-          ...movieFilters,
-          media_types: [MediaType.livestream],
-        };
         const categoryFilters: Filters = {
           ...movieFilters,
           view_type: ViewMode.Categories,
-          media_types: [MediaType.movie, MediaType.serie, MediaType.livestream],
+          media_types: [MediaType.movie, MediaType.serie],
         };
 
         const fetchMovies = (invoke("search", { filters: movieFilters, scope: "home" }) as Promise<Channel[]>).catch((error) => {
@@ -3353,14 +3389,14 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           handleSearchFailure(error);
           return [] as Channel[];
         });
-        const fetchLive = (invoke("search", { filters: liveFilters, scope: "home" }) as Promise<Channel[]>).catch((error) => {
-          handleSearchFailure(error);
-          return [] as Channel[];
-        });
         const fetchCategories = (invoke("search", { filters: categoryFilters, scope: "home" }) as Promise<Channel[]>).catch((error) => {
           handleSearchFailure(error);
           return [] as Channel[];
         });
+
+        // Home search intentionally excludes Live TV channels & Live TV categories (dedicated search lives in Live TV tab)
+        this.rawSearchResults.channels = [];
+        this.searchPagination.channels = { page: 1, reachedMax: true };
 
         // Progressive streaming: update results as each content type resolves
         fetchMovies.then((movies) => {
@@ -3385,17 +3421,6 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           this.updateCombinedSearchResults();
         });
 
-        fetchLive.then((channels) => {
-          if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-          const rawLive = channels || [];
-          this.searchPagination.channels = { page: 1, reachedMax: rawLive.length < this.PAGE_SIZE };
-          const visibleLive = rawLive.filter(
-            (ch) => !this.versionMatching.isHiddenTitleOrGroup(ch)
-          );
-          this.rawSearchResults.channels = this.dedupeSearchResults(visibleLive);
-          this.updateCombinedSearchResults();
-        });
-
         fetchCategories.then((categories) => {
           if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
           const rawCategories = categories || [];
@@ -3408,10 +3433,13 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
           this.updateCombinedSearchResults();
         });
 
-        await Promise.allSettled([fetchMovies, fetchSeries, fetchLive, fetchCategories]);
+        await Promise.allSettled([fetchMovies, fetchSeries, fetchCategories]);
         if (searchId === this.searchRequestId && currentTab === this.memory.activeNavTab.value) {
           this.channelsVisible = true;
           this.saveCurrentTabSearchState();
+          if (this.allSearchResultsList.length > 0) {
+            this.saveRecentSearch(query, 'vod');
+          }
         }
       } else {
         // Scoped search for specific tab (Movies, TV Shows, or Live TV)
@@ -3445,50 +3473,37 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         };
         const p2: Filters = { ...p1, page: 2 };
 
-        const r1 = (await invoke("search", { filters: p1, scope: "home" }).catch((error) => {
-          handleSearchFailure(error);
-          return [];
-        })) as Channel[];
-        let channelResults: Channel[] = r1 || [];
+        const [r1, r2] = await Promise.all([
+          (invoke("search", { filters: p1, scope: "home" }).catch((error) => {
+            handleSearchFailure(error);
+            return [];
+          }) as Promise<Channel[]>),
+          (invoke("search", { filters: p2, scope: "home" }).catch((error) => {
+            handleSearchFailure(error);
+            return [];
+          }) as Promise<Channel[]>),
+        ]);
         if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
+        const rawPage1: Channel[] = r1 || [];
+        const rawPage2: Channel[] = r2 || [];
+        let channelResults: Channel[] = rawPage1.length < this.PAGE_SIZE ? rawPage1 : [...rawPage1, ...rawPage2];
 
         if (currentTab === NavTab.LiveTV) {
-          if (channelResults.length < this.PAGE_SIZE) {
+          if (rawPage1.length < this.PAGE_SIZE) {
             this.liveSearchReachedMax = true;
           } else {
-            const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch((error) => {
-              handleSearchFailure(error);
-              return [];
-            })) as Channel[];
-            if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-            if (r2 && r2.length > 0) {
-              channelResults = [...channelResults, ...r2];
-              this.liveSearchPage = 2;
-              if (r2.length < this.PAGE_SIZE) {
-                this.liveSearchReachedMax = true;
-              }
-            } else {
-              this.liveSearchReachedMax = true;
-            }
+            this.liveSearchPage = 2;
+            this.liveSearchReachedMax = rawPage2.length < this.PAGE_SIZE;
           }
         } else {
           const targetPagination =
             currentTab === NavTab.Movies ? this.searchPagination.movies : this.searchPagination.tvShows;
-          if (channelResults.length < this.PAGE_SIZE) {
+          if (rawPage1.length < this.PAGE_SIZE) {
             targetPagination.page = 1;
             targetPagination.reachedMax = true;
           } else {
-            const r2 = (await invoke("search", { filters: p2, scope: "home" }).catch((error) => {
-              handleSearchFailure(error);
-              return [];
-            })) as Channel[];
-            if (searchId !== this.searchRequestId || currentTab !== this.memory.activeNavTab.value) return;
-            const rawPage2 = r2 || [];
             targetPagination.page = 2;
             targetPagination.reachedMax = rawPage2.length < this.PAGE_SIZE;
-            if (rawPage2.length > 0) {
-              channelResults = [...channelResults, ...rawPage2];
-            }
           }
         }
 
@@ -3516,6 +3531,9 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.updateCombinedSearchResults();
         this.channelsVisible = true;
         this.saveCurrentTabSearchState();
+        if (this.allSearchResultsList.length > 0) {
+          this.saveRecentSearch(query, currentTab === NavTab.LiveTV ? 'live' : 'vod');
+        }
       }
     } catch (error) {
       if (searchId === this.searchRequestId && currentTab === this.memory.activeNavTab.value) {
@@ -3572,7 +3590,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
 
         const includeMovies = this.searchTypeFilter === 'all' || this.searchTypeFilter === 'movies';
         const includeTv = this.searchTypeFilter === 'all' || this.searchTypeFilter === 'tv';
-        const includeLive = this.searchTypeFilter === 'all' || this.searchTypeFilter === 'live';
+        const includeCategories = this.searchTypeFilter === 'all';
 
         if (includeMovies && !this.searchPagination.movies.reachedMax) {
           specs.push({
@@ -3604,28 +3622,13 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
             filterFn: (s) => !this.versionMatching.isHiddenTitleOrGroup(s),
           });
         }
-        if (includeLive && !this.searchPagination.channels.reachedMax) {
-          specs.push({
-            key: 'channels',
-            filters: {
-              source_ids: sourceIds,
-              view_type: ViewMode.All,
-              media_types: [MediaType.livestream],
-              query,
-              use_keywords: true,
-              page: this.searchPagination.channels.page + 1,
-              sort: SortType.provider,
-            },
-            filterFn: (ch) => !this.versionMatching.isHiddenTitleOrGroup(ch),
-          });
-        }
-        if (includeLive && !this.searchPagination.categories.reachedMax) {
+        if (includeCategories && !this.searchPagination.categories.reachedMax) {
           specs.push({
             key: 'categories',
             filters: {
               source_ids: sourceIds,
               view_type: ViewMode.Categories,
-              media_types: [MediaType.movie, MediaType.serie, MediaType.livestream],
+              media_types: [MediaType.movie, MediaType.serie],
               query,
               use_keywords: true,
               page: this.searchPagination.categories.page + 1,
@@ -3861,6 +3864,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
       }
     }
     this.addEvents().then((_) => _);
+    this.loadRecentSearches();
     if (this.search?.nativeElement) {
       this.subscriptions.push(
         fromEvent<Event>(this.search.nativeElement, "input")
@@ -3868,7 +3872,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
             map((event: Event) => (event.target as HTMLInputElement).value || ""),
             map((term: string) => term.trim()),
             distinctUntilChanged(),
-            debounceTime(250),
+            debounceTime(160),
           )
           .subscribe(async (term: string) => {
             const currentInput = (this.search?.nativeElement?.value || "").trim();
@@ -4310,7 +4314,164 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
     });
   }
 
+  get showRecentSearchesDropdown(): boolean {
+    return (
+      this.isSearchExpanded &&
+      this.isSearchFocused &&
+      !this.searchInputDraft &&
+      this.recentSearches.length > 0
+    );
+  }
+
+  get showMinCharsHint(): boolean {
+    return this.isSearchExpanded && this.searchInputDraft.length === 1;
+  }
+
+  private loadRecentSearchesForScope(scope: 'vod' | 'live'): string[] {
+    try {
+      const raw = localStorage.getItem(this.getRecentSearchKey(scope));
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((item): item is string => typeof item === "string" && item.trim().length >= 2)
+        .slice(0, this.MAX_RECENT_SEARCHES);
+    } catch {
+      return [];
+    }
+  }
+
+  private loadRecentSearches(): void {
+    this.recentSearchesByScope = {
+      vod: this.loadRecentSearchesForScope('vod'),
+      live: this.loadRecentSearchesForScope('live'),
+    };
+  }
+
+  private saveRecentSearch(query: string, scope: 'vod' | 'live' = this.recentSearchScope): void {
+    const clean = query.trim();
+    if (clean.length < 2) return;
+    const lower = clean.toLowerCase();
+    const updated = [
+      clean,
+      ...this.recentSearchesByScope[scope].filter((item) => item.toLowerCase() !== lower),
+    ].slice(0, this.MAX_RECENT_SEARCHES);
+    this.recentSearchesByScope[scope] = updated;
+    try {
+      localStorage.setItem(this.getRecentSearchKey(scope), JSON.stringify(updated));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  removeRecentSearch(query: string, event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const scope = this.recentSearchScope;
+    const lower = query.toLowerCase();
+    const updated = this.recentSearchesByScope[scope].filter((item) => item.toLowerCase() !== lower);
+    this.recentSearchesByScope[scope] = updated;
+    if (this.activeRecentSearchIndex >= updated.length) {
+      this.activeRecentSearchIndex = updated.length - 1;
+    }
+    try {
+      localStorage.setItem(this.getRecentSearchKey(scope), JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+  }
+
+  clearRecentSearches(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const scope = this.recentSearchScope;
+    this.recentSearchesByScope[scope] = [];
+    this.activeRecentSearchIndex = -1;
+    try {
+      localStorage.removeItem(this.getRecentSearchKey(scope));
+    } catch {
+      // ignore
+    }
+  }
+
+  applyRecentSearch(query: string, event?: Event): void {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    const clean = query.trim();
+    if (!clean || clean.length < 2) return;
+    this.isSearchExpanded = true;
+    this.isSearchFocused = false;
+    this.activeRecentSearchIndex = -1;
+    this.searchInputDraft = clean;
+    if (this.search?.nativeElement) {
+      this.search.nativeElement.value = clean;
+      this.search.nativeElement.blur();
+    }
+    this.focus = 0;
+    this.focusArea = FocusArea.Tiles;
+    this.lastLoadedQuery = clean;
+    if (this.filters) {
+      this.filters.query = clean;
+    }
+    void this.load();
+  }
+
+  onSearchFocus(): void {
+    this.isSearchFocused = true;
+    this.activeRecentSearchIndex = -1;
+    this.searchInputDraft = (this.search?.nativeElement?.value || "").trim();
+  }
+
+  onSearchInputSync(value: string): void {
+    this.searchInputDraft = (value || "").trim();
+    this.activeRecentSearchIndex = -1;
+  }
+
   onSearchKeydown(event: KeyboardEvent) {
+    if (this.showRecentSearchesDropdown) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.activeRecentSearchIndex =
+          (this.activeRecentSearchIndex + 1) % this.recentSearches.length;
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.activeRecentSearchIndex =
+          this.activeRecentSearchIndex <= 0 ? -1 : this.activeRecentSearchIndex - 1;
+        return;
+      }
+      if (event.key === "Enter" && this.activeRecentSearchIndex >= 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.applyRecentSearch(this.recentSearches[this.activeRecentSearchIndex]);
+        return;
+      }
+    }
+
+    if (
+      event.key === "ArrowDown" &&
+      this.isSearching &&
+      this.displayedSearchResults.length > 0 &&
+      !this.showRecentSearchesDropdown
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.search?.nativeElement?.blur();
+      this.focus = 0;
+      this.focusArea = FocusArea.Tiles;
+      const firstTile = document.querySelector<HTMLElement>(
+        ".search-results-container app-channel-tile .channel-tile, .search-results-container app-channel-tile",
+      );
+      firstTile?.focus();
+      firstTile?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      return;
+    }
+
     if (event.key === "Escape") {
       const hasSearchToClear = !!(
         this.filters?.query ||
@@ -4323,6 +4484,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.clearSearch();
         this.search?.nativeElement?.blur();
         this.isSearchExpanded = false;
+        this.isSearchFocused = false;
         this.load();
       }
       return;
@@ -4344,6 +4506,7 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
         this.focusArea = FocusArea.Tiles;
         this.lastLoadedQuery = currentVal;
         this.filters!.query = currentVal;
+        this.isSearchFocused = false;
         this.load();
       }
     }
@@ -4381,6 +4544,8 @@ export class HomeComponent implements AfterViewInit, OnDestroy {
   }
 
   onSearchBlur(): void {
+    this.isSearchFocused = false;
+    this.activeRecentSearchIndex = -1;
     if (!this.filters?.query && !this.search?.nativeElement?.value) {
       this.isSearchExpanded = false;
     }
